@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Minecraft Scanner</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 900px; margin: 20px auto; }
+    input { padding: 6px; margin: 4px; }
+    button { padding: 6px 10px; }
+    pre { background:#f6f6f6; padding:10px; white-space:pre-wrap; }
+    .server { margin-bottom: 12px; }
+  </style>
+</head>
+<body>
+  <h1>Minecraft Server Scanner</h1>
+  <div>
+    <label>Start IP: <input id="start" value="192.168.100.1"></label>
+    <label>End IP: <input id="end" value="192.168.100.254"></label>
+    <label>Port: <input id="port" value="25565" style="width:80px"></label>
+    <button id="scanBtn">Scan</button>
+  </div>
+
+  <div id="status" style="margin-top:10px"></div>
+  <div id="results" style="margin-top:10px"></div>
+
+  <script>
+    async function scan() {
+      const start = document.getElementById('start').value;
+      const end = document.getElementById('end').value;
+      const port = document.getElementById('port').value;
+      document.getElementById('status').textContent = "Scanning...";
+      document.getElementById('results').innerHTML = "";
+
+      try {
+        const res = await fetch(`http://localhost:8000/scan?start_ip=${encodeURIComponent(start)}&end_ip=${encodeURIComponent(end)}&port=${encodeURIComponent(port)}`);
+        if (!res.ok) {
+          const err = await res.json();
+          document.getElementById('status').textContent = "Error: " + (err.detail || res.statusText);
+          return;
+        }
+        const data = await res.json();
+        document.getElementById('status').textContent = `Scanned: ${data.scanned} — Found: ${data.found}`;
+        const out = document.getElementById('results');
+        data.servers.forEach(s => {
+          const div = document.createElement('div');
+          div.className = 'server';
+          div.innerHTML = `<strong>${s.ip}:${s.port}</strong><br>
+            Version: ${s.version || 'N/A'}<br>
+            Players: ${s.players || 'N/A'}<br>
+            MOTD: ${s.motd || 'N/A'}`;
+          out.appendChild(div);
+        });
+      } catch (e) {
+        document.getElementById('status').textContent = "Request failed: " + e.message;
+      }
+    }
+
+    document.getElementById('scanBtn').onclick = scan;
+  </script>
+</body>
+</html>
