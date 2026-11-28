@@ -1,0 +1,552 @@
+from datetime import datetime
+from ipaddress import IPv4Address
+from pathlib import Path
+from queue import Empty, SimpleQueue
+import sqlite3
+import time
+import tkinter as tk
+from tkinter import filedialog, font, messagebox, ttk
+
+from . import __version__
+from .models import (
+    DEFAULT_BEDROCK_PORT,
+    DEFAULT_JAVA_PORT,
+    DEFAULT_TIMEOUT_MS,
+    DEFAULT_WORKERS,
+    ScanOptions,
+    ServerStatus,
+)
+from .scanner import HostChecked, ScanFinished, ScanSession
+from .storage import ScanRecord, export_csv, load_records, save_record
+
+FACE = "#c8cdce"
+LIGHT = "#f0f3f2"
+SHADOW = "#7c8689"
+TEXT = "#17252a"
+SELECTED = "#183967"
+RESULT_COLUMNS = (
+    ("address", "Address", 150, "w"),
+    ("edition", "Edition", 72, "w"),
+    ("version", "Version", 106, "w"),
+    ("players", "Players", 67, "e"),
+    ("ping", "Ping (ms)", 71, "e"),
+    ("motd", "Server message", 218, "w"),
+)
+
+
+def toolbar_icons(root: tk.Tk) -> dict[str, tk.PhotoImage]:
+    icons = {name: tk.PhotoImage(master=root, width=16, height=16) for name in ("start", "pause", "stop", "export")}
+    for column in range(9):
+        inset = (column + 1) // 2
+        icons["start"].put("#246441", to=(3 + column, 3 + inset, 4 + column, 13 - inset))
+    icons["pause"].put("#865310", to=(4, 3, 7, 13))
+    icons["pause"].put("#865310", to=(9, 3, 12, 13))
+    icons["stop"].put("#9c3834", to=(3, 3, 13, 13))
+    icons["export"].put(SELECTED, to=(2, 2, 14, 14))
+    icons["export"].put(LIGHT, to=(5, 3, 11, 6))
+    icons["export"].put("#bad2d6", to=(4, 9, 12, 13))
+    return icons
+
+
+class FinderWindow:
+    def __init__(self, root: tk.Tk, history_path: Path) -> None:
+        self.root = root
+        self.history_path = history_path
+        self.messages: SimpleQueue[HostChecked | ScanFinished] = SimpleQueue()
+        self.session: ScanSession | None = None
+        self.results: dict[str, ServerStatus] = {}
+        self.records: list[ScanRecord] = []
+        self.state = "Ready"
+        self.closing = False
+        self.checked = 0
+        self.total = 0
+        self.elapsed = 0
+        self.sort_column = None
+        self.sort_reverse = False
+
+        root.title("Minecraft Server Finder")
+        width = min(1060, root.winfo_screenwidth() - 32)
+        height = min(680, root.winfo_screenheight() - 98)
+        root.geometry(f"{width}x{height}")
+        root.configure(background=FACE)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        self.configure_styles()
+
+        self.first_ip = tk.StringVar(value="127.0.0.1")
+        self.last_ip = tk.StringVar(value="127.0.0.1")
+        self.use_java = tk.BooleanVar(value=True)
+        self.use_bedrock = tk.BooleanVar(value=True)
+        self.java_port = tk.StringVar(value=str(DEFAULT_JAVA_PORT))
+        self.bedrock_port = tk.StringVar(value=str(DEFAULT_BEDROCK_PORT))
+        self.timeout = tk.StringVar(value=str(DEFAULT_TIMEOUT_MS))
+        self.workers = tk.StringVar(value=str(DEFAULT_WORKERS))
+        self.message = tk.StringVar()
+        self.progress_text = tk.StringVar()
+        self.status_text = tk.StringVar()
+        self.servers_text = tk.StringVar()
+        self.elapsed_text = tk.StringVar()
+        self.settings_controls: list[ttk.Widget] = []
+
+        self.create_menu()
+        self.create_toolbar()
+        self.create_status_bar()
+        body = ttk.Frame(root, padding=(10, 8, 10, 8))
+        body.pack(fill="both", expand=True)
+        body.grid_columnconfigure(1, weight=1)
+        body.grid_rowconfigure(0, weight=1)
+        self.create_settings(body)
+        self.create_tabs(body)
+        self.create_log(body)
+
+        self.load_history()
+        self.update_controls()
+        self.update_status()
+        self.first_entry.focus_set()
+        root.update_idletasks()
+        root.minsize(min(820, width), min(root.winfo_reqheight(), height))
+        root.after(60, self.poll)
+
+    def configure_styles(self) -> None:
+        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
+            font.nametofont(name, root=self.root).configure(family="Tahoma", size=9)
+        style = ttk.Style(self.root)
+        style.theme_use("clam")
+        style.configure(".", background=FACE, foreground=TEXT, bordercolor=SHADOW,
+                        lightcolor=LIGHT, darkcolor=SHADOW, troughcolor=FACE)
+        style.configure("TButton", padding=(9, 4), relief="raised")
+        style.configure("TEntry", fieldbackground="white", padding=4)
+        style.map("TEntry", fieldbackground=[("disabled", "#e2e5e4"), ("readonly", "#f1f3f2")])
+        style.map("TButton", background=[("pressed", "#b1b9bb"), ("active", "#dce1e1")])
+        style.configure("TLabelframe", relief="groove")
+        style.configure("Section.TLabel", foreground=SELECTED, font=("Tahoma", 9, "bold"))
+        style.configure("TNotebook", tabmargins=(3, 1, 3, 0), padding=1)
+        style.configure("TNotebook.Tab", padding=(13, 5))
+        style.map("TNotebook.Tab", background=[("selected", LIGHT), ("active", "#dce1e1")])
+        style.configure("Treeview", rowheight=23, background="white", fieldbackground="white", relief="sunken")
+        style.configure("Treeview.Heading", background=FACE, foreground=TEXT, padding=(4, 5), relief="raised")
+        style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", "white")])
+        style.configure("Horizontal.TProgressbar", background="#087c80", troughcolor="white", thickness=14)
+
+    def create_menu(self) -> None:
+        bar = tk.Menu(self.root, tearoff=False)
+        self.root.configure(menu=bar)
+
+        self.file_menu = tk.Menu(bar, tearoff=False)
+        self.file_menu.add_command(label="Export CSV…", accelerator="Ctrl+E", command=self.export)
+        self.file_menu.add_separator()
+        self.file_menu.add_command(label="Exit", command=self.close)
+        bar.add_cascade(label="File", menu=self.file_menu, underline=0)
+
+        self.scan_menu = tk.Menu(bar, tearoff=False)
+        self.scan_menu.add_command(label="Start", accelerator="Ctrl+R", command=self.start)
+        self.scan_menu.add_command(label="Pause", accelerator="Ctrl+P", command=self.pause)
+        self.scan_menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
+        bar.add_cascade(label="Scan", menu=self.scan_menu, underline=0)
+
+        self.tools_menu = tk.Menu(bar, tearoff=False)
+        self.tools_menu.add_command(label="Copy server address", command=self.copy_server)
+        self.tools_menu.add_command(label="Open scan history", command=lambda: self.tabs.select(self.history_tab))
+        bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
+
+        self.settings_menu = tk.Menu(bar, tearoff=False)
+        self.settings_menu.add_command(label="Restore default settings", command=self.reset_settings)
+        bar.add_cascade(label="Settings", menu=self.settings_menu, underline=1)
+
+        help_menu = tk.Menu(bar, tearoff=False)
+        help_menu.add_command(label="How to scan", accelerator="F1", command=self.help)
+        help_menu.add_command(label="About", command=self.about)
+        bar.add_cascade(label="Help", menu=help_menu, underline=0)
+
+        self.root.bind("<Control-r>", lambda _: self.start())
+        self.root.bind("<Control-p>", lambda _: self.pause())
+        self.root.bind("<Escape>", lambda _: self.stop())
+        self.root.bind("<Control-e>", lambda _: self.export())
+        self.root.bind("<F1>", lambda _: self.help())
+
+    def create_toolbar(self) -> None:
+        toolbar = ttk.Frame(self.root, padding=(10, 7, 10, 7), relief="ridge", borderwidth=2)
+        toolbar.pack(fill="x")
+        self.icons = toolbar_icons(self.root)
+        self.start_button = ttk.Button(toolbar, text="Start", image=self.icons["start"], compound="left",
+                                       width=9, command=self.start)
+        self.pause_button = ttk.Button(toolbar, text="Pause", image=self.icons["pause"], compound="left",
+                                       width=9, command=self.pause)
+        self.stop_button = ttk.Button(toolbar, text="Stop", image=self.icons["stop"], compound="left",
+                                      width=9, command=self.stop)
+        self.export_button = ttk.Button(toolbar, text="Export CSV", image=self.icons["export"], compound="left",
+                                        command=self.export)
+        self.start_button.pack(side="left", padx=(0, 5))
+        self.pause_button.pack(side="left", padx=(0, 5))
+        self.stop_button.pack(side="left")
+        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10, pady=2)
+        self.export_button.pack(side="left")
+
+    def create_status_bar(self) -> None:
+        bar = ttk.Frame(self.root, padding=(4, 3, 4, 4), relief="ridge", borderwidth=2)
+        bar.pack(side="bottom", fill="x")
+        bar.grid_columnconfigure(0, weight=1)
+        for index, (variable, width) in enumerate((
+            (self.status_text, 20), (self.progress_text, 19), (self.servers_text, 15), (self.elapsed_text, 11)
+        )):
+            ttk.Label(bar, textvariable=variable, width=width, padding=(8, 3), relief="sunken").grid(
+                row=0, column=index, sticky="ew", padx=2
+            )
+
+    def create_settings(self, parent: ttk.Frame) -> None:
+        box = ttk.LabelFrame(parent, text="Scan settings", padding=12, width=219)
+        box.grid(row=0, column=0, sticky="ns", padx=(0, 10))
+        box.grid_columnconfigure(0, weight=1)
+        ttk.Label(box, text="IPv4 range", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(box, text="Start IP").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        self.first_entry = ttk.Entry(box, textvariable=self.first_ip, width=22)
+        self.first_entry.grid(row=2, column=0, columnspan=2, sticky="ew")
+        ttk.Label(box, text="End IP").grid(row=3, column=0, columnspan=2, sticky="w", pady=(7, 2))
+        last_entry = ttk.Entry(box, textvariable=self.last_ip, width=22)
+        last_entry.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self.settings_controls.extend((self.first_entry, last_entry))
+
+        ttk.Separator(box).grid(row=5, column=0, columnspan=2, sticky="ew", pady=12)
+        ttk.Label(box, text="Edition", style="Section.TLabel").grid(row=6, column=0, sticky="w", pady=(0, 5))
+        ttk.Label(box, text="Port", style="Section.TLabel").grid(row=6, column=1, sticky="w", pady=(0, 5))
+        self.port_controls = []
+        for row, label, enabled, port in (
+            (7, "Java Edition", self.use_java, self.java_port),
+            (8, "Bedrock Edition", self.use_bedrock, self.bedrock_port),
+        ):
+            check = ttk.Checkbutton(box, text=label, variable=enabled, command=self.update_controls)
+            check.grid(row=row, column=0, sticky="w", padx=(0, 11), pady=3)
+            entry = ttk.Entry(box, textvariable=port, width=6, justify="right")
+            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            self.settings_controls.append(check)
+            self.port_controls.append((enabled, entry))
+
+        ttk.Separator(box).grid(row=9, column=0, columnspan=2, sticky="ew", pady=12)
+        for row, label, variable in ((10, "Timeout (ms)", self.timeout), (11, "Parallel IPs", self.workers)):
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 11), pady=3)
+            entry = ttk.Entry(box, textvariable=variable, width=6, justify="right")
+            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            self.settings_controls.append(entry)
+
+    def create_tabs(self, parent: ttk.Frame) -> None:
+        self.tabs = ttk.Notebook(parent)
+        self.tabs.grid(row=0, column=1, sticky="nsew")
+        self.tabs.enable_traversal()
+        self.results_tab = ttk.Frame(self.tabs, padding=7)
+        self.history_tab = ttk.Frame(self.tabs, padding=7)
+        self.tabs.add(self.results_tab, text="Servers", underline=0)
+        self.tabs.add(self.history_tab, text="History", underline=0)
+
+        self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"))
+        self.table.bind("<<TreeviewSelect>>", self.select_server)
+        self.table.bind("<Double-1>", self.copy_row)
+        self.table.bind("<Control-c>", lambda _: self.copy_server())
+        for name, label, _, _ in RESULT_COLUMNS:
+            self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
+
+        detail = ttk.Frame(self.results_tab)
+        detail.grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        ttk.Label(detail, text="Message", padding=(0, 0, 8, 0)).pack(side="left")
+        ttk.Entry(detail, textvariable=self.message, state="readonly").pack(side="left", fill="x", expand=True)
+
+        self.history_table = self.create_table(self.history_tab, (
+            ("date", "Started", 139, "w"), ("range", "IPv4 range", 214, "w"),
+            ("checked", "Checked", 82, "e"), ("found", "Found", 59, "e"), ("outcome", "Status", 82, "w"),
+        ), stretch=("range",))
+        self.history_table.bind("<<TreeviewSelect>>", lambda _: self.update_controls())
+        self.history_button = ttk.Button(self.history_tab, text="Use settings", command=self.restore_history_settings)
+        self.history_button.grid(row=1, column=0, sticky="w", pady=(7, 0))
+
+    def create_table(self, tab: ttk.Frame, columns: tuple, stretch: tuple[str, ...]) -> ttk.Treeview:
+        tab.grid_rowconfigure(0, weight=1)
+        tab.grid_columnconfigure(0, weight=1)
+        frame = ttk.Frame(tab, relief="sunken", borderwidth=1)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
+        table = ttk.Treeview(frame, columns=[name for name, _, _, _ in columns], show="headings", selectmode="browse")
+        table.grid(row=0, column=0, sticky="nsew")
+        for name, label, width, anchor in columns:
+            table.heading(name, text=label, anchor="w")
+            table.column(name, width=width, minwidth=width if name not in stretch else 82,
+                         stretch=name in stretch, anchor=anchor)
+        vertical = ttk.Scrollbar(frame, orient="vertical", command=table.yview)
+        horizontal = ttk.Scrollbar(frame, orient="horizontal", command=table.xview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        table.tag_configure("alternate", background="#f1f5f5")
+        return table
+
+    def create_log(self, parent: ttk.Frame) -> None:
+        box = ttk.LabelFrame(parent, text="Scan log", padding=(8, 6, 8, 8))
+        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+        frame = ttk.Frame(box)
+        frame.pack(fill="x")
+        self.log = tk.Text(frame, height=4, wrap="word", state="disabled", relief="sunken", borderwidth=2,
+                           background="#f7f8f7", foreground=TEXT, font=("Consolas", 9), padx=5, pady=3)
+        self.log.pack(side="left", fill="both", expand=True)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=self.log.yview)
+        scroll.pack(side="right", fill="y")
+        self.log.configure(yscrollcommand=scroll.set)
+        self.progress = ttk.Progressbar(box, maximum=1, mode="determinate")
+        self.progress.pack(fill="x", pady=(7, 0))
+
+    def write_log(self, message: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert("end", f"{datetime.now():%H:%M:%S}  {message}\n")
+        lines = int(self.log.index("end-1c").split(".")[0]) - 1
+        if lines > 200:
+            self.log.delete("1.0", f"{lines - 199}.0")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+    def start(self) -> None:
+        if self.session is not None:
+            return
+        try:
+            options = ScanOptions.parse(
+                self.first_ip.get(), self.last_ip.get(),
+                self.java_port.get() if self.use_java.get() else None,
+                self.bedrock_port.get() if self.use_bedrock.get() else None,
+                self.timeout.get(), self.workers.get(),
+            )
+        except ValueError as error:
+            messagebox.showerror("Scan settings", str(error), parent=self.root)
+            return
+
+        self.table.delete(*self.table.get_children())
+        self.results.clear()
+        self.message.set("")
+        self.checked, self.total, self.elapsed = 0, options.size, 0
+        self.started = time.monotonic()
+        self.started_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.progress.configure(value=0, maximum=self.total)
+        self.tabs.select(self.results_tab)
+        self.state = "Scanning"
+        self.session = ScanSession(options, self.messages)
+        self.write_log(f"Checking {options.first} through {options.last} ({options.size:,} IPs).")
+        self.update_controls()
+        self.update_status()
+        self.session.start()
+
+    def pause(self) -> None:
+        if self.session is None or self.state not in ("Scanning", "Paused"):
+            return
+        paused = self.state == "Scanning"
+        self.session.pause(paused)
+        self.state = "Paused" if paused else "Scanning"
+        self.write_log("Paused. Checks already in progress can finish." if paused else "Scan resumed.")
+        self.update_controls()
+        self.update_status()
+
+    def stop(self) -> None:
+        if self.session is None or self.state == "Stopping":
+            return
+        self.session.stop()
+        self.state = "Stopping"
+        self.update_controls()
+        self.update_status()
+
+    def poll(self) -> None:
+        added = False
+        while True:
+            try:
+                event = self.messages.get_nowait()
+            except Empty:
+                break
+            if isinstance(event, HostChecked):
+                self.checked += 1
+                for server in event.servers:
+                    self.add_server(server)
+                    added = True
+            else:
+                self.finish(event)
+                if self.closing:
+                    self.root.destroy()
+                    return
+        if added:
+            self.order_rows()
+            self.update_controls()
+        self.update_status()
+        self.root.after(60, self.poll)
+
+    def finish(self, event: ScanFinished) -> None:
+        options = self.session.options
+        self.elapsed = int(time.monotonic() - self.started)
+        self.session = None
+        self.state = event.outcome
+        self.write_log(f"{self.state}. Checked {self.checked:,} of {self.total:,} IPs and found {len(self.results):,} servers.")
+        if event.error:
+            self.write_log(event.error)
+        try:
+            save_record(self.history_path, ScanRecord(
+                self.started_at, options, self.checked, len(self.results), self.elapsed, self.state
+            ))
+            self.load_history()
+        except (OSError, sqlite3.Error) as error:
+            self.write_log(f"Could not save history. {error}")
+        self.update_controls()
+
+    def update_controls(self) -> None:
+        busy = self.session is not None
+        scanning = busy and self.state != "Stopping"
+        pause_label = "Resume" if self.state == "Paused" else "Pause"
+        pause_icon = self.icons["start" if self.state == "Paused" else "pause"]
+        idle_state = "disabled" if busy else "normal"
+        active_state = "normal" if scanning else "disabled"
+        export_state = "normal" if self.results else "disabled"
+        copy_state = "normal" if self.table.selection() else "disabled"
+        self.start_button.configure(state=idle_state)
+        self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
+        self.stop_button.configure(state=active_state)
+        self.export_button.configure(state=export_state)
+        self.file_menu.entryconfigure(0, state=export_state)
+        self.scan_menu.entryconfigure(0, state=idle_state)
+        self.scan_menu.entryconfigure(1, label=pause_label, state=active_state)
+        self.scan_menu.entryconfigure(2, state=active_state)
+        self.tools_menu.entryconfigure(0, state=copy_state)
+        self.settings_menu.entryconfigure(0, state=idle_state)
+        self.history_button.configure(state="normal" if not busy and self.history_table.selection() else "disabled")
+        for widget in self.settings_controls:
+            widget.configure(state=idle_state)
+        for enabled, widget in self.port_controls:
+            widget.configure(state="normal" if not busy and enabled.get() else "disabled")
+
+    def update_status(self) -> None:
+        if self.session is not None:
+            self.elapsed = int(time.monotonic() - self.started)
+        self.progress.configure(value=self.checked)
+        self.status_text.set(self.state)
+        self.progress_text.set(f"{self.checked:,} / {self.total:,} IPs")
+        self.servers_text.set(f"{len(self.results):,} servers")
+        minutes, seconds = divmod(self.elapsed, 60)
+        self.elapsed_text.set(f"{minutes:02d}:{seconds:02d}")
+
+    def add_server(self, server: ServerStatus) -> None:
+        row = str(len(self.results))
+        self.results[row] = server
+        online = "—" if server.players_online is None else str(server.players_online)
+        maximum = "—" if server.players_max is None else str(server.players_max)
+        self.table.insert("", "end", iid=row, tags=("alternate",) if int(row) % 2 else (), values=(
+            server.address, server.edition, server.version or "—", f"{online} / {maximum}", server.ping_ms, server.motd
+        ))
+        self.write_log(f"Found {server.edition} at {server.address}.")
+
+    def sort_results(self, column: str) -> None:
+        self.sort_reverse = not self.sort_reverse if self.sort_column == column else False
+        self.sort_column = column
+        for name, label, _, _ in RESULT_COLUMNS:
+            marker = " ▼" if self.sort_reverse else " ▲"
+            self.table.heading(name, text=label + (marker if name == column else ""))
+        self.order_rows()
+
+    def order_rows(self) -> None:
+        if self.sort_column is None:
+            return
+        keys = {
+            "address": lambda server: (int(IPv4Address(server.ip)), server.port),
+            "edition": lambda server: server.edition,
+            "version": lambda server: server.version.casefold(),
+            "players": lambda server: -1 if server.players_online is None else server.players_online,
+            "ping": lambda server: server.ping_ms,
+            "motd": lambda server: server.motd.casefold(),
+        }
+        key = keys[self.sort_column]
+        rows = sorted(self.results, key=lambda row: key(self.results[row]), reverse=self.sort_reverse)
+        self.table.set_children("", *rows)
+        for index, row in enumerate(rows):
+            self.table.item(row, tags=("alternate",) if index % 2 else ())
+
+    def select_server(self, _event: tk.Event) -> None:
+        selection = self.table.selection()
+        server = self.results.get(selection[0]) if selection else None
+        self.message.set(server.motd if server else "")
+        self.update_controls()
+
+    def copy_row(self, event: tk.Event) -> None:
+        row = self.table.identify_row(event.y)
+        if row:
+            self.table.selection_set(row)
+            self.copy_server()
+
+    def copy_server(self) -> None:
+        selection = self.table.selection()
+        if selection:
+            server = self.results[selection[0]]
+            self.root.clipboard_clear()
+            self.root.clipboard_append(server.address)
+            self.write_log(f"Copied {server.address}.")
+
+    def export(self) -> None:
+        servers = [self.results[row] for row in self.table.get_children()]
+        if not servers:
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="Export server results", initialfile="minecraft-servers.csv",
+            defaultextension=".csv", filetypes=[("CSV files", "*.csv")],
+        )
+        if filename:
+            try:
+                export_csv(Path(filename), servers)
+            except OSError as error:
+                messagebox.showerror("Export CSV", str(error), parent=self.root)
+            else:
+                self.write_log(f"Exported {len(servers):,} servers to {Path(filename).name}.")
+
+    def load_history(self) -> None:
+        try:
+            self.records = load_records(self.history_path)
+        except (OSError, sqlite3.Error, ValueError) as error:
+            self.write_log(f"Could not read history. {error}")
+            return
+        self.history_table.delete(*self.history_table.get_children())
+        for index, record in enumerate(self.records):
+            first, last = record.options.first, record.options.last
+            span = str(first) if first == last else f"{first} – {last}"
+            self.history_table.insert("", "end", iid=str(index), tags=("alternate",) if index % 2 else (), values=(
+                record.started_at, span, f"{record.checked:,} / {record.options.size:,}", record.found, record.outcome
+            ))
+
+    def restore_history_settings(self) -> None:
+        rows = self.history_table.selection()
+        if rows and self.session is None:
+            options = self.records[int(rows[0])].options
+            self.set_settings(options)
+            self.write_log("Loaded settings from the selected scan.")
+
+    def reset_settings(self) -> None:
+        if self.session is None:
+            loopback = IPv4Address("127.0.0.1")
+            self.set_settings(ScanOptions(loopback, loopback, DEFAULT_JAVA_PORT, DEFAULT_BEDROCK_PORT,
+                                          DEFAULT_TIMEOUT_MS, DEFAULT_WORKERS))
+
+    def set_settings(self, options: ScanOptions) -> None:
+        self.first_ip.set(str(options.first))
+        self.last_ip.set(str(options.last))
+        self.use_java.set(options.java_port is not None)
+        self.use_bedrock.set(options.bedrock_port is not None)
+        self.java_port.set(str(options.java_port or DEFAULT_JAVA_PORT))
+        self.bedrock_port.set(str(options.bedrock_port or DEFAULT_BEDROCK_PORT))
+        self.timeout.set(str(options.timeout_ms))
+        self.workers.set(str(options.workers))
+        self.update_controls()
+
+    def help(self) -> None:
+        messagebox.showinfo(
+            "How to scan",
+            "Enter the first and last IPv4 addresses. Use the same address in both fields to check one host.\n\n"
+            "Choose the editions and ports, then choose Start. Pause lets checks already in progress finish.\n\n"
+            "Double-click a server to copy its address. Choose Export CSV to save the results.",
+            parent=self.root,
+        )
+
+    def about(self) -> None:
+        messagebox.showinfo("About", f"Minecraft Server Finder {__version__}\nJava and Bedrock server discovery",
+                            parent=self.root)
+
+    def close(self) -> None:
+        if self.session is None:
+            self.root.destroy()
+        else:
+            self.closing = True
+            self.stop()
