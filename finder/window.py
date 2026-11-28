@@ -65,9 +65,13 @@ class FinderWindow:
         self.sort_reverse = False
 
         root.title("Minecraft Server Finder")
-        width = min(1060, root.winfo_screenwidth() - 32)
-        height = min(680, root.winfo_screenheight() - 98)
-        root.geometry(f"{width}x{height}")
+        screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
+        self.compact = screen_height < 720
+        width = min(1060, screen_width - 32)
+        height = min(680, screen_height - 98)
+        left = (screen_width - width) // 2
+        top = (screen_height - height - 80) // 2
+        root.geometry(f"{width}x{height}+{left}+{top}")
         root.configure(background=FACE)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.configure_styles()
@@ -90,7 +94,7 @@ class FinderWindow:
         self.create_menu()
         self.create_toolbar()
         self.create_status_bar()
-        body = ttk.Frame(root, padding=(10, 8, 10, 8))
+        body = ttk.Frame(root, padding=(8, 5, 8, 5) if self.compact else (10, 8, 10, 8))
         body.pack(fill="both", expand=True)
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
@@ -113,8 +117,8 @@ class FinderWindow:
         style.theme_use("clam")
         style.configure(".", background=FACE, foreground=TEXT, bordercolor=SHADOW,
                         lightcolor=LIGHT, darkcolor=SHADOW, troughcolor=FACE)
-        style.configure("TButton", padding=(9, 4), relief="raised")
-        style.configure("TEntry", fieldbackground="white", padding=4)
+        style.configure("TButton", padding=(9, 3 if self.compact else 4), relief="raised")
+        style.configure("TEntry", fieldbackground="white", padding=2 if self.compact else 4)
         style.map("TEntry", fieldbackground=[("disabled", "#e2e5e4"), ("readonly", "#f1f3f2")])
         style.map("TButton", background=[("pressed", "#b1b9bb"), ("active", "#dce1e1")])
         style.configure("TLabelframe", relief="groove")
@@ -164,7 +168,8 @@ class FinderWindow:
         self.root.bind("<F1>", lambda _: self.help())
 
     def create_toolbar(self) -> None:
-        toolbar = ttk.Frame(self.root, padding=(10, 7, 10, 7), relief="ridge", borderwidth=2)
+        inset = 4 if self.compact else 7
+        toolbar = ttk.Frame(self.root, padding=(10, inset, 10, inset), relief="ridge", borderwidth=2)
         toolbar.pack(fill="x")
         self.icons = toolbar_icons(self.root)
         self.start_button = ttk.Button(toolbar, text="Start", image=self.icons["start"], compound="left",
@@ -193,19 +198,21 @@ class FinderWindow:
             )
 
     def create_settings(self, parent: ttk.Frame) -> None:
-        box = ttk.LabelFrame(parent, text="Scan settings", padding=12, width=219)
+        gap = 4 if self.compact else 12
+        row_gap = 2 if self.compact else 3
+        box = ttk.LabelFrame(parent, text="Scan settings", padding=6 if self.compact else 12, width=219)
         box.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         box.grid_columnconfigure(0, weight=1)
         ttk.Label(box, text="IPv4 range", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(box, text="Start IP").grid(row=1, column=0, columnspan=2, sticky="w", pady=(8, 2))
+        ttk.Label(box, text="Start IP").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4 if self.compact else 8, 2))
         self.first_entry = ttk.Entry(box, textvariable=self.first_ip, width=22)
         self.first_entry.grid(row=2, column=0, columnspan=2, sticky="ew")
-        ttk.Label(box, text="End IP").grid(row=3, column=0, columnspan=2, sticky="w", pady=(7, 2))
+        ttk.Label(box, text="End IP").grid(row=3, column=0, columnspan=2, sticky="w", pady=(4 if self.compact else 7, 2))
         last_entry = ttk.Entry(box, textvariable=self.last_ip, width=22)
         last_entry.grid(row=4, column=0, columnspan=2, sticky="ew")
         self.settings_controls.extend((self.first_entry, last_entry))
 
-        ttk.Separator(box).grid(row=5, column=0, columnspan=2, sticky="ew", pady=12)
+        ttk.Separator(box).grid(row=5, column=0, columnspan=2, sticky="ew", pady=gap)
         ttk.Label(box, text="Edition", style="Section.TLabel").grid(row=6, column=0, sticky="w", pady=(0, 5))
         ttk.Label(box, text="Port", style="Section.TLabel").grid(row=6, column=1, sticky="w", pady=(0, 5))
         self.port_controls = []
@@ -214,17 +221,17 @@ class FinderWindow:
             (8, "Bedrock Edition", self.use_bedrock, self.bedrock_port),
         ):
             check = ttk.Checkbutton(box, text=label, variable=enabled, command=self.update_controls)
-            check.grid(row=row, column=0, sticky="w", padx=(0, 11), pady=3)
+            check.grid(row=row, column=0, sticky="w", padx=(0, 11), pady=row_gap)
             entry = ttk.Entry(box, textvariable=port, width=6, justify="right")
-            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            entry.grid(row=row, column=1, sticky="ew", pady=row_gap)
             self.settings_controls.append(check)
             self.port_controls.append((enabled, entry))
 
-        ttk.Separator(box).grid(row=9, column=0, columnspan=2, sticky="ew", pady=12)
+        ttk.Separator(box).grid(row=9, column=0, columnspan=2, sticky="ew", pady=gap)
         for row, label, variable in ((10, "Timeout (ms)", self.timeout), (11, "Parallel IPs", self.workers)):
-            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 11), pady=3)
+            ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 11), pady=row_gap)
             entry = ttk.Entry(box, textvariable=variable, width=6, justify="right")
-            entry.grid(row=row, column=1, sticky="ew", pady=3)
+            entry.grid(row=row, column=1, sticky="ew", pady=row_gap)
             self.settings_controls.append(entry)
 
     def create_tabs(self, parent: ttk.Frame) -> None:
@@ -263,7 +270,8 @@ class FinderWindow:
         frame.grid(row=0, column=0, sticky="nsew")
         frame.grid_rowconfigure(0, weight=1)
         frame.grid_columnconfigure(0, weight=1)
-        table = ttk.Treeview(frame, columns=[name for name, _, _, _ in columns], show="headings", selectmode="browse")
+        table = ttk.Treeview(frame, columns=[name for name, _, _, _ in columns], show="headings",
+                             selectmode="browse", height=5 if self.compact else 10)
         table.grid(row=0, column=0, sticky="nsew")
         for name, label, width, anchor in columns:
             table.heading(name, text=label, anchor="w")
@@ -278,18 +286,19 @@ class FinderWindow:
         return table
 
     def create_log(self, parent: ttk.Frame) -> None:
-        box = ttk.LabelFrame(parent, text="Scan log", padding=(8, 6, 8, 8))
-        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(9, 0))
+        padding = (6, 3, 6, 4) if self.compact else (8, 6, 8, 8)
+        box = ttk.LabelFrame(parent, text="Scan log", padding=padding)
+        box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5 if self.compact else 9, 0))
         frame = ttk.Frame(box)
         frame.pack(fill="x")
-        self.log = tk.Text(frame, height=4, wrap="word", state="disabled", relief="sunken", borderwidth=2,
+        self.log = tk.Text(frame, height=1 if self.compact else 4, wrap="word", state="disabled", relief="sunken", borderwidth=2,
                            background="#f7f8f7", foreground=TEXT, font=("Consolas", 9), padx=5, pady=3)
         self.log.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.log.yview)
         scroll.pack(side="right", fill="y")
         self.log.configure(yscrollcommand=scroll.set)
         self.progress = ttk.Progressbar(box, maximum=1, mode="determinate")
-        self.progress.pack(fill="x", pady=(7, 0))
+        self.progress.pack(fill="x", pady=(3 if self.compact else 7, 0))
 
     def write_log(self, message: str) -> None:
         self.log.configure(state="normal")
