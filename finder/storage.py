@@ -71,12 +71,13 @@ def export_csv(path: Path, servers: Iterable[ServerStatus], cancel: Event | None
                                 prefix=".minecraft-servers-", suffix=".tmp", delete=False) as file:
             temp = Path(file.name)
             writer = csv.writer(file)
-            writer.writerow(("Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message"))
+            writer.writerow(("Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message",
+                             "Whitelist"))
             for server in servers:
                 if cancel is not None and cancel.is_set():
                     raise InterruptedError("Export cancelled.")
                 writer.writerow((server.address, server.edition, csv_text(server.version), server.players_online,
-                                 server.players_max, server.ping_ms, csv_text(server.motd)))
+                                 server.players_max, server.ping_ms, csv_text(server.motd), server.whitelist.value))
         if cancel is not None and cancel.is_set():
             raise InterruptedError("Export cancelled.")
         temp.replace(path)

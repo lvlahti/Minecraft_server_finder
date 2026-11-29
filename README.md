@@ -7,7 +7,7 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
-2. Select Java Edition, Bedrock Edition, or both. Change the ports if the servers use custom ports. The defaults are `25565` for Java and `19132` for Bedrock.
+2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
 3. Choose **Start**. **Live** displays new results as they arrive. **Pause** lets current checks finish and holds the remaining IPs until you resume. **Stop** cancels the remaining checks and keeps all results collected so far.
 4. Use **Prev** and **Next** to browse results. Clicking a column sorts the results collected at that moment. Choose **Live** to return to new results. Select a row to read its message or double-click it to copy its address. **Export CSV** saves every result collected when you confirm the export.
 
@@ -18,6 +18,36 @@ The scanner takes addresses as workers become available. All found servers are k
 **RAM** shows the current Windows working set for the application. **Traffic** shows the total bytes sent and received by the scan sockets, including HTTP data and TLS records where used. TCP/IP headers and network retransmissions are outside this counter. The scan log reports sent and received totals separately when the scan ends.
 
 Java checks use the server-list status protocol over TCP. Bedrock checks use NetherNet server information over HTTP or HTTPS and RakNet status pings over UDP. HTTPS requires a trusted certificate valid for the scanned IP. A server must answer a status request to appear in the results. [Java status protocol reference](https://github.com/PrismarineJS/node-minecraft-protocol/blob/master/docs/API.md#mcpingoptions-callback) · [Mojang NetherNet guide](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/) · [RakNet status reference implementation](https://github.com/PrismarineJS/bedrock-protocol/blob/master/src/rak.js)
+
+The **Icon** column shows a 32×32 thumbnail, and selecting a row shows the 64×64 icon in the details panel. Java icons come from the status response. NetherNet icons are available when a server supplies a 64×64 PNG as an inline `favicon` or `icon` value. Other Bedrock responses and missing or invalid images show a pixel icon. The results database and image cache reuse the received data throughout the current scan.
+
+## Optional Microsoft account setup
+
+Sign-in uses the system browser. The desktop app keeps the MSAL token cache encrypted with Windows DPAPI for the current Windows user. Sign out removes the saved session for the app. The regular server scan is available immediately.
+
+1. Register your own application in Microsoft Entra. Choose personal Microsoft accounts and add the **Mobile and desktop applications** platform with `http://localhost` as the redirect URI. Use a public client registration. [Microsoft desktop app registration](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration)
+2. Submit the app for Minecraft Java Game Service API review. Use your own **Application (client) ID** and wait for Mojang to approve it. [Mojang review process](https://help.minecraft.net/hc/es-mx/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process) · [Application form](https://aka.ms/mce-reviewappid)
+3. Open **Account Manager**, enter that approved Client ID, and choose **Sign in with Microsoft**. The username, UUID, active skin, and Java entitlement are taken from the Minecraft profile and entitlement APIs after approval. An active cached session is restored and refreshed silently when possible.
+
+The distributed executable comes with an empty Client ID. A rejected app registration and an expired session have distinct messages in Account Manager. A Microsoft sign-in through the live Minecraft services requires an approved Client ID and is pending in this release's test coverage.
+
+## Check Whitelist
+
+After the scan finishes, select one Java result and choose **Check Whitelist**. A valid signed-in account with a Java profile and entitlement is required. Enter the management port and secret for that same server, confirm you have permission, and press **Check Whitelist** in the dialog. **Cancel Check** closes the in-progress connection and restores the previous result.
+
+The Java dedicated server needs the official Server Management Protocol introduced in Java 1.21.9. Configure its management listener and secret in `server.properties`. The app uses the selected server IP, a management port supplied by the operator and verified TLS. A connection without TLS is available for loopback testing. The server secret is used for one connection. The app sends only the management read requests for the allowlist setting and account membership or current presence. [Mojang Server Management Protocol](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9#server-management-protocol)
+
+| Whitelist | Meaning |
+|---|---|
+| Not Checked | The selected server has no recorded check in this scan. |
+| Checking | A confirmed management request is in progress. |
+| Enabled | The management API reports an enabled allowlist. The details include UUID membership when the API provides it. |
+| Disabled | The management API explicitly reports a disabled allowlist. |
+| Access Granted | The API reports the signed-in UUID as currently connected while the allowlist setting is unavailable. |
+| Unknown | The management API did not establish the allowlist setting or account presence. |
+| Error | The check could not complete. The reason is shown in the server details. |
+
+The check evaluates management data. Actual admission can also depend on bans, permissions, capacity and server plugins. The **Whitelist** column is also included in CSV exports.
 
 The **History** tab stores the last 20 scan ranges, settings, and summaries on this computer. Select a scan and choose **Use settings** to load its configuration. CSV is the way to save the full server list. The history database is at `%LOCALAPPDATA%\Minecraft Server Finder\history.sqlite3`.
 
@@ -31,7 +61,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe server_finder.py
 ```
 
-Run the test suite from the same directory. The protocol tests use local TCP and UDP fixtures.
+Run the test suite from the same directory. The tests use local protocol and account-service fixtures. Windows also tests the real DPAPI encryption and decryption of a synthetic cache.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v

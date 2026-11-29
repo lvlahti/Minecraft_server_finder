@@ -33,13 +33,15 @@ def length_prefix(payload):
 
 
 @asynccontextmanager
-async def java_fixture():
+async def java_fixture(favicon=None):
     requests = []
     status = {
         "version": {"name": "1.21.11", "protocol": 774},
         "players": {"online": 0, "max": 12},
         "description": {"text": "§aLocal\n", "extra": [{"text": "世界"}, " server"]},
     }
+    if favicon is not None:
+        status["favicon"] = favicon
     response = length_prefix(b"\x00" + length_prefix(json.dumps(status).encode()))
 
     async def reply(reader, writer):

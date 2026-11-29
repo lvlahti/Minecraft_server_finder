@@ -14,6 +14,7 @@ import unicodedata
 import aiohttp
 
 from .models import ScanOptions, ServerStatus
+from .images import inline_icon
 from .usage import Traffic
 
 MAX_STATUS_BYTES = 128 * 1024
@@ -145,7 +146,7 @@ async def java_status(ip: str, port: int, traffic: Traffic | None = None) -> Ser
     return ServerStatus(
         ip, port, "Java", plain_text(version["name"], 80),
         player_count(players.get("online")), player_count(players.get("max")),
-        ping, plain_text(chat_text(data.get("description")), 512),
+        ping, plain_text(chat_text(data.get("description")), 512), inline_icon(data.get("favicon")),
     )
 
 
@@ -197,7 +198,8 @@ async def nethernet_status(client: aiohttp.ClientSession, ip: str, port: int, sc
     if (type(data.get("protocol")) is not int or not isinstance(name, str)
             or not isinstance(version, str) or online is None or maximum is None):
         raise ValueError("Missing NetherNet status information")
-    return ServerStatus(ip, port, "Bedrock", plain_text(version, 80), online, maximum, ping, plain_text(name, 512))
+    icon = inline_icon(data.get("favicon")) or inline_icon(data.get("icon"))
+    return ServerStatus(ip, port, "Bedrock", plain_text(version, 80), online, maximum, ping, plain_text(name, 512), icon)
 
 
 async def try_status(probe, timeout: float) -> ServerStatus | None:

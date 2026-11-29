@@ -9,7 +9,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from .models import ServerStatus
+from .models import ServerStatus, WhitelistState
 
 PAGE_SIZE = 128
 SORT_KEYS = {
@@ -42,7 +42,8 @@ class ResultStore:
                     id INTEGER PRIMARY KEY, ip INTEGER NOT NULL, port INTEGER NOT NULL,
                     edition TEXT NOT NULL, version TEXT NOT NULL, players_online INTEGER,
                     players_max INTEGER, ping_ms INTEGER NOT NULL, motd TEXT NOT NULL,
-                    version_order TEXT NOT NULL, players_order INTEGER NOT NULL, motd_order TEXT NOT NULL
+                    version_order TEXT NOT NULL, players_order INTEGER NOT NULL, motd_order TEXT NOT NULL,
+                    icon_png BLOB, whitelist TEXT NOT NULL DEFAULT 'Not Checked', whitelist_reason TEXT NOT NULL DEFAULT ''
                 )""")
                 for column, keys in SORT_KEYS.items():
                     if keys:
@@ -65,11 +66,11 @@ class ResultStore:
         with db:
             db.executemany("""INSERT INTO results (
                 ip, port, edition, version, players_online, players_max, ping_ms, motd,
-                version_order, players_order, motd_order
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                version_order, players_order, motd_order, icon_png
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
                 (int(IPv4Address(server.ip)), server.port, server.edition, server.version, server.players_online,
                  server.players_max, server.ping_ms, server.motd, server.version.casefold(),
-                 -1 if server.players_online is None else server.players_online, server.motd.casefold())
+                 -1 if server.players_online is None else server.players_online, server.motd.casefold(), server.icon_png)
                 for server in servers
             ))
 
@@ -81,7 +82,8 @@ class ResultStore:
         keys = (*terms, "id")
         direction = "DESC" if reverse else "ASC"
         order = ", ".join(f"{key} {direction}" for key in keys)
-        fields = ", ".join(("id, ip, port, edition, version, players_online, players_max, ping_ms, motd", *terms))
+        fields = ", ".join(("id, ip, port, edition, version, players_online, players_max, ping_ms, motd",
+                            "icon_png, whitelist, whitelist_reason", *terms))
         filters = "id <= ?"
         parameters = (through_id,)
         if after is not None:
@@ -95,10 +97,16 @@ class ResultStore:
             rows = db.execute(f"SELECT {fields} FROM results WHERE {filters} ORDER BY {order} LIMIT ?",
                               (*parameters, PAGE_SIZE)).fetchall()
         return [
-            ResultRow(row_id, ServerStatus(str(IPv4Address(ip)), port, edition, version, online, maximum, ping, motd),
+            ResultRow(row_id, ServerStatus(str(IPv4Address(ip)), port, edition, version, online, maximum, ping, motd,
+                                          icon, WhitelistState(whitelist), reason),
                       (*sort_values, row_id))
-            for row_id, ip, port, edition, version, online, maximum, ping, motd, *sort_values in rows
+            for row_id, ip, port, edition, version, online, maximum, ping, motd, icon, whitelist, reason, *sort_values in rows
         ]
+
+    def set_whitelist(self, row_id: int, state: WhitelistState, reason: str) -> None:
+        with self.writer() as db, db:
+            db.execute("UPDATE results SET whitelist = ?, whitelist_reason = ? WHERE id = ? AND edition = 'Java'",
+                       (state.value, reason, row_id))
 
     def servers(self, through_id: int, sort: str | None, reverse: bool, cancel: Event | None = None) -> Iterator[ServerStatus]:
         after = None

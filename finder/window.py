@@ -1,6 +1,7 @@
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
+from functools import lru_cache
 from ipaddress import IPv4Address
 from pathlib import Path
 import sqlite3
@@ -9,7 +10,11 @@ import time
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 
+from PIL import Image, ImageTk
+
 from . import __version__
+from .account_window import AccountManager
+from .images import server_images
 from .models import (
     DEFAULT_BEDROCK_PORT,
     DEFAULT_JAVA_PORT,
@@ -17,23 +22,27 @@ from .models import (
     DEFAULT_WORKERS,
     ScanOptions,
     ServerStatus,
+    WhitelistState,
 )
 from .results import PageKey, ResultRow, ResultStore
 from .scanner import ScanProgress, ScanSession
 from .storage import ScanRecord, export_csv, load_records, save_record
 from .usage import format_bytes, working_set_bytes
+from .whitelist import ManagementTarget, WhitelistResult, run_check
 
 FACE = "#c8cdce"
 LIGHT = "#f0f3f2"
 SHADOW = "#7c8689"
 TEXT = "#17252a"
 SELECTED = "#183967"
+CHECKING_RESULT = WhitelistResult(WhitelistState.CHECKING, "Waiting for the authenticated management reply.")
 RESULT_COLUMNS = (
     ("address", "Address", 150, "w"),
     ("edition", "Edition", 72, "w"),
     ("version", "Version", 106, "w"),
     ("players", "Players", 67, "e"),
     ("ping", "Ping (ms)", 71, "e"),
+    ("whitelist", "Whitelist", 108, "w"),
     ("motd", "Server message", 218, "w"),
 )
 
@@ -71,10 +80,14 @@ class FinderWindow:
         self.page = ResultPage()
         self.page_future: Future[ResultPage] | None = None
         self.export_future: Future[None] | None = None
+        self.check_future: Future[WhitelistResult | None] | None = None
+        self.check_cancel = Event()
         self.io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="finder-disk")
         self.cancel_io = Event()
         self.failed_page_at = None
         self.results: dict[str, ServerStatus] = {}
+        self.row_photos: dict[str, tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]] = {}
+        self.icon_photos = lru_cache(maxsize=256)(self.create_server_photos)
         self.records: list[ScanRecord] = []
         self.state = "Ready"
         self.closing = False
@@ -87,7 +100,7 @@ class FinderWindow:
 
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
-        self.compact = screen_height < 750
+        self.compact = screen_height < 780
         width = min(1060, screen_width - 32)
         height = min(680, screen_height - 98)
         left = (screen_width - width) // 2
@@ -96,6 +109,7 @@ class FinderWindow:
         root.configure(background=FACE)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.configure_styles()
+        self.account = AccountManager(root, history_path.parent)
 
         self.first_ip = tk.StringVar(value="127.0.0.1")
         self.last_ip = tk.StringVar(value="127.0.0.1")
@@ -108,6 +122,7 @@ class FinderWindow:
         self.timeout = tk.StringVar(value=str(DEFAULT_TIMEOUT_MS))
         self.workers = tk.StringVar(value=str(DEFAULT_WORKERS))
         self.message = tk.StringVar()
+        self.whitelist_reason = tk.StringVar()
         self.progress_text = tk.StringVar()
         self.status_text = tk.StringVar()
         self.servers_text = tk.StringVar()
@@ -154,6 +169,7 @@ class FinderWindow:
         style.configure("TNotebook.Tab", padding=(13, 5))
         style.map("TNotebook.Tab", background=[("selected", LIGHT), ("active", "#dce1e1")])
         style.configure("Treeview", rowheight=23, background="white", fieldbackground="white", relief="sunken")
+        style.configure("Server.Treeview", rowheight=36)
         style.configure("Treeview.Heading", background=FACE, foreground=TEXT, padding=(4, 5), relief="raised")
         style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", "white")])
         style.configure("Horizontal.TProgressbar", background="#087c80", troughcolor="white", thickness=14)
@@ -177,6 +193,7 @@ class FinderWindow:
         self.tools_menu = tk.Menu(bar, tearoff=False)
         self.tools_menu.add_command(label="Copy server address", command=self.copy_server)
         self.tools_menu.add_command(label="Open scan history", command=lambda: self.tabs.select(self.history_tab))
+        self.tools_menu.add_command(label="Account Manager", command=self.account.open)
         bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
 
         self.settings_menu = tk.Menu(bar, tearoff=False)
@@ -212,6 +229,7 @@ class FinderWindow:
         self.stop_button.pack(side="left")
         ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10, pady=2)
         self.export_button.pack(side="left")
+        ttk.Button(toolbar, text="Account Manager", command=self.account.open).pack(side="right")
 
     def create_status_bar(self) -> None:
         bar = ttk.Frame(self.root, padding=(4, 3, 4, 4), relief="ridge", borderwidth=2)
@@ -272,23 +290,35 @@ class FinderWindow:
         self.tabs.add(self.results_tab, text="Servers", underline=0)
         self.tabs.add(self.history_tab, text="History", underline=0)
 
-        self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"))
+        self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"), icons=True)
         self.table.bind("<<TreeviewSelect>>", self.select_server)
         self.table.bind("<Double-1>", self.copy_row)
         self.table.bind("<Control-c>", lambda _: self.copy_server())
         for name, label, _, _ in RESULT_COLUMNS:
-            self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
+            if name != "whitelist":
+                self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
 
         detail = ttk.Frame(self.results_tab)
         detail.grid(row=1, column=0, sticky="ew", pady=(7, 0))
-        ttk.Label(detail, text="Message", padding=(0, 0, 8, 0)).pack(side="left")
-        self.live_button = ttk.Button(detail, text="Live", command=self.follow_results)
-        self.next_button = ttk.Button(detail, text="Next", command=lambda: self.move_page(False))
-        self.prev_button = ttk.Button(detail, text="Prev", command=lambda: self.move_page(True))
+        detail.columnconfigure(2, weight=1)
+        self.empty_preview = ImageTk.PhotoImage(Image.new("RGBA", (64, 64), FACE), master=self.root)
+        self.server_preview = ttk.Label(detail, image=self.empty_preview, relief="sunken")
+        self.server_preview.grid(row=0, column=0, rowspan=2, padx=(0, 8), sticky="w")
+        for row, label, value in ((0, "Message", self.message), (1, "Whitelist", self.whitelist_reason)):
+            ttk.Label(detail, text=label, padding=(0, 0, 8, 0)).grid(row=row, column=1, sticky="w")
+            ttk.Entry(detail, textvariable=value, state="readonly").grid(row=row, column=2, sticky="ew")
+        actions = ttk.Frame(detail)
+        actions.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        self.check_button = ttk.Button(actions, text="Check Whitelist", command=self.open_whitelist_check)
+        self.cancel_check_button = ttk.Button(actions, text="Cancel Check", command=self.cancel_whitelist_check)
+        self.check_button.pack(side="left")
+        self.cancel_check_button.pack(side="left", padx=(4, 0))
+        self.live_button = ttk.Button(actions, text="Live", command=self.follow_results)
+        self.next_button = ttk.Button(actions, text="Next", command=lambda: self.move_page(False))
+        self.prev_button = ttk.Button(actions, text="Prev", command=lambda: self.move_page(True))
         for button in (self.live_button, self.next_button, self.prev_button):
             button.pack(side="right", padx=(3, 0))
-        ttk.Label(detail, textvariable=self.page_text, padding=(6, 0, 4, 0)).pack(side="right")
-        ttk.Entry(detail, textvariable=self.message, state="readonly").pack(side="left", fill="x", expand=True)
+        ttk.Label(actions, textvariable=self.page_text, padding=(6, 0, 4, 0)).pack(side="right")
 
         self.history_table = self.create_table(self.history_tab, (
             ("date", "Started", 139, "w"), ("range", "IPv4 range", 214, "w"),
@@ -298,16 +328,20 @@ class FinderWindow:
         self.history_button = ttk.Button(self.history_tab, text="Use settings", command=self.restore_history_settings)
         self.history_button.grid(row=1, column=0, sticky="w", pady=(7, 0))
 
-    def create_table(self, tab: ttk.Frame, columns: tuple, stretch: tuple[str, ...]) -> ttk.Treeview:
+    def create_table(self, tab: ttk.Frame, columns: tuple, stretch: tuple[str, ...], *, icons=False) -> ttk.Treeview:
         tab.grid_rowconfigure(0, weight=1)
         tab.grid_columnconfigure(0, weight=1)
         frame = ttk.Frame(tab, relief="sunken", borderwidth=1)
         frame.grid(row=0, column=0, sticky="nsew")
         frame.grid_rowconfigure(0, weight=1)
         frame.grid_columnconfigure(0, weight=1)
-        table = ttk.Treeview(frame, columns=[name for name, _, _, _ in columns], show="headings",
-                             selectmode="browse", height=5 if self.compact else 10)
+        height = (2 if self.compact else 6) if icons else (5 if self.compact else 10)
+        table = ttk.Treeview(frame, columns=[name for name, _, _, _ in columns], show="tree headings" if icons else "headings",
+                             style="Server.Treeview" if icons else "Treeview", selectmode="browse", height=height)
         table.grid(row=0, column=0, sticky="nsew")
+        if icons:
+            table.heading("#0", text="Icon", anchor="center")
+            table.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
         for name, label, width, anchor in columns:
             table.heading(name, text=label, anchor="w")
             table.column(name, width=width, minwidth=width if name not in stretch else 82,
@@ -345,7 +379,7 @@ class FinderWindow:
         self.log.configure(state="disabled")
 
     def start(self) -> None:
-        if self.closing or self.session is not None or self.page_future is not None or self.export_future is not None:
+        if self.closing or any((self.session, self.page_future, self.export_future, self.check_future)):
             return
         try:
             options = ScanOptions.parse(
@@ -402,10 +436,10 @@ class FinderWindow:
 
     def poll(self) -> None:
         self.poll_id = None
-        controls_changed = False
+        controls_changed = not self.closing and self.account.poll()
         if self.session is not None:
             progress = self.session.progress()
-            controls_changed = self.found == 0 and progress.found > 0
+            controls_changed = controls_changed or (self.found == 0 and progress.found > 0)
             self.checked, self.found = progress.checked, progress.found
             self.sent, self.received = progress.sent, progress.received
             if progress.outcome is not None:
@@ -434,6 +468,10 @@ class FinderWindow:
                     messagebox.showerror("Export CSV", str(error), parent=self.root)
             else:
                 self.write_log(f"Exported {self.export_count:,} results to {self.export_path.name}.")
+            controls_changed = True
+
+        if self.check_future is not None and self.check_future.done() and self.page_future is None:
+            self.finish_whitelist_check()
             controls_changed = True
 
         if self.closing:
@@ -474,13 +512,18 @@ class FinderWindow:
         pause_icon = self.icons["start" if self.state == "Paused" else "pause"]
         idle_state = "disabled" if busy else "normal"
         active_state = "normal" if scanning else "disabled"
-        start_state = "normal" if not busy and self.page_future is None and self.export_future is None else "disabled"
-        export_state = "normal" if self.found and self.export_future is None else "disabled"
+        checking = self.check_future is not None
+        start_state = "normal" if not busy and not any((self.page_future, self.export_future, self.check_future)) else "disabled"
+        export_state = "normal" if self.found and self.export_future is None and not checking else "disabled"
         copy_state = "normal" if self.table.selection() else "disabled"
         self.start_button.configure(state=start_state)
         self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
         self.stop_button.configure(state=active_state)
         self.export_button.configure(state=export_state)
+        self.check_button.configure(state="normal" if self.selected_java_row() is not None and not any((
+            self.session, self.page_future, self.export_future, self.check_future
+        )) else "disabled")
+        self.cancel_check_button.configure(state="normal" if checking and not self.check_cancel.is_set() else "disabled")
         self.file_menu.entryconfigure(0, state=export_state)
         self.scan_menu.entryconfigure(0, state=start_state)
         self.scan_menu.entryconfigure(1, label=pause_label, state=active_state)
@@ -534,6 +577,8 @@ class FinderWindow:
 
         def read() -> ResultPage:
             rows = store.page(total, sort=sort, reverse=reverse ^ (previous or live), after=after, cancel=self.cancel_io)
+            for row in rows:
+                server_images(row.server.icon_png)
             if previous or live:
                 rows.reverse()
             start = total - len(rows) if live else offset
@@ -565,18 +610,27 @@ class FinderWindow:
     def render_page(self, page: ResultPage) -> None:
         self.page = page
         current = {str(row.id): row.server for row in page.rows}
+        if self.check_future is not None and self.check_row in current:
+            current[self.check_row] = replace(current[self.check_row], whitelist=CHECKING_RESULT.state,
+                                              whitelist_reason=CHECKING_RESULT.reason)
         removed = self.results.keys() - current.keys()
         if removed:
             self.table.delete(*removed)
+            for row in removed:
+                self.row_photos.pop(row, None)
         for index, (row, server) in enumerate(current.items()):
             tags = ("alternate",) if index % 2 else ()
             if row in self.results:
                 self.table.item(row, tags=tags)
+                self.table.set(row, "whitelist", server.whitelist.value)
                 continue
             online = "—" if server.players_online is None else str(server.players_online)
             maximum = "—" if server.players_max is None else str(server.players_max)
-            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", server.ping_ms, server.motd)
-            self.table.insert("", "end", iid=row, tags=tags, values=values)
+            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", server.ping_ms,
+                      server.whitelist.value, server.motd)
+            photos = self.icon_photos(server.icon_png)
+            self.row_photos[row] = photos
+            self.table.insert("", "end", iid=row, tags=tags, values=values, image=photos[0])
         self.results = current
         self.table.set_children("", *current)
         if page.live and page.rows and not self.table.selection():
@@ -588,11 +642,114 @@ class FinderWindow:
             self.table.heading(name, text=label + (marker if name == page.sort else ""))
         self.select_server()
 
+    def create_server_photos(self, png: bytes | None) -> tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]:
+        small, large = server_images(png)
+        return ImageTk.PhotoImage(small, master=self.root), ImageTk.PhotoImage(large, master=self.root)
+
     def select_server(self, _event: tk.Event | None = None) -> None:
         selection = self.table.selection()
         server = self.results.get(selection[0]) if selection else None
         self.message.set(server.motd if server else "")
+        self.whitelist_reason.set((server.whitelist_reason or server.whitelist.value) if server else "")
+        self.server_preview.configure(image=self.row_photos[selection[0]][1] if server else self.empty_preview)
         self.update_controls()
+
+    def selected_java_row(self) -> str | None:
+        selected = self.table.selection()
+        server = self.results.get(selected[0]) if selected else None
+        return selected[0] if server and server.edition == "Java" else None
+
+    def open_whitelist_check(self) -> None:
+        row = self.selected_java_row()
+        if row is None or self.closing or any((self.session, self.page_future, self.export_future, self.check_future)):
+            return
+        profile = self.account.active_profile
+        if profile is None:
+            messagebox.showinfo("Check Whitelist", "Sign in with a verified Java Edition account first.", parent=self.root)
+            self.account.open()
+            return
+
+        server = self.results[row]
+        dialog = tk.Toplevel(self.root)
+        dialog.transient(self.root)
+        dialog.title("Check Whitelist")
+        dialog.resizable(False, False)
+        panel = ttk.Frame(dialog, padding=12)
+        panel.pack(fill="both", expand=True)
+        ttk.Label(panel, text=f"Server {server.address}  •  Account {profile.username}").grid(
+            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8)
+        )
+        ttk.Label(panel, text="Management port").grid(row=1, column=0, sticky="w", padx=(0, 10), pady=3)
+        ttk.Label(panel, text="Management secret").grid(row=2, column=0, sticky="w", padx=(0, 10), pady=3)
+        port = ttk.Entry(panel, width=26)
+        port.grid(row=1, column=1, sticky="ew", pady=3)
+        secret = ttk.Entry(panel, width=26, show="*")
+        secret.grid(row=2, column=1, sticky="ew", pady=3)
+        use_tls = tk.BooleanVar(master=dialog, value=True)
+        if IPv4Address(server.ip).is_loopback:
+            ttk.Checkbutton(panel, text="Use TLS", variable=use_tls).grid(row=3, column=0, columnspan=2, sticky="w", pady=3)
+        consent = tk.BooleanVar(master=dialog, value=False)
+
+        def confirm() -> None:
+            active = self.account.active_profile
+            if not consent.get() or self.closing or self.session is not None or self.check_future is not None:
+                return
+            if active is None or active.uuid != profile.uuid:
+                messagebox.showerror("Check Whitelist", "The account session changed. Sign in again before checking.", parent=dialog)
+                return
+            try:
+                target = ManagementTarget.parse(server.ip, port.get(), secret.get(), use_tls.get())
+            except ValueError as error:
+                messagebox.showerror("Check Whitelist", str(error), parent=dialog)
+                return
+            self.check_row = row
+            self.previous_check = WhitelistResult(server.whitelist, server.whitelist_reason)
+            self.check_cancel.clear()
+            self.check_future = self.io.submit(run_check, target, active.uuid, self.check_cancel)
+            secret.delete(0, "end")
+            dialog.destroy()
+            self.show_whitelist_result(row, CHECKING_RESULT)
+
+        button_row = ttk.Frame(panel)
+        button_row.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        check = ttk.Button(button_row, text="Check Whitelist", command=confirm, state="disabled")
+        check.pack(side="left")
+        ttk.Button(button_row, text="Cancel", command=dialog.destroy).pack(side="right")
+        ttk.Checkbutton(panel, text="I have permission to query this server's management API.", variable=consent,
+                        command=lambda: check.configure(state="normal" if consent.get() else "disabled")).grid(
+            row=4, column=0, columnspan=2, sticky="w", pady=(7, 0)
+        )
+        dialog.grab_set()
+        port.focus_set()
+
+    def cancel_whitelist_check(self) -> None:
+        if self.check_future is not None:
+            self.check_cancel.set()
+            self.update_controls()
+
+    def finish_whitelist_check(self) -> None:
+        future, self.check_future = self.check_future, None
+        try:
+            result = future.result()
+        except Exception:
+            result = WhitelistResult(WhitelistState.ERROR, "The management check could not be completed.")
+        if self.check_cancel.is_set() or result is None:
+            result = self.previous_check
+        else:
+            try:
+                self.result_store.set_whitelist(int(self.check_row), result.state, result.reason)
+            except (OSError, sqlite3.Error):
+                if not self.closing:
+                    self.write_log("Could not save the whitelist result.")
+                result = self.previous_check
+        if not self.closing:
+            self.show_whitelist_result(self.check_row, result)
+
+    def show_whitelist_result(self, row: str, result: WhitelistResult) -> None:
+        if row in self.results:
+            self.results[row] = replace(self.results[row], whitelist=result.state, whitelist_reason=result.reason)
+            self.table.set(row, "whitelist", result.state.value)
+        self.select_server()
 
     def copy_row(self, event: tk.Event) -> None:
         row = self.table.identify_row(event.y)
@@ -609,7 +766,7 @@ class FinderWindow:
             self.write_log(f"Copied {server.address}.")
 
     def export(self) -> None:
-        if not self.found or self.export_future is not None or self.closing:
+        if not self.found or self.export_future is not None or self.check_future is not None or self.closing:
             return
         filename = filedialog.asksaveasfilename(
             parent=self.root, title="Export server results", initialfile="minecraft-servers.csv",
@@ -679,11 +836,12 @@ class FinderWindow:
     def close(self) -> None:
         self.closing = True
         self.cancel_io.set()
+        self.check_cancel.set()
         self.stop()
         self.close_if_idle()
 
     def close_if_idle(self) -> bool:
-        if any((self.session, self.page_future, self.export_future)):
+        if any((self.session, self.page_future, self.export_future, self.check_future)):
             return False
         if self.poll_id is not None:
             self.root.after_cancel(self.poll_id)
