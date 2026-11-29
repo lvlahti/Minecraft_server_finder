@@ -120,15 +120,32 @@ class AccountStorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             service = AccountService(Path(folder))
             self.assertFalse(service.has_session)
-            with self.assertRaisesRegex(AccountError, "Client ID"):
-                service.sign_in("")
+            with self.assertRaisesRegex(AccountError, "approved by Mojang"):
+                service.sign_in()
+
+    def test_packaged_id_enables_interactive_sign_in_without_user_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            shipped = directory / "approved-id.txt"
+            shipped.write_text(CLIENT_ID, encoding="utf-8")
+            (directory / "microsoft-client-id.txt").write_text(str(PLAYER_ID), encoding="utf-8")
+            service = AccountService(directory, shipped)
+            self.assertEqual(service.client_id, CLIENT_ID)
+            profile = AccountProfile("TestPlayer", PLAYER_ID, True, time.monotonic() + 100)
+            reply = {"access_token": "synthetic"}
+            with patch.object(service, "_application") as application, patch.object(service, "_profile", return_value=profile) as read_profile:
+                app = application.return_value
+                app.acquire_token_interactive.return_value = reply
+                self.assertIs(service.sign_in(), profile)
+                app.acquire_token_interactive.assert_called_once_with(["XboxLive.signin"], prompt="select_account", timeout=120)
+                read_profile.assert_called_once_with(reply)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows DPAPI")
     def test_dpapi_protects_cache_and_restore_uses_silent_auth(self):
         with tempfile.TemporaryDirectory() as folder:
             directory = Path(folder)
+            (directory / "microsoft-client-id.txt").write_text(CLIENT_ID, encoding="utf-8")
             service = AccountService(directory)
-            service.configure(CLIENT_ID)
             # Test the real Windows encryption without sending a credential to Microsoft.
             proof = "synthetic-cache-token"
             storage = FilePersistenceWithDataProtection(str(service.cache_path))

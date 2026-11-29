@@ -21,7 +21,7 @@ XBOX_USER_URL = "https://user.auth.xboxlive.com/user/authenticate"
 XBOX_XSTS_URL = "https://xsts.auth.xboxlive.com/xsts/authorize"
 MINECRAFT_API = "https://api.minecraftservices.com"
 XBOX_SCOPES = ["XboxLive.signin"]
-SETUP_REQUIRED = "Set a Mojang-approved Microsoft application Client ID."
+SETUP_REQUIRED = "Microsoft sign-in requires an app registration approved by Mojang."
 
 
 class AccountError(Exception):
@@ -45,27 +45,19 @@ class AccountProfile:
         return time.monotonic() < self.expires_at
 
 
-def client_id_from_text(value: str) -> str:
-    value = value.strip()
-    if not value:
-        raise AccountError(SETUP_REQUIRED)
+def read_client_id(path: Path) -> str:
     try:
-        return str(UUID(value))
-    except ValueError:
-        raise AccountError("Enter the Application (Client) ID from your app registration.") from None
+        with path.open(encoding="utf-8-sig") as config:
+            return str(UUID(config.read(256).strip()))
+    except (OSError, UnicodeError, ValueError):
+        return ""
 
 
 class AccountService:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, client_id_path: Path | None = None) -> None:
         self.directory = directory
-        self.config_path = directory / "microsoft-client-id.txt"
-        self.client_id = ""
-        if self.config_path.is_file():
-            try:
-                with self.config_path.open(encoding="utf-8") as config:
-                    self.client_id = client_id_from_text(config.read(128))
-            except (OSError, UnicodeError, AccountError):
-                pass
+        packaged_id = read_client_id(client_id_path) if client_id_path is not None else ""
+        self.client_id = packaged_id or read_client_id(directory / "microsoft-client-id.txt")
 
     @property
     def cache_path(self) -> Path:
@@ -74,13 +66,6 @@ class AccountService:
     @property
     def has_session(self) -> bool:
         return bool(self.client_id) and self.cache_path.is_file()
-
-    def configure(self, client_id: str) -> None:
-        approved_id = client_id_from_text(client_id)
-        if approved_id != self.client_id:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            self.config_path.write_text(approved_id + "\n", encoding="utf-8")
-            self.client_id = approved_id
 
     def _application(self) -> msal.PublicClientApplication:
         if not self.client_id:
@@ -92,8 +77,7 @@ class AccountService:
             timeout=8, enable_pii_log=False,
         )
 
-    def sign_in(self, client_id: str) -> AccountProfile:
-        self.configure(client_id)
+    def sign_in(self) -> AccountProfile:
         app = self._application()
         result = app.acquire_token_interactive(XBOX_SCOPES, prompt="select_account", timeout=120)
         if not isinstance(result, dict) or not isinstance(result.get("access_token"), str):

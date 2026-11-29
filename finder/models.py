@@ -113,6 +113,7 @@ class ServerStatus:
     icon_png: bytes | None = field(default=None, repr=False)
     whitelist: WhitelistState = WhitelistState.NOT_CHECKED
     whitelist_reason: str = ""
+    responding: bool = True
 
     @property
     def address(self) -> str:

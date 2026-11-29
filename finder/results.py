@@ -43,7 +43,8 @@ class ResultStore:
                     edition TEXT NOT NULL, version TEXT NOT NULL, players_online INTEGER,
                     players_max INTEGER, ping_ms INTEGER NOT NULL, motd TEXT NOT NULL,
                     version_order TEXT NOT NULL, players_order INTEGER NOT NULL, motd_order TEXT NOT NULL,
-                    icon_png BLOB, whitelist TEXT NOT NULL DEFAULT 'Not Checked', whitelist_reason TEXT NOT NULL DEFAULT ''
+                    icon_png BLOB, whitelist TEXT NOT NULL DEFAULT 'Not Checked', whitelist_reason TEXT NOT NULL DEFAULT '',
+                    responding INTEGER NOT NULL DEFAULT 1
                 )""")
                 for column, keys in SORT_KEYS.items():
                     if keys:
@@ -83,7 +84,7 @@ class ResultStore:
         direction = "DESC" if reverse else "ASC"
         order = ", ".join(f"{key} {direction}" for key in keys)
         fields = ", ".join(("id, ip, port, edition, version, players_online, players_max, ping_ms, motd",
-                            "icon_png, whitelist, whitelist_reason", *terms))
+                            "icon_png, whitelist, whitelist_reason, responding", *terms))
         filters = "id <= ?"
         parameters = (through_id,)
         if after is not None:
@@ -98,10 +99,33 @@ class ResultStore:
                               (*parameters, PAGE_SIZE)).fetchall()
         return [
             ResultRow(row_id, ServerStatus(str(IPv4Address(ip)), port, edition, version, online, maximum, ping, motd,
-                                          icon, WhitelistState(whitelist), reason),
+                                          icon, WhitelistState(whitelist), reason, bool(responding)),
                       (*sort_values, row_id))
-            for row_id, ip, port, edition, version, online, maximum, ping, motd, icon, whitelist, reason, *sort_values in rows
+            for row_id, ip, port, edition, version, online, maximum, ping, motd, icon, whitelist, reason, responding, *sort_values in rows
         ]
+
+    @staticmethod
+    def refresh_targets(db: sqlite3.Connection, through_id: int) -> Iterator[tuple[int, str, int, str]]:
+        after = 0
+        while rows := db.execute("SELECT id, ip, port, edition FROM results WHERE id > ? AND id <= ? ORDER BY id LIMIT ?",
+                                 (after, through_id, PAGE_SIZE)).fetchall():
+            for row_id, ip, port, edition in rows:
+                yield row_id, str(IPv4Address(ip)), port, edition
+            after = rows[-1][0]
+
+    @staticmethod
+    def update_status(db: sqlite3.Connection, row_id: int, server: ServerStatus | None) -> None:
+        with db:
+            if server is None:
+                db.execute("UPDATE results SET responding = 0 WHERE id = ?", (row_id,))
+                return
+            db.execute("""UPDATE results SET version = ?, players_online = ?, players_max = ?, ping_ms = ?, motd = ?,
+                          version_order = ?, players_order = ?, motd_order = ?, icon_png = ?, responding = 1
+                          WHERE id = ?""", (
+                server.version, server.players_online, server.players_max, server.ping_ms, server.motd,
+                server.version.casefold(), -1 if server.players_online is None else server.players_online,
+                server.motd.casefold(), server.icon_png, row_id,
+            ))
 
     def set_whitelist(self, row_id: int, state: WhitelistState, reason: str) -> None:
         with self.writer() as db, db:

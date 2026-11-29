@@ -4,6 +4,7 @@ from datetime import datetime
 from functools import lru_cache
 from ipaddress import IPv4Address
 from pathlib import Path
+import os
 import sqlite3
 from threading import Event
 import time
@@ -15,6 +16,7 @@ from PIL import Image, ImageTk
 from . import __version__
 from .account_window import AccountManager
 from .images import server_images
+from .minecraft_window import MinecraftImportDialog
 from .models import (
     DEFAULT_BEDROCK_PORT,
     DEFAULT_JAVA_PORT,
@@ -35,6 +37,7 @@ LIGHT = "#f0f3f2"
 SHADOW = "#7c8689"
 TEXT = "#17252a"
 SELECTED = "#183967"
+SERVER_ROW_SIZE = 36
 CHECKING_RESULT = WhitelistResult(WhitelistState.CHECKING, "Waiting for the authenticated management reply.")
 RESULT_COLUMNS = (
     ("address", "Address", 150, "w"),
@@ -72,10 +75,11 @@ def toolbar_icons(root: tk.Tk) -> dict[str, tk.PhotoImage]:
 
 
 class FinderWindow:
-    def __init__(self, root: tk.Tk, history_path: Path) -> None:
+    def __init__(self, root: tk.Tk, history_path: Path, *, client_id_path: Path | None = None) -> None:
         self.root = root
         self.history_path = history_path
         self.session: ScanSession | None = None
+        self.last_scan_options: ScanOptions | None = None
         self.result_store: ResultStore | None = None
         self.page = ResultPage()
         self.page_future: Future[ResultPage] | None = None
@@ -94,6 +98,7 @@ class FinderWindow:
         self.checked = 0
         self.found = 0
         self.total = 0
+        self.progress_unit = "IPs"
         self.elapsed = 0
         self.sent = self.received = 0
         self.next_memory_sample = 0.0
@@ -109,7 +114,7 @@ class FinderWindow:
         root.configure(background=FACE)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.configure_styles()
-        self.account = AccountManager(root, history_path.parent)
+        self.account = AccountManager(root, history_path.parent, client_id_path)
 
         self.first_ip = tk.StringVar(value="127.0.0.1")
         self.last_ip = tk.StringVar(value="127.0.0.1")
@@ -169,7 +174,10 @@ class FinderWindow:
         style.configure("TNotebook.Tab", padding=(13, 5))
         style.map("TNotebook.Tab", background=[("selected", LIGHT), ("active", "#dce1e1")])
         style.configure("Treeview", rowheight=23, background="white", fieldbackground="white", relief="sunken")
-        style.configure("Server.Treeview", rowheight=36)
+        style.configure("Server.Treeview", rowheight=SERVER_ROW_SIZE)
+        style.layout("Server.Treeview.Item", [
+            ("Treeitem.padding", {"sticky": "nswe", "children": [("Treeitem.image", {"side": "left", "sticky": ""})]})
+        ])
         style.configure("Treeview.Heading", background=FACE, foreground=TEXT, padding=(4, 5), relief="raised")
         style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", "white")])
         style.configure("Horizontal.TProgressbar", background="#087c80", troughcolor="white", thickness=14)
@@ -188,12 +196,14 @@ class FinderWindow:
         self.scan_menu.add_command(label="Start", accelerator="Ctrl+R", command=self.start)
         self.scan_menu.add_command(label="Pause", accelerator="Ctrl+P", command=self.pause)
         self.scan_menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
+        self.scan_menu.add_command(label="Refresh Servers", command=self.refresh)
         bar.add_cascade(label="Scan", menu=self.scan_menu, underline=0)
 
         self.tools_menu = tk.Menu(bar, tearoff=False)
         self.tools_menu.add_command(label="Copy server address", command=self.copy_server)
         self.tools_menu.add_command(label="Open scan history", command=lambda: self.tabs.select(self.history_tab))
         self.tools_menu.add_command(label="Account Manager", command=self.account.open)
+        self.tools_menu.add_command(label="Add to Minecraft…", command=self.add_to_minecraft)
         bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
 
         self.settings_menu = tk.Menu(bar, tearoff=False)
@@ -217,18 +227,22 @@ class FinderWindow:
         toolbar.pack(fill="x")
         self.icons = toolbar_icons(self.root)
         self.start_button = ttk.Button(toolbar, text="Start", image=self.icons["start"], compound="left",
-                                       width=9, command=self.start)
+                                       width=7, command=self.start)
         self.pause_button = ttk.Button(toolbar, text="Pause", image=self.icons["pause"], compound="left",
-                                       width=9, command=self.pause)
+                                       width=7, command=self.pause)
         self.stop_button = ttk.Button(toolbar, text="Stop", image=self.icons["stop"], compound="left",
-                                      width=9, command=self.stop)
+                                      width=7, command=self.stop)
+        self.refresh_button = ttk.Button(toolbar, text="Refresh Servers", command=self.refresh)
         self.export_button = ttk.Button(toolbar, text="Export CSV", image=self.icons["export"], compound="left",
                                         command=self.export)
+        self.add_button = ttk.Button(toolbar, text="Add to Minecraft…", command=self.add_to_minecraft)
         self.start_button.pack(side="left", padx=(0, 5))
         self.pause_button.pack(side="left", padx=(0, 5))
         self.stop_button.pack(side="left")
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=10, pady=2)
-        self.export_button.pack(side="left")
+        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=7, pady=2)
+        self.refresh_button.pack(side="left", padx=(0, 5))
+        self.export_button.pack(side="left", padx=(0, 5))
+        self.add_button.pack(side="left")
         ttk.Button(toolbar, text="Account Manager", command=self.account.open).pack(side="right")
 
     def create_status_bar(self) -> None:
@@ -337,11 +351,12 @@ class FinderWindow:
         frame.grid_columnconfigure(0, weight=1)
         height = (2 if self.compact else 6) if icons else (5 if self.compact else 10)
         table = ttk.Treeview(frame, columns=[name for name, _, _, _ in columns], show="tree headings" if icons else "headings",
-                             style="Server.Treeview" if icons else "Treeview", selectmode="browse", height=height)
+                             style="Server.Treeview" if icons else "Treeview",
+                             selectmode="extended" if icons else "browse", height=height)
         table.grid(row=0, column=0, sticky="nsew")
         if icons:
             table.heading("#0", text="Icon", anchor="center")
-            table.column("#0", width=48, minwidth=48, stretch=False, anchor="center")
+            table.column("#0", width=SERVER_ROW_SIZE, minwidth=SERVER_ROW_SIZE, stretch=False, anchor="center")
         for name, label, width, anchor in columns:
             table.heading(name, text=label, anchor="w")
             table.column(name, width=width, minwidth=width if name not in stretch else 82,
@@ -401,28 +416,50 @@ class FinderWindow:
         if self.result_store is not None:
             self.result_store.close()
         self.result_store = store
-        self.checked, self.found, self.total, self.elapsed = 0, 0, options.size, 0
-        self.sent = self.received = 0
+        self.last_scan_options = options
+        self.found = 0
         self.failed_page_at = None
         self.render_page(ResultPage())
-        self.started = time.monotonic()
         self.started_at = datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.start_session(ScanSession(options, store), options.size, "Scanning", "IPs",
+                           f"Checking {options.first} through {options.last} ({options.size:,} IPs).")
+
+    @property
+    def refreshing(self) -> bool:
+        return self.session is not None and self.session.refresh_count is not None
+
+    def refresh(self) -> None:
+        if self.closing or not self.found or any((self.session, self.page_future, self.export_future, self.check_future)):
+            return
+        options, store = self.last_scan_options, self.result_store
+        if options is None or store is None:
+            return
+        session = ScanSession(options, store, refresh_count=self.found)
+        self.start_session(session, self.found, "Refreshing", "servers",
+                           f"Refreshing {self.found:,} discovered servers.")
+
+    def start_session(self, session: ScanSession, total: int, state: str, unit: str, message: str) -> None:
+        self.checked, self.total, self.elapsed = 0, total, 0
+        self.sent = self.received = 0
+        self.started = time.monotonic()
+        self.progress_unit = unit
         self.progress.configure(value=0, maximum=self.total)
         self.tabs.select(self.results_tab)
-        self.state = "Scanning"
-        self.session = ScanSession(options, store)
-        self.write_log(f"Checking {options.first} through {options.last} ({options.size:,} IPs).")
+        self.state = state
+        self.session = session
+        self.write_log(message)
         self.update_controls()
         self.update_status()
-        self.session.start()
+        session.start()
 
     def pause(self) -> None:
-        if self.session is None or self.state not in ("Scanning", "Paused"):
+        if self.session is None or self.state == "Stopping":
             return
-        paused = self.state == "Scanning"
+        paused = self.state != "Paused"
         self.session.pause(paused)
-        self.state = "Paused" if paused else "Scanning"
-        self.write_log("Paused. Checks already in progress can finish." if paused else "Scan resumed.")
+        operation = "Refresh" if self.refreshing else "Scan"
+        self.state = "Paused" if paused else ("Refreshing" if self.refreshing else "Scanning")
+        self.write_log("Paused. Checks already in progress can finish." if paused else f"{operation} resumed.")
         self.update_controls()
         self.update_status()
 
@@ -439,8 +476,10 @@ class FinderWindow:
         controls_changed = not self.closing and self.account.poll()
         if self.session is not None:
             progress = self.session.progress()
-            controls_changed = controls_changed or (self.found == 0 and progress.found > 0)
-            self.checked, self.found = progress.checked, progress.found
+            self.checked = progress.checked
+            if not self.refreshing:
+                controls_changed = controls_changed or (self.found == 0 and progress.found > 0)
+                self.found = progress.found
             self.sent, self.received = progress.sent, progress.received
             if progress.outcome is not None:
                 self.finish(progress)
@@ -486,13 +525,21 @@ class FinderWindow:
 
     def finish(self, progress: ScanProgress) -> None:
         options = self.session.options
+        refreshing = self.refreshing
         self.elapsed = int(time.monotonic() - self.started)
         self.session = None
         self.state = progress.outcome
-        self.write_log(f"{self.state}. IPs checked {self.checked:,} / {self.total:,}. Servers found {self.found:,}.")
+        if refreshing:
+            self.state = "Refreshed" if self.state == "Complete" else f"Refresh {self.state.lower()}"
+            self.write_log(f"{self.state}. Servers checked {self.checked:,} / {self.total:,}. Replied {progress.found:,}.")
+        else:
+            self.write_log(f"{self.state}. IPs checked {self.checked:,} / {self.total:,}. Servers found {self.found:,}.")
         self.write_log(f"Traffic {format_bytes(self.sent)} sent and {format_bytes(self.received)} received.")
         if progress.error:
             self.write_log(progress.error)
+        if refreshing:
+            self.request_page(self.found, sort=self.page.sort, reverse=self.page.reverse, live=self.page.live)
+            return
         try:
             save_record(self.history_path, ScanRecord(
                 self.started_at, options, self.checked, self.found, self.elapsed, self.state
@@ -514,12 +561,16 @@ class FinderWindow:
         active_state = "normal" if scanning else "disabled"
         checking = self.check_future is not None
         start_state = "normal" if not busy and not any((self.page_future, self.export_future, self.check_future)) else "disabled"
-        export_state = "normal" if self.found and self.export_future is None and not checking else "disabled"
+        refresh_state = "normal" if self.found and start_state == "normal" else "disabled"
+        export_state = "normal" if self.found and self.export_future is None and not checking and not self.refreshing else "disabled"
         copy_state = "normal" if self.table.selection() else "disabled"
+        add_state = "normal" if copy_state == "normal" and os.name == "nt" else "disabled"
         self.start_button.configure(state=start_state)
         self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
         self.stop_button.configure(state=active_state)
+        self.refresh_button.configure(state=refresh_state)
         self.export_button.configure(state=export_state)
+        self.add_button.configure(state=add_state)
         self.check_button.configure(state="normal" if self.selected_java_row() is not None and not any((
             self.session, self.page_future, self.export_future, self.check_future
         )) else "disabled")
@@ -528,7 +579,9 @@ class FinderWindow:
         self.scan_menu.entryconfigure(0, state=start_state)
         self.scan_menu.entryconfigure(1, label=pause_label, state=active_state)
         self.scan_menu.entryconfigure(2, state=active_state)
+        self.scan_menu.entryconfigure(3, state=refresh_state)
         self.tools_menu.entryconfigure(0, state=copy_state)
+        self.tools_menu.entryconfigure(3, state=add_state)
         self.settings_menu.entryconfigure(0, state=idle_state)
         self.history_button.configure(state="normal" if not busy and self.history_table.selection() else "disabled")
         for widget in self.settings_controls:
@@ -545,7 +598,7 @@ class FinderWindow:
             self.elapsed = int(time.monotonic() - self.started)
         self.progress.configure(value=self.checked)
         self.status_text.set(self.state)
-        self.progress_text.set(f"{self.checked:,} / {self.total:,} IPs")
+        self.progress_text.set(f"{self.checked:,} / {self.total:,} {self.progress_unit}")
         self.servers_text.set(f"Servers {self.found:,}")
         minutes, seconds = divmod(self.elapsed, 60)
         self.elapsed_text.set(f"{minutes:02d}:{seconds:02d}")
@@ -557,7 +610,7 @@ class FinderWindow:
         self.traffic_text.set(f"Traffic {format_bytes(self.sent + self.received)}")
 
     def update_page_controls(self) -> None:
-        ready = self.page_future is None
+        ready = self.page_future is None and not self.refreshing
         last = self.page.offset + len(self.page.rows)
         self.prev_button.configure(state="normal" if ready and self.page.offset > 0 else "disabled")
         self.next_button.configure(state="normal" if ready and last < self.page.total else "disabled")
@@ -571,7 +624,7 @@ class FinderWindow:
         self, total: int, offset: int = 0, *, sort: str | None = None, reverse: bool = False,
         after: PageKey | None = None, previous: bool = False, live: bool = False,
     ) -> None:
-        if self.result_store is None or self.page_future is not None or self.closing:
+        if self.result_store is None or self.page_future is not None or self.closing or self.refreshing:
             return
         store = self.result_store
 
@@ -620,17 +673,22 @@ class FinderWindow:
                 self.row_photos.pop(row, None)
         for index, (row, server) in enumerate(current.items()):
             tags = ("alternate",) if index % 2 else ()
-            if row in self.results:
+            old = self.results.get(row)
+            if old == server:
                 self.table.item(row, tags=tags)
-                self.table.set(row, "whitelist", server.whitelist.value)
                 continue
             online = "—" if server.players_online is None else str(server.players_online)
             maximum = "—" if server.players_max is None else str(server.players_max)
-            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", server.ping_ms,
+            ping = server.ping_ms if server.responding else "No reply"
+            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", ping,
                       server.whitelist.value, server.motd)
-            photos = self.icon_photos(server.icon_png)
-            self.row_photos[row] = photos
-            self.table.insert("", "end", iid=row, tags=tags, values=values, image=photos[0])
+            if old is None or old.icon_png != server.icon_png:
+                self.row_photos[row] = self.icon_photos(server.icon_png)
+            image = self.row_photos[row][0]
+            if old is None:
+                self.table.insert("", "end", iid=row, tags=tags, values=values, image=image)
+            else:
+                self.table.item(row, tags=tags, values=values, image=image)
         self.results = current
         self.table.set_children("", *current)
         if page.live and page.rows and not self.table.selection():
@@ -647,16 +705,24 @@ class FinderWindow:
         return ImageTk.PhotoImage(small, master=self.root), ImageTk.PhotoImage(large, master=self.root)
 
     def select_server(self, _event: tk.Event | None = None) -> None:
-        selection = self.table.selection()
-        server = self.results.get(selection[0]) if selection else None
-        self.message.set(server.motd if server else "")
+        row = self.focused_server_row()
+        server = self.results.get(row)
+        message = server.motd if server else ""
+        if server and not server.responding:
+            message = f"No reply. Last message: {message}" if message else "No reply"
+        self.message.set(message)
         self.whitelist_reason.set((server.whitelist_reason or server.whitelist.value) if server else "")
-        self.server_preview.configure(image=self.row_photos[selection[0]][1] if server else self.empty_preview)
+        self.server_preview.configure(image=self.row_photos[row][1] if server else self.empty_preview)
         self.update_controls()
+
+    def focused_server_row(self) -> str:
+        selection = self.table.selection()
+        focus = self.table.focus()
+        return focus if focus in selection else (selection[0] if selection else "")
 
     def selected_java_row(self) -> str | None:
         selected = self.table.selection()
-        server = self.results.get(selected[0]) if selected else None
+        server = self.results.get(selected[0]) if len(selected) == 1 else None
         return selected[0] if server and server.edition == "Java" else None
 
     def open_whitelist_check(self) -> None:
@@ -755,18 +821,25 @@ class FinderWindow:
         row = self.table.identify_row(event.y)
         if row:
             self.table.selection_set(row)
+            self.table.focus(row)
             self.copy_server()
 
     def copy_server(self) -> None:
-        selection = self.table.selection()
-        if selection:
-            server = self.results[selection[0]]
+        server = self.results.get(self.focused_server_row())
+        if server:
             self.root.clipboard_clear()
             self.root.clipboard_append(server.address)
             self.write_log(f"Copied {server.address}.")
 
+    def add_to_minecraft(self) -> None:
+        if self.closing or os.name != "nt":
+            return
+        selected = tuple(self.results[row] for row in self.table.selection() if row in self.results)
+        if selected:
+            MinecraftImportDialog(self.root, self.io, selected)
+
     def export(self) -> None:
-        if not self.found or self.export_future is not None or self.check_future is not None or self.closing:
+        if not self.found or any((self.export_future, self.check_future, self.closing, self.refreshing)):
             return
         filename = filedialog.asksaveasfilename(
             parent=self.root, title="Export server results", initialfile="minecraft-servers.csv",
@@ -824,7 +897,9 @@ class FinderWindow:
             "How to scan",
             "Enter an IPv4 CIDR in Start IP or CIDR, or enter both endpoints. Use the same IP twice to check one host.\n\n"
             "Choose the editions and ports, then choose Start. Pause lets checks already in progress finish.\n\n"
-            "Use Prev, Next and Live to browse results. Export CSV saves all results collected so far.\n\n"
+            "Refresh Servers updates the results from the current scan. Use Prev, Next and Live to browse them. "
+            "Export CSV saves all results collected so far.\n\n"
+            "Select servers with Ctrl or Shift and choose Add to Minecraft to save them in the game.\n\n"
             "RAM shows memory in use by the app. Traffic shows scan data sent and received.",
             parent=self.root,
         )

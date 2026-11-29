@@ -1,6 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager, suppress
 import csv
+from dataclasses import replace
 import json
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -14,7 +15,7 @@ from unittest.mock import patch
 
 import aiohttp
 
-from finder.models import ScanOptions, ServerStatus
+from finder.models import ScanOptions, ServerStatus, WhitelistState
 from finder.protocols import bedrock_status, java_status, read_java_status, try_status
 from finder.results import PAGE_SIZE, ResultStore
 from finder.scanner import ScanSession
@@ -328,6 +329,39 @@ class SessionTests(unittest.TestCase):
             session.start()
             progress = self.wait_for(session, lambda progress: progress.outcome is not None)
         self.assertEqual((progress.checked, progress.found, progress.outcome), (config.size, 0, "Complete"))
+
+    def test_refresh_probes_saved_endpoints_across_pages_and_keeps_unreachable_rows(self):
+        store = ResultStore()
+        self.addCleanup(store.close)
+        original = tuple(
+            ServerStatus(LOOPBACK, 26000 + index, "Java" if index % 2 == 0 else "Bedrock", "old", 1, 4, 2, "Original")
+            for index in range(PAGE_SIZE + 2)
+        )
+        with store.writer() as db:
+            store.append(db, original)
+        store.set_whitelist(1, WhitelistState.ENABLED, "Management reply")
+        endpoints = {(row.ip, row.port, row.edition): row for row in original}
+        called = []
+
+        async def simulated(client, ip, port, edition, timeout, traffic):
+            endpoint = (ip, port, edition)
+            called.append(endpoint)
+            self.assertEqual(timeout, 0.3)
+            status = endpoints[endpoint]
+            return None if status is original[-1] else replace(status, version="new", players_online=3, motd="Updated")
+
+        session = ScanSession(options(last="127.0.0.50"), store, refresh_count=len(original))
+        with patch("finder.scanner.probe_server", simulated), patch("finder.scanner.scan_host") as scan:
+            session.start()
+            progress = self.wait_for(session, lambda value: value.outcome is not None)
+            scan.assert_not_called()
+        self.assertEqual((progress.outcome, progress.checked, progress.found),
+                         ("Complete", len(original), len(original) - 1))
+        self.assertEqual(called, list(endpoints))
+        rows = list(store.servers(len(original), None, False))
+        self.assertEqual((rows[0].version, rows[0].players_online, rows[0].motd), ("new", 3, "Updated"))
+        self.assertEqual((rows[0].whitelist, rows[0].whitelist_reason), (WhitelistState.ENABLED, "Management reply"))
+        self.assertEqual(rows[-1], replace(original[-1], responding=False))
 
 
 class StorageTests(unittest.TestCase):

@@ -7,11 +7,13 @@ from finder.window import FinderWindow
 
 def main() -> None:
     root = tk.Tk()
-    icon = Path(__file__).resolve().parent / "assets" / "finder.ico"
+    assets = Path(__file__).resolve().parent / "assets"
+    icon = assets / "finder.ico"
     if icon.is_file() and os.name == "nt":
         root.iconbitmap(default=str(icon))
     data_home = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".local" / "share")
-    FinderWindow(root, data_home / "Minecraft Server Finder" / "history.sqlite3")
+    FinderWindow(root, data_home / "Minecraft Server Finder" / "history.sqlite3",
+                 client_id_path=assets / "microsoft-client-id.txt")
     root.mainloop()
 
 

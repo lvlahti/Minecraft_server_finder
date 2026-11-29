@@ -77,7 +77,8 @@ def export_csv(path: Path, servers: Iterable[ServerStatus], cancel: Event | None
                 if cancel is not None and cancel.is_set():
                     raise InterruptedError("Export cancelled.")
                 writer.writerow((server.address, server.edition, csv_text(server.version), server.players_online,
-                                 server.players_max, server.ping_ms, csv_text(server.motd), server.whitelist.value))
+                                 server.players_max, server.ping_ms if server.responding else None,
+                                 csv_text(server.motd), server.whitelist.value))
         if cancel is not None and cancel.is_set():
             raise InterruptedError("Export cancelled.")
         temp.replace(path)

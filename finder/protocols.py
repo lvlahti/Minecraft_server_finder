@@ -237,12 +237,22 @@ async def bedrock_status(
     return result
 
 
+async def probe_server(
+    client: aiohttp.ClientSession, ip: str, port: int, edition: str, timeout: float, traffic: Traffic,
+) -> ServerStatus | None:
+    if edition == "Java":
+        return await try_status(java_status(ip, port, traffic), timeout)
+    if edition == "Bedrock":
+        return await bedrock_status(client, ip, port, timeout, traffic)
+    return None
+
+
 async def scan_host(client: aiohttp.ClientSession, ip: str, options: ScanOptions, traffic: Traffic) -> tuple[ServerStatus, ...]:
     timeout = options.timeout_ms / 1000
     tasks: list[asyncio.Task] = []
     async with asyncio.TaskGroup() as group:
         if options.java_port is not None:
-            tasks.append(group.create_task(try_status(java_status(ip, options.java_port, traffic), timeout)))
+            tasks.append(group.create_task(probe_server(client, ip, options.java_port, "Java", timeout, traffic)))
         if options.bedrock_port is not None:
-            tasks.append(group.create_task(bedrock_status(client, ip, options.bedrock_port, timeout, traffic)))
+            tasks.append(group.create_task(probe_server(client, ip, options.bedrock_port, "Bedrock", timeout, traffic)))
     return tuple(status for task in tasks if (status := task.result()) is not None)

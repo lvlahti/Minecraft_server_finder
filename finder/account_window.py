@@ -15,9 +15,9 @@ from .account import AccountError, AccountProfile, AccountService, SETUP_REQUIRE
 
 
 class AccountManager:
-    def __init__(self, root: tk.Tk, directory: Path) -> None:
+    def __init__(self, root: tk.Tk, directory: Path, client_id_path: Path | None = None) -> None:
         self.root = root
-        self.service = AccountService(directory)
+        self.service = AccountService(directory, client_id_path)
         self.profile: AccountProfile | None = None
         self.future: Future[AccountProfile | None] | None = None
         self.dialog: tk.Toplevel | None = None
@@ -45,22 +45,18 @@ class AccountManager:
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(1, weight=1)
 
-        ttk.Label(panel, text="Approved Microsoft Client ID").grid(row=0, column=0, columnspan=2, sticky="w")
-        self.client_id = tk.StringVar(master=panel, value=self.service.client_id)
-        self.id_entry = ttk.Entry(panel, width=42, textvariable=self.client_id)
-        self.id_entry.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(3, 10))
         self.status_text = tk.StringVar(master=panel)
-        ttk.Label(panel, textvariable=self.status_text, wraplength=340).grid(row=2, column=0, columnspan=2, sticky="ew")
+        ttk.Label(panel, textvariable=self.status_text, wraplength=340).grid(row=0, column=0, columnspan=2, sticky="ew")
 
         self.skin_label = ttk.Label(panel, anchor="center", relief="sunken", width=8)
-        self.skin_label.grid(row=3, column=0, rowspan=3, sticky="nsew", padx=(0, 10), pady=(10, 0))
+        self.skin_label.grid(row=1, column=0, rowspan=3, sticky="nsew", padx=(0, 10), pady=(10, 0))
         self.username_text = tk.StringVar(master=panel)
         self.uuid_text = tk.StringVar(master=panel)
         self.ownership_text = tk.StringVar(master=panel)
-        for row, variable in ((3, self.username_text), (4, self.uuid_text), (5, self.ownership_text)):
+        for row, variable in enumerate((self.username_text, self.uuid_text, self.ownership_text), start=1):
             ttk.Label(panel, textvariable=variable).grid(row=row, column=1, sticky="w", pady=(4, 0))
         buttons = ttk.Frame(panel)
-        buttons.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        buttons.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 0))
         self.sign_in_button = ttk.Button(buttons, text="Sign in with Microsoft", command=self.sign_in)
         self.sign_out_button = ttk.Button(buttons, text="Sign out", command=self.sign_out)
         self.sign_in_button.pack(side="left")
@@ -88,8 +84,8 @@ class AccountManager:
         self.update_view()
 
     def sign_in(self) -> None:
-        client_id = self.client_id.get()
-        self.run("Complete sign-in in your browser…", lambda: self.service.sign_in(client_id))
+        if self.service.client_id:
+            self.run("Complete sign-in in your browser…", self.service.sign_in)
 
     def sign_out(self) -> None:
         self.run("Signing out…", self.service.sign_out)
@@ -129,8 +125,8 @@ class AccountManager:
         profile = self.profile
         running = self.future is not None
         saved = self.service.has_session
-        self.id_entry.configure(state="disabled" if running or saved else "normal")
-        self.sign_in_button.configure(state="disabled" if running or (profile and profile.valid) else "normal")
+        can_sign_in = bool(self.service.client_id) and not running and not (profile and profile.valid)
+        self.sign_in_button.configure(state="normal" if can_sign_in else "disabled")
         self.sign_out_button.configure(state="normal" if not running and (saved or profile) else "disabled")
         self.status_text.set(self.status if not profile or profile.valid or running else "Sign-in expired. " + self.status)
         self.username_text.set("Username " + (profile.username if profile and profile.username else "—"))

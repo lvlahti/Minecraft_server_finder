@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.3.0
+
+- **Refresh Servers** updates the discovered endpoints in place and marks servers that do not reply.
+- The **Icon** column uses the same width as the server row height.
+- **Add to Minecraft** imports multiple selected Java servers and opens Minecraft Launcher, TLauncher, or a chosen launcher. Bedrock opens the official add-server link for each selected server in turn.
+- A configured build opens Microsoft sign-in in the browser from a single button. The publisher supplies the Mojang-approved app ID. Live sign-in for the public build is pending that approval.
+
 ## v1.2.0
 
 - Added optional browser sign-in through Microsoft with a configurable Mojang-approved Client ID, Java profile and entitlement, active skin, session refresh, and Windows DPAPI cache storage.

@@ -11,6 +11,8 @@ Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The 
 3. Choose **Start**. **Live** displays new results as they arrive. **Pause** lets current checks finish and holds the remaining IPs until you resume. **Stop** cancels the remaining checks and keeps all results collected so far.
 4. Use **Prev** and **Next** to browse results. Clicking a column sorts the results collected at that moment. Choose **Live** to return to new results. Select a row to read its message or double-click it to copy its address. **Export CSV** saves every result collected when you confirm the export.
 
+After a scan, choose **Refresh Servers** to update the saved servers' status using their original edition and port. It uses the timeout and worker settings from the scan. **No reply** means the server did not answer the refresh. The app keeps the last known details and leaves the ping field empty in subsequent CSV exports.
+
 There is no fixed address cap inside a single private, loopback, or link-local network. Public IPv4 ranges accept up to 1,024 addresses per scan. **Parallel IPs** accepts 1–128 and controls how many addresses are checked at once. **Timeout (ms)** accepts 1–120,000 per status attempt. A scan can run until it completes or you stop it. The ping column measures the time to receive the status response, including connection setup where applicable.
 
 The scanner takes addresses as workers become available. All found servers are kept in a temporary database on disk for the current scan. The window reads them one page at a time, and CSV export runs in the background. Large result sets use space on the drive containing the Windows temporary folder.
@@ -21,15 +23,24 @@ Java checks use the server-list status protocol over TCP. Bedrock checks use Net
 
 The **Icon** column shows a 32×32 thumbnail, and selecting a row shows the 64×64 icon in the details panel. Java icons come from the status response. NetherNet icons are available when a server supplies a 64×64 PNG as an inline `favicon` or `icon` value. Other Bedrock responses and missing or invalid images show a pixel icon. The results database and image cache reuse the received data throughout the current scan.
 
-## Optional Microsoft account setup
+## Add results to Minecraft
 
-Sign-in uses the system browser. The desktop app keeps the MSAL token cache encrypted with Windows DPAPI for the current Windows user. Sign out removes the saved session for the app. The regular server scan is available immediately.
+Hold **Ctrl** or **Shift** to select servers on the current results page, then choose **Add to Minecraft**.
+
+- **Java Edition** saves the selected servers to the installation's multiplayer list and opens the chosen launcher. Close Java Edition before importing. Select Minecraft Launcher, TLauncher, or browse to a launcher executable or Windows shortcut. The default game folder is `%APPDATA%\.minecraft`. If your launcher or profile uses a custom game folder, select it in the dialog. Launch that Java installation and open **Multiplayer** to see the saved entries. The previous list is backed up to `servers.dat.finder-backup` when it changes. [TLauncher game folder settings](https://tlauncher.org/en/settings.html)
+- **Bedrock Edition** opens Minecraft for Windows with the official Add External Server link. Complete each request in the game before opening the next server from the dialog. [Microsoft Bedrock deep links](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/deep-links?view=minecraft-bedrock-stable#addexternalserver)
+
+## Optional Microsoft sign-in
+
+In a configured build, **Account Manager → Sign in with Microsoft** opens the system browser and restores a saved session on the next launch. The desktop app keeps the MSAL token cache encrypted with Windows DPAPI for the current Windows user. **Sign out** removes the saved session. Scanning and adding servers to Minecraft are available without an account in Finder.
+
+### Configure sign-in for a build
 
 1. Register your own application in Microsoft Entra. Choose personal Microsoft accounts and add the **Mobile and desktop applications** platform with `http://localhost` as the redirect URI. Use a public client registration. [Microsoft desktop app registration](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration)
 2. Submit the app for Minecraft Java Game Service API review. Use your own **Application (client) ID** and wait for Mojang to approve it. [Mojang review process](https://help.minecraft.net/hc/es-mx/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process) · [Application form](https://aka.ms/mce-reviewappid)
-3. Open **Account Manager**, enter that approved Client ID, and choose **Sign in with Microsoft**. The username, UUID, active skin, and Java entitlement are taken from the Minecraft profile and entitlement APIs after approval. An active cached session is restored and refreshed silently when possible.
+3. Replace the placeholder in `assets/microsoft-client-id.txt` with the approved Application (client) ID and build the executable. The installer-free build includes that public ID. The username, UUID, active skin, and Java entitlement are retrieved after successful sign-in.
 
-The distributed executable comes with an empty Client ID. A rejected app registration and an expired session have distinct messages in Account Manager. A Microsoft sign-in through the live Minecraft services requires an approved Client ID and is pending in this release's test coverage.
+The public v1.3.0 build awaits a Mojang-approved app ID. Account Manager displays this status and disables the sign-in button for fresh installations. A previously configured approved ID on that Windows user profile can still be used. Live Microsoft and Minecraft sign-in remains unverified.
 
 ## Check Whitelist
 
@@ -75,7 +86,8 @@ From the repository directory, using the environment created above:
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
   --name Minecraft-Server-Finder --icon assets/finder.ico --version-file assets/version.txt `
-  --add-data "assets/finder.ico:assets" server_finder.py
+  --add-data "assets/finder.ico:assets" --add-data "assets/microsoft-client-id.txt:assets" `
+  --copy-metadata PyNBT --copy-metadata mutf8 server_finder.py
 ```
 
 Open `dist\Minecraft-Server-Finder.exe` to run the portable build.
