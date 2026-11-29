@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.4.0
+
+- Added a **Saved Servers** popup for sorting, editing, and removing saved Java multiplayer entries.
+- **Add Servers** saves Java addresses directly to the selected game folder. Refresh the game's Multiplayer screen to load the changes.
+- Removed Microsoft sign-in, Account Manager, and Whitelist checks, including the Whitelist column in the results and CSV.
+
 ## v1.3.0
 
 - **Refresh Servers** updates the discovered endpoints in place and marks servers that do not reply.

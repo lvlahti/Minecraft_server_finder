@@ -6,7 +6,15 @@ from unittest.mock import patch
 
 from pynbt import NBTFile, TAG_Byte, TAG_Compound, TAG_List, TAG_String
 
-from finder.minecraft import MinecraftImportError, add_java_servers, bedrock_link, open_bedrock
+from finder.minecraft import (
+    MinecraftImportError,
+    add_java_servers,
+    bedrock_link,
+    edit_java_server,
+    load_java_servers,
+    open_bedrock,
+    remove_java_servers,
+)
 from finder.models import ServerStatus
 
 
@@ -75,3 +83,67 @@ class BedrockImportTests(unittest.TestCase):
     def test_does_not_use_unvalidated_address_as_part_of_the_uri(self):
         with self.assertRaises(ValueError):
             bedrock_link(status("127.0.0.1&import=other", 19135, "Bedrock"))
+
+
+class SavedServersTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+        self.path = self.directory / "servers.dat"
+        self.backup = self.directory / "servers.dat.finder-backup"
+        document = NBTFile(value={
+            "servers": TAG_List(TAG_Compound, [
+                TAG_Compound({"name": TAG_String("Zulu"), "ip": TAG_String("localhost"),
+                              "acceptTextures": TAG_Byte(0), "custom": TAG_String("keep")}),
+                TAG_Compound({"name": TAG_String("Direct connection"), "ip": TAG_String("127.0.0.3"),
+                              "hidden": TAG_Byte(1)}),
+                TAG_Compound({"name": TAG_String("alpha"), "ip": TAG_String("play.example.test:25570")}),
+                TAG_Compound({"name": TAG_String("For removal"), "ip": TAG_String("127.0.0.2")}),
+            ]),
+            "customRoot": TAG_String("keep"),
+        })
+        with self.path.open("wb") as stream:
+            document.save(stream)
+
+    def test_edit_preserves_metadata_and_remove_uses_original_row_indexes(self):
+        saved = load_java_servers(self.directory)
+        self.assertEqual([(row.index, row.port, row.packs) for row in saved.servers],
+                         [(0, 25565, "Disabled"), (2, 25570, "Prompt"), (3, 25565, "Prompt")])
+        edited = edit_java_server(saved, 0, "سرور 😀", "[2001:db8::1]:25575")
+        self.assertEqual((edited.servers[0].name, edited.servers[0].address, edited.servers[0].port),
+                         ("سرور 😀", "[2001:db8::1]:25575", 25575))
+        self.assertEqual(self.backup.read_bytes(), saved.contents)
+        after = remove_java_servers(edited, (3, 2))
+        self.assertEqual([row.name for row in after.servers], ["سرور 😀"])
+        self.assertEqual(self.backup.read_bytes(), edited.contents)
+        with self.path.open("rb") as stream:
+            final = NBTFile(stream)
+        visible, hidden = final["servers"]
+        self.assertEqual((visible["custom"].value, visible["acceptTextures"].value), ("keep", 0))
+        self.assertEqual(hidden["hidden"].value, 1)
+        self.assertEqual(final["customRoot"].value, "keep")
+
+    def test_stale_selection_cannot_overwrite_newer_game_list(self):
+        stale = load_java_servers(self.directory)
+        self.assertEqual(add_java_servers(self.directory, (status("127.0.0.1", 25580, "Java"),)), 1)
+        current = self.path.read_bytes()
+        backup = self.backup.read_bytes()
+        with self.assertRaisesRegex(MinecraftImportError, "Reload"):
+            remove_java_servers(stale, (0,))
+        self.assertEqual(self.path.read_bytes(), current)
+        self.assertEqual(self.backup.read_bytes(), backup)
+
+    def test_invalid_address_or_port_does_not_change_file(self):
+        saved = load_java_servers(self.directory)
+        for address in ("", "https://example.test", "localhost:65536", "[::1]:0"):
+            with self.subTest(address=address), self.assertRaisesRegex(MinecraftImportError, "optional port"):
+                edit_java_server(saved, 0, "Valid name", address)
+        self.assertEqual(self.path.read_bytes(), saved.contents)
+        self.assertFalse(self.backup.exists())
+
+    def test_hidden_match_becomes_a_saved_server(self):
+        self.assertEqual(add_java_servers(self.directory, (status("127.0.0.3", 25565, "Java"),)), 1)
+        saved = load_java_servers(self.directory)
+        self.assertEqual(saved.servers[1].address, "127.0.0.3")
+        self.assertEqual(add_java_servers(self.directory, (status("127.0.0.3", 25565, "Java"),)), 0)

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 import aiohttp
 
-from finder.models import ScanOptions, ServerStatus, WhitelistState
+from finder.models import ScanOptions, ServerStatus
 from finder.protocols import bedrock_status, java_status, read_java_status, try_status
 from finder.results import PAGE_SIZE, ResultStore
 from finder.scanner import ScanSession
@@ -339,7 +339,6 @@ class SessionTests(unittest.TestCase):
         )
         with store.writer() as db:
             store.append(db, original)
-        store.set_whitelist(1, WhitelistState.ENABLED, "Management reply")
         endpoints = {(row.ip, row.port, row.edition): row for row in original}
         called = []
 
@@ -360,7 +359,6 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(called, list(endpoints))
         rows = list(store.servers(len(original), None, False))
         self.assertEqual((rows[0].version, rows[0].players_online, rows[0].motd), ("new", 3, "Updated"))
-        self.assertEqual((rows[0].whitelist, rows[0].whitelist_reason), (WhitelistState.ENABLED, "Management reply"))
         self.assertEqual(rows[-1], replace(original[-1], responding=False))
 
 
@@ -383,7 +381,11 @@ class StorageTests(unittest.TestCase):
             path = Path(folder) / "servers.csv"
             export_csv(path, [server])
             with path.open(encoding="utf-8-sig", newline="") as file:
-                [row] = csv.DictReader(file)
+                reader = csv.DictReader(file)
+                self.assertEqual(reader.fieldnames, [
+                    "Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message",
+                ])
+                [row] = reader
         self.assertEqual(row["Message"], "'" + server.motd)
         self.assertEqual(row["Players online"], "0")
 

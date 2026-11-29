@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from enum import StrEnum
 from ipaddress import IPv4Address, IPv4Network
 
 MAX_PUBLIC_ADDRESSES = 1024
@@ -12,16 +11,6 @@ DEFAULT_JAVA_PORT = 25565
 DEFAULT_BEDROCK_PORT = 19132
 DEFAULT_TIMEOUT_MS = 1000
 DEFAULT_WORKERS = 12
-
-
-class WhitelistState(StrEnum):
-    NOT_CHECKED = "Not Checked"
-    CHECKING = "Checking"
-    ENABLED = "Enabled"
-    DISABLED = "Disabled"
-    ACCESS_GRANTED = "Access Granted"
-    UNKNOWN = "Unknown"
-    ERROR = "Error"
 
 
 def bounded_int(value: str, label: str, minimum: int, maximum: int) -> int:
@@ -111,8 +100,6 @@ class ServerStatus:
     ping_ms: int
     motd: str
     icon_png: bytes | None = field(default=None, repr=False)
-    whitelist: WhitelistState = WhitelistState.NOT_CHECKED
-    whitelist_reason: str = ""
     responding: bool = True
 
     @property

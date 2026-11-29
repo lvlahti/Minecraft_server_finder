@@ -12,8 +12,7 @@ def main() -> None:
     if icon.is_file() and os.name == "nt":
         root.iconbitmap(default=str(icon))
     data_home = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".local" / "share")
-    FinderWindow(root, data_home / "Minecraft Server Finder" / "history.sqlite3",
-                 client_id_path=assets / "microsoft-client-id.txt")
+    FinderWindow(root, data_home / "Minecraft Server Finder" / "history.sqlite3")
     root.mainloop()
 
 

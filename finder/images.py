@@ -80,12 +80,3 @@ def server_images(png: bytes | None) -> tuple[Image.Image, Image.Image]:
     if original is None:
         original = default_icon()
     return original.resize((32, 32), Image.Resampling.NEAREST), original
-
-
-def skin_portrait(png: bytes) -> Image.Image | None:
-    skin = load_png(png, ((64, 64), (64, 32)))
-    if skin is None:
-        return None
-    face = skin.crop((8, 8, 16, 16))
-    face.alpha_composite(skin.crop((40, 8, 48, 16)))
-    return face.resize((64, 64), Image.Resampling.NEAREST)

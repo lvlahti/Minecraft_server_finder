@@ -27,38 +27,14 @@ The **Icon** column shows a 32×32 thumbnail, and selecting a row shows the 64×
 
 Hold **Ctrl** or **Shift** to select servers on the current results page, then choose **Add to Minecraft**.
 
-- **Java Edition** saves the selected servers to the installation's multiplayer list and opens the chosen launcher. Close Java Edition before importing. Select Minecraft Launcher, TLauncher, or browse to a launcher executable or Windows shortcut. The default game folder is `%APPDATA%\.minecraft`. If your launcher or profile uses a custom game folder, select it in the dialog. Launch that Java installation and open **Multiplayer** to see the saved entries. The previous list is backed up to `servers.dat.finder-backup` when it changes. [TLauncher game folder settings](https://tlauncher.org/en/settings.html)
-- **Bedrock Edition** opens Minecraft for Windows with the official Add External Server link. Complete each request in the game before opening the next server from the dialog. [Microsoft Bedrock deep links](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/deep-links?view=minecraft-bedrock-stable#addexternalserver)
+- **Java Edition** writes the selected addresses to the chosen installation's multiplayer list when you select **Add Servers**. The default game folder is `%APPDATA%\.minecraft`. Use **Browse** for another Minecraft Launcher profile or a custom TLauncher game folder. If Java is already open, refresh its **Multiplayer** screen to read the updated list before editing the list in the game. [TLauncher game folder settings](https://tlauncher.org/en/settings.html)
+- **Bedrock Edition** opens Minecraft for Windows with its Add External Server request. Complete each request in the game before adding the next server from Finder. [Microsoft Bedrock deep links](https://learn.microsoft.com/en-us/minecraft/creator/reference/content/deep-links?view=minecraft-bedrock-stable#addexternalserver)
 
-## Optional Microsoft sign-in
+## Saved Java servers
 
-In a configured build, **Account Manager → Sign in with Microsoft** opens the system browser and restores a saved session on the next launch. The desktop app keeps the MSAL token cache encrypted with Windows DPAPI for the current Windows user. **Sign out** removes the saved session. Scanning and adding servers to Minecraft are available without an account in Finder.
+Choose **Saved Servers** in the toolbar or **Tools** menu. The popup reads the Java multiplayer list from the displayed game folder. Click a column heading to sort by name, address, port, or resource-pack setting. Click it again to reverse the order.
 
-### Configure sign-in for a build
-
-1. Register your own application in Microsoft Entra. Choose personal Microsoft accounts and add the **Mobile and desktop applications** platform with `http://localhost` as the redirect URI. Use a public client registration. [Microsoft desktop app registration](https://learn.microsoft.com/en-us/entra/identity-platform/scenario-desktop-app-registration)
-2. Submit the app for Minecraft Java Game Service API review. Use your own **Application (client) ID** and wait for Mojang to approve it. [Mojang review process](https://help.minecraft.net/hc/es-mx/articles/16254801392141-New-Java-Edition-Game-Service-API-Review-or-Application-Process) · [Application form](https://aka.ms/mce-reviewappid)
-3. Replace the placeholder in `assets/microsoft-client-id.txt` with the approved Application (client) ID and build the executable. The installer-free build includes that public ID. The username, UUID, active skin, and Java entitlement are retrieved after successful sign-in.
-
-The public v1.3.0 build awaits a Mojang-approved app ID. Account Manager displays this status and disables the sign-in button for fresh installations. A previously configured approved ID on that Windows user profile can still be used. Live Microsoft and Minecraft sign-in remains unverified.
-
-## Check Whitelist
-
-After the scan finishes, select one Java result and choose **Check Whitelist**. A valid signed-in account with a Java profile and entitlement is required. Enter the management port and secret for that same server, confirm you have permission, and press **Check Whitelist** in the dialog. **Cancel Check** closes the in-progress connection and restores the previous result.
-
-The Java dedicated server needs the official Server Management Protocol introduced in Java 1.21.9. Configure its management listener and secret in `server.properties`. The app uses the selected server IP, a management port supplied by the operator and verified TLS. A connection without TLS is available for loopback testing. The server secret is used for one connection. The app sends only the management read requests for the allowlist setting and account membership or current presence. [Mojang Server Management Protocol](https://www.minecraft.net/en-us/article/minecraft-java-edition-1-21-9#server-management-protocol)
-
-| Whitelist | Meaning |
-|---|---|
-| Not Checked | The selected server has no recorded check in this scan. |
-| Checking | A confirmed management request is in progress. |
-| Enabled | The management API reports an enabled allowlist. The details include UUID membership when the API provides it. |
-| Disabled | The management API explicitly reports a disabled allowlist. |
-| Access Granted | The API reports the signed-in UUID as currently connected while the allowlist setting is unavailable. |
-| Unknown | The management API did not establish the allowlist setting or account presence. |
-| Error | The check could not complete. The reason is shown in the server details. |
-
-The check evaluates management data. Actual admission can also depend on bans, permissions, capacity and server plugins. The **Whitelist** column is also included in CSV exports.
+Select one row, edit its name or address, and choose **Save Edit**. Use the address field for a custom port, such as `example.com:25570` or `[::1]:25570`. Select several rows with **Ctrl** or **Shift**, then choose **Remove Selected** and confirm. **Reload** rereads the saved list if it changes outside Finder. Finder saves the previous list in `servers.dat.finder-backup` beside the list before each change.
 
 The **History** tab stores the last 20 scan ranges, settings, and summaries on this computer. Select a scan and choose **Use settings** to load its configuration. CSV is the way to save the full server list. The history database is at `%LOCALAPPDATA%\Minecraft Server Finder\history.sqlite3`.
 
@@ -72,7 +48,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe server_finder.py
 ```
 
-Run the test suite from the same directory. The tests use local protocol and account-service fixtures. Windows also tests the real DPAPI encryption and decryption of a synthetic cache.
+Run the test suite from the same directory. The tests use local protocol fixtures and temporary Java server lists.
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
@@ -86,8 +62,8 @@ From the repository directory, using the environment created above:
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
   --name Minecraft-Server-Finder --icon assets/finder.ico --version-file assets/version.txt `
-  --add-data "assets/finder.ico:assets" --add-data "assets/microsoft-client-id.txt:assets" `
-  --copy-metadata PyNBT --copy-metadata mutf8 server_finder.py
+  --add-data "assets/finder.ico:assets" `
+  --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock server_finder.py
 ```
 
 Open `dist\Minecraft-Server-Finder.exe` to run the portable build.
