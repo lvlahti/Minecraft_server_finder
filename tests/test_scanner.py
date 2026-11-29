@@ -5,8 +5,10 @@ import json
 from pathlib import Path
 from queue import Empty, SimpleQueue
 import struct
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest.mock import patch
 
@@ -14,8 +16,10 @@ import aiohttp
 
 from finder.models import ScanOptions, ServerStatus
 from finder.protocols import bedrock_status, java_status, read_java_status, try_status
-from finder.scanner import HostChecked, ScanFinished, ScanSession
+from finder.results import PAGE_SIZE, ResultStore
+from finder.scanner import ScanSession
 from finder.storage import HISTORY_LIMIT, ScanRecord, export_csv, load_records, save_record
+from finder.usage import working_set_bytes
 
 LOOPBACK = "127.0.0.1"
 MAGIC = bytes.fromhex("00 ff ff 00 fe fe fe fe fd fd fd fd 12 34 56 78")
@@ -90,6 +94,7 @@ class RakNetFixture(asyncio.DatagramProtocol):
     def __init__(self, *, invalid=False):
         self.invalid = invalid
         self.requests = []
+        self.reply_size = 0
 
     def connection_made(self, transport):
         self.transport = transport
@@ -101,6 +106,7 @@ class RakNetFixture(asyncio.DatagramProtocol):
         advertisement = b"MCPE;Local Bedrock;818;1.21.80;4;10;42;World;Survival;1;19132;19133;"
         timestamp = b"\0" * 8 if self.invalid else request[1:9]
         response = b"\x1c" + timestamp + (b"\0" * 8) + MAGIC + struct.pack(">H", len(advertisement))
+        self.reply_size = len(response) + len(advertisement)
         self.transport.sendto(response + advertisement, sender)
 
 
@@ -115,11 +121,24 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual(config.java_port, 25565)
         self.assertIsNone(config.bedrock_port)
 
+    def test_large_local_cidr_and_range(self):
+        cidr = options(first="10.7.0.15/12", last="unused", workers="128", timeout="10000")
+        endpoints = options(first="10.0.0.0", last="10.15.255.255")
+        self.assertEqual((cidr.first, cidr.last, cidr.size), (endpoints.first, endpoints.last, 1_048_576))
+        self.assertEqual((cidr.workers, cidr.timeout_ms), (128, 10_000))
+
+    def test_public_and_mixed_range_limits(self):
+        self.assertEqual(options(first="203.0.112.0/22").size, 1024)
+        for cidr in ("203.0.112.0/21", "192.168.0.0/15", "172.0.0.0/8"):
+            with self.subTest(cidr=cidr), self.assertRaisesRegex(ValueError, "Public ranges"):
+                options(first=cidr)
+
     def test_invalid_settings(self):
         for fields in (
-            {"first": "2001:db8::1"}, {"first": "127.0.0.2"}, {"last": "127.0.4.1"},
+            {"first": "2001:db8::1"}, {"first": "127.0.0.2"}, {"first": "127.0.0.1/33"},
+            {"first": "0.0.0.0/0"}, {"first": "10.0.0.0/255.0.0.0"},
             {"first": "224.0.0.5", "last": "224.0.0.5"}, {"java": "0"}, {"bedrock": "65536"},
-            {"java": None, "bedrock": None}, {"timeout": "199"}, {"workers": "33"},
+            {"java": None, "bedrock": None}, {"timeout": "0"}, {"timeout": "120001"}, {"workers": "129"},
         ):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 options(**fields)
@@ -188,35 +207,83 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
     async def test_probe_timeout(self):
         self.assertIsNone(await try_status(asyncio.sleep(30), 0.02))
 
+    async def test_session_counts_real_status_socket_bytes(self):
+        store = ResultStore()
+        self.addCleanup(store.close)
+        body = b'{"name":"Metered Bedrock","version":"1.26.60","protocol":2230,"players":1,"maxPlayers":10}'
+        async with java_fixture() as (java_port, java_requests), http_fixture(b"200 OK", body) as (bedrock_port, bedrock_requests):
+            config = options(java=str(java_port), bedrock=str(bedrock_port), timeout="1000")
+            session = ScanSession(config, store)
+            self.addCleanup(session.stop)
+            session.start()
+            async with asyncio.timeout(4):
+                while (progress := session.progress()).outcome is None:
+                    await asyncio.sleep(0.01)
+        self.assertEqual((progress.outcome, progress.checked, progress.found), ("Complete", 1, 2))
+        tcp_bytes = 1 + len(java_requests[0]) + len(bedrock_requests[0])
+        self.assertIn(progress.sent, (tcp_bytes, tcp_bytes + 33))
+        self.assertGreater(progress.received, len(body))
+        self.assertEqual({row.server.edition for row in store.page(progress.found)}, {"Java", "Bedrock"})
+
+    async def test_session_counts_raknet_datagram_bytes(self):
+        store = ResultStore()
+        self.addCleanup(store.close)
+        transport, fixture = await asyncio.get_running_loop().create_datagram_endpoint(
+            RakNetFixture, local_addr=(LOOPBACK, 0)
+        )
+        self.addCleanup(transport.close)
+        port = transport.get_extra_info("sockname")[1]
+        session = ScanSession(options(java=None, bedrock=str(port), timeout="1000"), store)
+        self.addCleanup(session.stop)
+        session.start()
+        async with asyncio.timeout(4):
+            while (progress := session.progress()).outcome is None:
+                await asyncio.sleep(0.01)
+        self.assertEqual((progress.outcome, progress.found), ("Complete", 1))
+        self.assertEqual((progress.sent, progress.received), (len(fixture.requests[0]), fixture.reply_size))
+
 
 class SessionTests(unittest.TestCase):
+    def make_session(self, config):
+        store = ResultStore()
+        self.addCleanup(store.close)
+        session = ScanSession(config, store)
+        self.addCleanup(session.stop)
+        return session
+
+    def wait_for(self, session, condition):
+        deadline = time.monotonic() + 4
+        while not condition(progress := session.progress()):
+            self.assertLess(time.monotonic(), deadline, f"Last scan progress {progress!r}")
+            time.sleep(0.01)
+        return progress
+
     def test_pause_lets_active_check_finish_then_resumes_next_ip(self):
-        started, messages = SimpleQueue(), SimpleQueue()
+        started = SimpleQueue()
         release_first = threading.Event()
 
-        async def simulated(_client, ip, _config):
+        async def simulated(_client, ip, _config, _traffic):
             started.put(ip)
             if ip == LOOPBACK:
                 await asyncio.to_thread(release_first.wait, 3)
             return ()
 
         with patch("finder.scanner.scan_host", simulated):
-            session = ScanSession(options(last="127.0.0.2"), messages)
-            self.addCleanup(session.stop)
+            session = self.make_session(options(last="127.0.0.2"))
             session.start()
             self.assertEqual(started.get(timeout=2), LOOPBACK)
             session.pause(True)
             release_first.set()
-            self.assertEqual(messages.get(timeout=2), HostChecked(()))
+            self.wait_for(session, lambda progress: progress.checked == 1)
             with self.assertRaises(Empty):
                 started.get(timeout=0.08)
             session.pause(False)
             self.assertEqual(started.get(timeout=2), "127.0.0.2")
-            self.assertEqual(messages.get(timeout=2), HostChecked(()))
-            self.assertEqual(messages.get(timeout=2), ScanFinished("Complete"))
+            progress = self.wait_for(session, lambda progress: progress.outcome is not None)
+            self.assertEqual((progress.checked, progress.outcome), (2, "Complete"))
 
     def test_stop_cancels_an_in_flight_check(self):
-        started, messages = threading.Event(), SimpleQueue()
+        started = threading.Event()
 
         async def simulated(*_args):
             started.set()
@@ -224,12 +291,24 @@ class SessionTests(unittest.TestCase):
             return ()
 
         with patch("finder.scanner.scan_host", simulated):
-            session = ScanSession(options(), messages)
-            self.addCleanup(session.stop)
+            session = self.make_session(options())
             session.start()
             self.assertTrue(started.wait(2))
             session.stop()
-            self.assertEqual(messages.get(timeout=2), ScanFinished("Stopped"))
+            progress = self.wait_for(session, lambda progress: progress.outcome is not None)
+            self.assertEqual(progress.outcome, "Stopped")
+
+    def test_large_range_finishes_with_constant_progress_state(self):
+        config = options(first="10.2.0.0/18", bedrock=None, workers="64")
+
+        async def simulated(*_args):
+            return ()
+
+        with patch("finder.scanner.scan_host", simulated):
+            session = self.make_session(config)
+            session.start()
+            progress = self.wait_for(session, lambda progress: progress.outcome is not None)
+        self.assertEqual((progress.checked, progress.found, progress.outcome), (config.size, 0, "Complete"))
 
 
 class StorageTests(unittest.TestCase):
@@ -254,6 +333,36 @@ class StorageTests(unittest.TestCase):
                 [row] = csv.DictReader(file)
         self.assertEqual(row["Message"], "'" + server.motd)
         self.assertEqual(row["Players online"], "0")
+
+    def test_all_results_can_be_read_with_stable_bounded_pages(self):
+        store = ResultStore()
+        self.addCleanup(store.close)
+        count = PAGE_SIZE * 2 + 7
+        statuses = tuple(ServerStatus(LOOPBACK, 30000 + index, "Java", "1.21.11", index % 3, 10, index, "Test")
+                         for index in range(count))
+        with store.writer() as db:
+            store.append(db, statuses)
+            first = store.page(count, sort="players")
+            store.append(db, (ServerStatus(LOOPBACK, 25565, "Java", "1.21.11", 0, 10, 0, "Later"),))
+        second = store.page(count, sort="players", after=first[-1].key)
+        previous = store.page(count, sort="players", reverse=True, after=second[0].key)
+        self.assertEqual(len(first), PAGE_SIZE)
+        self.assertEqual(first, previous[::-1])
+        self.assertEqual(list(store.servers(count, "players", False)), sorted(statuses, key=lambda s: s.players_online))
+
+    def test_cancelled_export_preserves_existing_file(self):
+        cancel = threading.Event()
+        cancel.set()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "servers.csv"
+            path.write_text("previous results", encoding="utf-8")
+            with self.assertRaises(InterruptedError):
+                export_csv(path, [], cancel)
+            self.assertEqual(path.read_text(encoding="utf-8"), "previous results")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows working set")
+    def test_working_set_is_reported_by_windows(self):
+        self.assertGreater(working_set_bytes(), 0)
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ import unicodedata
 import aiohttp
 
 from .models import ScanOptions, ServerStatus
+from .usage import Traffic
 
 MAX_STATUS_BYTES = 128 * 1024
 RAKNET_MAGIC = bytes.fromhex("00ffff00fefefefefdfdfdfd12345678")
@@ -104,12 +105,25 @@ def elapsed_ms(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
 
 
-async def java_status(ip: str, port: int) -> ServerStatus:
+async def open_java_connection(ip: str, port: int, traffic: Traffic | None):
+    if traffic is None:
+        return await asyncio.open_connection(ip, port, family=socket.AF_INET)
+    sock = traffic.create_socket()
+    sock.setblocking(False)
+    try:
+        await asyncio.get_running_loop().sock_connect(sock, (ip, port))
+        return await asyncio.open_connection(sock=sock)
+    except BaseException:
+        sock.close()
+        raise
+
+
+async def java_status(ip: str, port: int, traffic: Traffic | None = None) -> ServerStatus:
     address = ip.encode("ascii")
     # Protocol -1 requests status regardless of the server's game version.
     handshake = b"\x00" + varint(-1) + varint(len(address)) + address + struct.pack(">HB", port, 1)
     start = time.perf_counter()
-    reader, writer = await asyncio.open_connection(ip, port, family=socket.AF_INET)
+    reader, writer = await open_java_connection(ip, port, traffic)
     try:
         writer.write(varint(len(handshake)) + handshake + b"\x01\x00")
         await writer.drain()
@@ -135,11 +149,12 @@ async def java_status(ip: str, port: int) -> ServerStatus:
     )
 
 
-async def raknet_status(ip: str, port: int) -> ServerStatus:
+async def raknet_status(ip: str, port: int, traffic: Traffic | None = None) -> ServerStatus:
     nonce = struct.pack(">Q", time.monotonic_ns() // 1_000_000)
     request = b"\x01" + nonce + RAKNET_MAGIC + secrets.token_bytes(8)
     loop = asyncio.get_running_loop()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    socket_factory = traffic.create_socket if traffic is not None else socket.socket
+    with socket_factory(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.setblocking(False)
         sock.connect((ip, port))
         start = time.perf_counter()
@@ -201,12 +216,14 @@ async def try_nethernet(client: aiohttp.ClientSession, ip: str, port: int, timeo
     return None
 
 
-async def bedrock_status(client: aiohttp.ClientSession, ip: str, port: int, timeout: float) -> ServerStatus | None:
+async def bedrock_status(
+    client: aiohttp.ClientSession, ip: str, port: int, timeout: float, traffic: Traffic | None = None,
+) -> ServerStatus | None:
     result = None
     async with asyncio.TaskGroup() as group:
         probes = (
             group.create_task(try_nethernet(client, ip, port, timeout)),
-            group.create_task(try_status(raknet_status(ip, port), timeout)),
+            group.create_task(try_status(raknet_status(ip, port, traffic), timeout)),
         )
         for completed in asyncio.as_completed(probes):
             result = await completed
@@ -218,12 +235,12 @@ async def bedrock_status(client: aiohttp.ClientSession, ip: str, port: int, time
     return result
 
 
-async def scan_host(client: aiohttp.ClientSession, ip: str, options: ScanOptions) -> tuple[ServerStatus, ...]:
+async def scan_host(client: aiohttp.ClientSession, ip: str, options: ScanOptions, traffic: Traffic) -> tuple[ServerStatus, ...]:
     timeout = options.timeout_ms / 1000
     tasks: list[asyncio.Task] = []
     async with asyncio.TaskGroup() as group:
         if options.java_port is not None:
-            tasks.append(group.create_task(try_status(java_status(ip, options.java_port), timeout)))
+            tasks.append(group.create_task(try_status(java_status(ip, options.java_port, traffic), timeout)))
         if options.bedrock_port is not None:
-            tasks.append(group.create_task(bedrock_status(client, ip, options.bedrock_port, timeout)))
+            tasks.append(group.create_task(bedrock_status(client, ip, options.bedrock_port, timeout, traffic)))
     return tuple(status for task in tasks if (status := task.result()) is not None)

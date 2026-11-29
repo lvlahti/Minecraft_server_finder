@@ -1,9 +1,12 @@
 import csv
+from collections.abc import Iterable
 from contextlib import closing
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from pathlib import Path
 import sqlite3
+from tempfile import NamedTemporaryFile
+from threading import Event
 
 from .models import ScanOptions, ServerStatus
 
@@ -61,10 +64,22 @@ def csv_text(value: str) -> str:
     return "'" + value if value.startswith(("=", "+", "-", "@")) else value
 
 
-def export_csv(path: Path, servers: list[ServerStatus]) -> None:
-    with path.open("w", encoding="utf-8-sig", newline="") as file:
-        writer = csv.writer(file)
-        writer.writerow(("Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message"))
-        for server in servers:
-            writer.writerow((server.address, server.edition, csv_text(server.version), server.players_online,
-                             server.players_max, server.ping_ms, csv_text(server.motd)))
+def export_csv(path: Path, servers: Iterable[ServerStatus], cancel: Event | None = None) -> None:
+    temp = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", dir=path.parent,
+                                prefix=".minecraft-servers-", suffix=".tmp", delete=False) as file:
+            temp = Path(file.name)
+            writer = csv.writer(file)
+            writer.writerow(("Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message"))
+            for server in servers:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("Export cancelled.")
+                writer.writerow((server.address, server.edition, csv_text(server.version), server.players_online,
+                                 server.players_max, server.ping_ms, csv_text(server.motd)))
+        if cancel is not None and cancel.is_set():
+            raise InterruptedError("Export cancelled.")
+        temp.replace(path)
+    finally:
+        if temp is not None:
+            temp.unlink(missing_ok=True)

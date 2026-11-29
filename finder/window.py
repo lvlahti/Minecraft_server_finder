@@ -1,8 +1,10 @@
+from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from ipaddress import IPv4Address
 from pathlib import Path
-from queue import Empty, SimpleQueue
 import sqlite3
+from threading import Event
 import time
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
@@ -16,8 +18,10 @@ from .models import (
     ScanOptions,
     ServerStatus,
 )
-from .scanner import HostChecked, ScanFinished, ScanSession
+from .results import PageKey, ResultRow, ResultStore
+from .scanner import ScanProgress, ScanSession
 from .storage import ScanRecord, export_csv, load_records, save_record
+from .usage import format_bytes, working_set_bytes
 
 FACE = "#c8cdce"
 LIGHT = "#f0f3f2"
@@ -32,6 +36,16 @@ RESULT_COLUMNS = (
     ("ping", "Ping (ms)", 71, "e"),
     ("motd", "Server message", 218, "w"),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class ResultPage:
+    total: int = 0
+    offset: int = 0
+    rows: tuple[ResultRow, ...] = ()
+    sort: str | None = None
+    reverse: bool = False
+    live: bool = True
 
 
 def toolbar_icons(root: tk.Tk) -> dict[str, tk.PhotoImage]:
@@ -52,17 +66,24 @@ class FinderWindow:
     def __init__(self, root: tk.Tk, history_path: Path) -> None:
         self.root = root
         self.history_path = history_path
-        self.messages: SimpleQueue[HostChecked | ScanFinished] = SimpleQueue()
         self.session: ScanSession | None = None
+        self.result_store: ResultStore | None = None
+        self.page = ResultPage()
+        self.page_future: Future[ResultPage] | None = None
+        self.export_future: Future[None] | None = None
+        self.io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="finder-disk")
+        self.cancel_io = Event()
+        self.failed_page_at = None
         self.results: dict[str, ServerStatus] = {}
         self.records: list[ScanRecord] = []
         self.state = "Ready"
         self.closing = False
         self.checked = 0
+        self.found = 0
         self.total = 0
         self.elapsed = 0
-        self.sort_column = None
-        self.sort_reverse = False
+        self.sent = self.received = 0
+        self.next_memory_sample = 0.0
 
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -89,6 +110,9 @@ class FinderWindow:
         self.status_text = tk.StringVar()
         self.servers_text = tk.StringVar()
         self.elapsed_text = tk.StringVar()
+        self.ram_text = tk.StringVar()
+        self.traffic_text = tk.StringVar()
+        self.page_text = tk.StringVar()
         self.settings_controls: list[ttk.Widget] = []
 
         self.create_menu()
@@ -101,6 +125,7 @@ class FinderWindow:
         self.create_settings(body)
         self.create_tabs(body)
         self.create_log(body)
+        self.first_ip.trace_add("write", self.update_end_entry)
 
         self.load_history()
         self.update_controls()
@@ -108,7 +133,7 @@ class FinderWindow:
         self.first_entry.focus_set()
         root.update_idletasks()
         root.minsize(min(820, width), min(root.winfo_reqheight(), height))
-        root.after(60, self.poll)
+        self.poll_id = root.after(120, self.poll)
 
     def configure_styles(self) -> None:
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
@@ -191,7 +216,8 @@ class FinderWindow:
         bar.pack(side="bottom", fill="x")
         bar.grid_columnconfigure(0, weight=1)
         for index, (variable, width) in enumerate((
-            (self.status_text, 20), (self.progress_text, 19), (self.servers_text, 15), (self.elapsed_text, 11)
+            (self.status_text, 12), (self.progress_text, 24), (self.servers_text, 13), (self.elapsed_text, 8),
+            (self.ram_text, 13), (self.traffic_text, 19),
         )):
             ttk.Label(bar, textvariable=variable, width=width, padding=(8, 3), relief="sunken").grid(
                 row=0, column=index, sticky="ew", padx=2
@@ -204,13 +230,13 @@ class FinderWindow:
         box.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         box.grid_columnconfigure(0, weight=1)
         ttk.Label(box, text="IPv4 range", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(box, text="Start IP").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4 if self.compact else 8, 2))
+        ttk.Label(box, text="Start IP or CIDR").grid(row=1, column=0, columnspan=2, sticky="w", pady=(4 if self.compact else 8, 2))
         self.first_entry = ttk.Entry(box, textvariable=self.first_ip, width=22)
         self.first_entry.grid(row=2, column=0, columnspan=2, sticky="ew")
         ttk.Label(box, text="End IP").grid(row=3, column=0, columnspan=2, sticky="w", pady=(4 if self.compact else 7, 2))
-        last_entry = ttk.Entry(box, textvariable=self.last_ip, width=22)
-        last_entry.grid(row=4, column=0, columnspan=2, sticky="ew")
-        self.settings_controls.extend((self.first_entry, last_entry))
+        self.last_entry = ttk.Entry(box, textvariable=self.last_ip, width=22)
+        self.last_entry.grid(row=4, column=0, columnspan=2, sticky="ew")
+        self.settings_controls.append(self.first_entry)
 
         ttk.Separator(box).grid(row=5, column=0, columnspan=2, sticky="ew", pady=gap)
         ttk.Label(box, text="Edition", style="Section.TLabel").grid(row=6, column=0, sticky="w", pady=(0, 5))
@@ -253,6 +279,12 @@ class FinderWindow:
         detail = ttk.Frame(self.results_tab)
         detail.grid(row=1, column=0, sticky="ew", pady=(7, 0))
         ttk.Label(detail, text="Message", padding=(0, 0, 8, 0)).pack(side="left")
+        self.live_button = ttk.Button(detail, text="Live", command=self.follow_results)
+        self.next_button = ttk.Button(detail, text="Next", command=lambda: self.move_page(False))
+        self.prev_button = ttk.Button(detail, text="Prev", command=lambda: self.move_page(True))
+        for button in (self.live_button, self.next_button, self.prev_button):
+            button.pack(side="right", padx=(3, 0))
+        ttk.Label(detail, textvariable=self.page_text, padding=(6, 0, 4, 0)).pack(side="right")
         ttk.Entry(detail, textvariable=self.message, state="readonly").pack(side="left", fill="x", expand=True)
 
         self.history_table = self.create_table(self.history_tab, (
@@ -310,7 +342,7 @@ class FinderWindow:
         self.log.configure(state="disabled")
 
     def start(self) -> None:
-        if self.session is not None:
+        if self.closing or self.session is not None or self.page_future is not None or self.export_future is not None:
             return
         try:
             options = ScanOptions.parse(
@@ -323,16 +355,24 @@ class FinderWindow:
             messagebox.showerror("Scan settings", str(error), parent=self.root)
             return
 
-        self.table.delete(*self.table.get_children())
-        self.results.clear()
-        self.message.set("")
-        self.checked, self.total, self.elapsed = 0, options.size, 0
+        try:
+            store = ResultStore()
+        except (OSError, sqlite3.Error) as error:
+            messagebox.showerror("Scan results", str(error), parent=self.root)
+            return
+        if self.result_store is not None:
+            self.result_store.close()
+        self.result_store = store
+        self.checked, self.found, self.total, self.elapsed = 0, 0, options.size, 0
+        self.sent = self.received = 0
+        self.failed_page_at = None
+        self.render_page(ResultPage())
         self.started = time.monotonic()
         self.started_at = datetime.now().strftime("%Y-%m-%d %H:%M")
         self.progress.configure(value=0, maximum=self.total)
         self.tabs.select(self.results_tab)
         self.state = "Scanning"
-        self.session = ScanSession(options, self.messages)
+        self.session = ScanSession(options, store)
         self.write_log(f"Checking {options.first} through {options.last} ({options.size:,} IPs).")
         self.update_controls()
         self.update_status()
@@ -357,44 +397,71 @@ class FinderWindow:
         self.update_status()
 
     def poll(self) -> None:
-        added = False
-        while True:
+        self.poll_id = None
+        controls_changed = False
+        if self.session is not None:
+            progress = self.session.progress()
+            controls_changed = self.found == 0 and progress.found > 0
+            self.checked, self.found = progress.checked, progress.found
+            self.sent, self.received = progress.sent, progress.received
+            if progress.outcome is not None:
+                self.finish(progress)
+                controls_changed = True
+
+        if self.page_future is not None and self.page_future.done():
+            future, self.page_future = self.page_future, None
             try:
-                event = self.messages.get_nowait()
-            except Empty:
-                break
-            if isinstance(event, HostChecked):
-                self.checked += 1
-                for server in event.servers:
-                    self.add_server(server)
-                    added = True
+                page = future.result()
+            except (OSError, sqlite3.Error) as error:
+                self.failed_page_at = self.found
+                if not self.closing:
+                    self.write_log(f"Could not read results. {error}")
             else:
-                self.finish(event)
-                if self.closing:
-                    self.root.destroy()
-                    return
-        if added:
-            self.order_rows()
+                if not self.closing:
+                    self.render_page(page)
+            controls_changed = True
+
+        if self.export_future is not None and self.export_future.done():
+            future, self.export_future = self.export_future, None
+            try:
+                future.result()
+            except (OSError, sqlite3.Error) as error:
+                if not self.closing:
+                    messagebox.showerror("Export CSV", str(error), parent=self.root)
+            else:
+                self.write_log(f"Exported {self.export_count:,} results to {self.export_path.name}.")
+            controls_changed = True
+
+        if self.closing:
+            if self.close_if_idle():
+                return
+        elif self.page.live and self.page.total < self.found and self.failed_page_at != self.found:
+            self.follow_results()
+        if controls_changed:
             self.update_controls()
         self.update_status()
-        self.root.after(60, self.poll)
+        self.poll_id = self.root.after(120, self.poll)
 
-    def finish(self, event: ScanFinished) -> None:
+    def finish(self, progress: ScanProgress) -> None:
         options = self.session.options
         self.elapsed = int(time.monotonic() - self.started)
         self.session = None
-        self.state = event.outcome
-        self.write_log(f"{self.state}. Checked {self.checked:,} of {self.total:,} IPs and found {len(self.results):,} servers.")
-        if event.error:
-            self.write_log(event.error)
+        self.state = progress.outcome
+        self.write_log(f"{self.state}. IPs checked {self.checked:,} / {self.total:,}. Servers found {self.found:,}.")
+        self.write_log(f"Traffic {format_bytes(self.sent)} sent and {format_bytes(self.received)} received.")
+        if progress.error:
+            self.write_log(progress.error)
         try:
             save_record(self.history_path, ScanRecord(
-                self.started_at, options, self.checked, len(self.results), self.elapsed, self.state
+                self.started_at, options, self.checked, self.found, self.elapsed, self.state
             ))
             self.load_history()
         except (OSError, sqlite3.Error) as error:
             self.write_log(f"Could not save history. {error}")
-        self.update_controls()
+
+    def update_end_entry(self, *_args) -> None:
+        enabled = self.session is None and "/" not in self.first_ip.get()
+        self.last_entry.configure(state="normal" if enabled else "disabled")
 
     def update_controls(self) -> None:
         busy = self.session is not None
@@ -403,14 +470,15 @@ class FinderWindow:
         pause_icon = self.icons["start" if self.state == "Paused" else "pause"]
         idle_state = "disabled" if busy else "normal"
         active_state = "normal" if scanning else "disabled"
-        export_state = "normal" if self.results else "disabled"
+        start_state = "normal" if not busy and self.page_future is None and self.export_future is None else "disabled"
+        export_state = "normal" if self.found and self.export_future is None else "disabled"
         copy_state = "normal" if self.table.selection() else "disabled"
-        self.start_button.configure(state=idle_state)
+        self.start_button.configure(state=start_state)
         self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
         self.stop_button.configure(state=active_state)
         self.export_button.configure(state=export_state)
         self.file_menu.entryconfigure(0, state=export_state)
-        self.scan_menu.entryconfigure(0, state=idle_state)
+        self.scan_menu.entryconfigure(0, state=start_state)
         self.scan_menu.entryconfigure(1, label=pause_label, state=active_state)
         self.scan_menu.entryconfigure(2, state=active_state)
         self.tools_menu.entryconfigure(0, state=copy_state)
@@ -420,6 +488,8 @@ class FinderWindow:
             widget.configure(state=idle_state)
         for enabled, widget in self.port_controls:
             widget.configure(state="normal" if not busy and enabled.get() else "disabled")
+        self.update_end_entry()
+        self.update_page_controls()
 
     def update_status(self) -> None:
         if self.session is not None:
@@ -427,46 +497,92 @@ class FinderWindow:
         self.progress.configure(value=self.checked)
         self.status_text.set(self.state)
         self.progress_text.set(f"{self.checked:,} / {self.total:,} IPs")
-        self.servers_text.set(f"{len(self.results):,} servers")
+        self.servers_text.set(f"Servers {self.found:,}")
         minutes, seconds = divmod(self.elapsed, 60)
         self.elapsed_text.set(f"{minutes:02d}:{seconds:02d}")
+        now = time.monotonic()
+        if now >= self.next_memory_sample:
+            ram = working_set_bytes()
+            self.ram_text.set("RAM —" if ram is None else f"RAM {format_bytes(ram)}")
+            self.next_memory_sample = now + 0.5
+        self.traffic_text.set(f"Traffic {format_bytes(self.sent + self.received)}")
 
-    def add_server(self, server: ServerStatus) -> None:
-        row = str(len(self.results))
-        self.results[row] = server
-        online = "—" if server.players_online is None else str(server.players_online)
-        maximum = "—" if server.players_max is None else str(server.players_max)
-        self.table.insert("", "end", iid=row, tags=("alternate",) if int(row) % 2 else (), values=(
-            server.address, server.edition, server.version or "—", f"{online} / {maximum}", server.ping_ms, server.motd
-        ))
-        self.write_log(f"Found {server.edition} at {server.address}.")
+    def update_page_controls(self) -> None:
+        ready = self.page_future is None
+        last = self.page.offset + len(self.page.rows)
+        self.prev_button.configure(state="normal" if ready and self.page.offset > 0 else "disabled")
+        self.next_button.configure(state="normal" if ready and last < self.page.total else "disabled")
+        self.live_button.configure(state="normal" if ready and self.found and (
+            not self.page.live or self.failed_page_at is not None
+        ) else "disabled")
+        first = self.page.offset + 1
+        self.page_text.set(f"{first:,}–{last:,}" if last else "")
+
+    def request_page(
+        self, total: int, offset: int = 0, *, sort: str | None = None, reverse: bool = False,
+        after: PageKey | None = None, previous: bool = False, live: bool = False,
+    ) -> None:
+        if self.result_store is None or self.page_future is not None or self.closing:
+            return
+        store = self.result_store
+
+        def read() -> ResultPage:
+            rows = store.page(total, sort=sort, reverse=reverse ^ (previous or live), after=after, cancel=self.cancel_io)
+            if previous or live:
+                rows.reverse()
+            start = total - len(rows) if live else offset
+            if previous:
+                start -= len(rows)
+            return ResultPage(total, start, tuple(rows), sort, reverse, live)
+
+        self.failed_page_at = None
+        self.page_future = self.io.submit(read)
+        self.update_controls()
+
+    def follow_results(self) -> None:
+        self.request_page(self.found, live=True)
+
+    def move_page(self, previous: bool) -> None:
+        page = self.page
+        if not page.rows:
+            return
+        offset = page.offset if previous else page.offset + len(page.rows)
+        if (previous and offset == 0) or (not previous and offset >= page.total):
+            return
+        anchor = page.rows[0] if previous else page.rows[-1]
+        self.request_page(page.total, offset, sort=page.sort, reverse=page.reverse, after=anchor.key, previous=previous)
 
     def sort_results(self, column: str) -> None:
-        self.sort_reverse = not self.sort_reverse if self.sort_column == column else False
-        self.sort_column = column
+        if self.found:
+            self.request_page(self.found, sort=column, reverse=self.page.sort == column and not self.page.reverse)
+
+    def render_page(self, page: ResultPage) -> None:
+        self.page = page
+        current = {str(row.id): row.server for row in page.rows}
+        removed = self.results.keys() - current.keys()
+        if removed:
+            self.table.delete(*removed)
+        for index, (row, server) in enumerate(current.items()):
+            tags = ("alternate",) if index % 2 else ()
+            if row in self.results:
+                self.table.item(row, tags=tags)
+                continue
+            online = "—" if server.players_online is None else str(server.players_online)
+            maximum = "—" if server.players_max is None else str(server.players_max)
+            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", server.ping_ms, server.motd)
+            self.table.insert("", "end", iid=row, tags=tags, values=values)
+        self.results = current
+        self.table.set_children("", *current)
+        if page.live and page.rows and not self.table.selection():
+            self.table.see(str(page.rows[-1].id))
+        elif not page.live:
+            self.table.yview_moveto(0)
         for name, label, _, _ in RESULT_COLUMNS:
-            marker = " ▼" if self.sort_reverse else " ▲"
-            self.table.heading(name, text=label + (marker if name == column else ""))
-        self.order_rows()
+            marker = " ▼" if page.reverse else " ▲"
+            self.table.heading(name, text=label + (marker if name == page.sort else ""))
+        self.select_server()
 
-    def order_rows(self) -> None:
-        if self.sort_column is None:
-            return
-        keys = {
-            "address": lambda server: (int(IPv4Address(server.ip)), server.port),
-            "edition": lambda server: server.edition,
-            "version": lambda server: server.version.casefold(),
-            "players": lambda server: -1 if server.players_online is None else server.players_online,
-            "ping": lambda server: server.ping_ms,
-            "motd": lambda server: server.motd.casefold(),
-        }
-        key = keys[self.sort_column]
-        rows = sorted(self.results, key=lambda row: key(self.results[row]), reverse=self.sort_reverse)
-        self.table.set_children("", *rows)
-        for index, row in enumerate(rows):
-            self.table.item(row, tags=("alternate",) if index % 2 else ())
-
-    def select_server(self, _event: tk.Event) -> None:
+    def select_server(self, _event: tk.Event | None = None) -> None:
         selection = self.table.selection()
         server = self.results.get(selection[0]) if selection else None
         self.message.set(server.motd if server else "")
@@ -487,20 +603,18 @@ class FinderWindow:
             self.write_log(f"Copied {server.address}.")
 
     def export(self) -> None:
-        servers = [self.results[row] for row in self.table.get_children()]
-        if not servers:
+        if not self.found or self.export_future is not None or self.closing:
             return
         filename = filedialog.asksaveasfilename(
             parent=self.root, title="Export server results", initialfile="minecraft-servers.csv",
             defaultextension=".csv", filetypes=[("CSV files", "*.csv")],
         )
         if filename:
-            try:
-                export_csv(Path(filename), servers)
-            except OSError as error:
-                messagebox.showerror("Export CSV", str(error), parent=self.root)
-            else:
-                self.write_log(f"Exported {len(servers):,} servers to {Path(filename).name}.")
+            self.export_path, self.export_count = Path(filename), self.found
+            servers = self.result_store.servers(self.found, self.page.sort, self.page.reverse, self.cancel_io)
+            self.export_future = self.io.submit(export_csv, self.export_path, servers, self.cancel_io)
+            self.write_log(f"Exporting {self.export_count:,} results.")
+            self.update_controls()
 
     def load_history(self) -> None:
         try:
@@ -543,9 +657,10 @@ class FinderWindow:
     def help(self) -> None:
         messagebox.showinfo(
             "How to scan",
-            "Enter the first and last IPv4 addresses. Use the same address in both fields to check one host.\n\n"
+            "Enter an IPv4 CIDR in Start IP or CIDR, or enter both endpoints. Use the same IP twice to check one host.\n\n"
             "Choose the editions and ports, then choose Start. Pause lets checks already in progress finish.\n\n"
-            "Double-click a server to copy its address. Choose Export CSV to save the results.",
+            "Use Prev, Next and Live to browse results. Export CSV saves all results collected so far.\n\n"
+            "RAM shows memory in use by the app. Traffic shows scan data sent and received.",
             parent=self.root,
         )
 
@@ -554,8 +669,19 @@ class FinderWindow:
                             parent=self.root)
 
     def close(self) -> None:
-        if self.session is None:
-            self.root.destroy()
-        else:
-            self.closing = True
-            self.stop()
+        self.closing = True
+        self.cancel_io.set()
+        self.stop()
+        self.close_if_idle()
+
+    def close_if_idle(self) -> bool:
+        if any((self.session, self.page_future, self.export_future)):
+            return False
+        if self.poll_id is not None:
+            self.root.after_cancel(self.poll_id)
+            self.poll_id = None
+        self.io.shutdown(wait=False)
+        if self.result_store is not None:
+            self.result_store.close()
+        self.root.destroy()
+        return True

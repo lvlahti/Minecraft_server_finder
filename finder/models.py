@@ -1,7 +1,12 @@
 from dataclasses import dataclass
-from ipaddress import IPv4Address
+from ipaddress import IPv4Address, IPv4Network
 
-MAX_ADDRESSES = 1024
+MAX_PUBLIC_ADDRESSES = 1024
+LOCAL_NETWORKS = tuple(IPv4Network(cidr) for cidr in (
+    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "127.0.0.0/8", "169.254.0.0/16",
+))
+MAX_WORKERS = 128
+MAX_TIMEOUT_MS = 120_000
 DEFAULT_JAVA_PORT = 25565
 DEFAULT_BEDROCK_PORT = 19132
 DEFAULT_TIMEOUT_MS = 1000
@@ -41,18 +46,26 @@ class ScanOptions:
         timeout_ms: str,
         workers: str,
     ) -> "ScanOptions":
+        first = first.strip()
         try:
-            start = IPv4Address(first.strip())
-            end = IPv4Address(last.strip())
+            if "/" in first:
+                prefix = first.rsplit("/", 1)[1]
+                if not prefix.isascii() or not prefix.isdecimal():
+                    raise ValueError("Expected a CIDR prefix length")
+                network = IPv4Network(first, strict=False)
+                start, end = network.network_address, network.broadcast_address
+            else:
+                start, end = IPv4Address(first), IPv4Address(last.strip())
         except ValueError as error:
-            raise ValueError("Enter a valid IPv4 address for both the start and end.") from error
+            raise ValueError("Enter two valid IPv4 addresses or an IPv4 CIDR such as 192.168.0.0/22.") from error
 
         if start > end:
             raise ValueError("The end IP must be at or after the start IP.")
-        if int(end) - int(start) + 1 > MAX_ADDRESSES:
-            raise ValueError(f"Choose a range of up to {MAX_ADDRESSES:,} addresses.")
         if start < IPv4Address("1.0.0.0") or end >= IPv4Address("224.0.0.0"):
             raise ValueError("Choose a range of unicast IPv4 addresses.")
+        if int(end) - int(start) + 1 > MAX_PUBLIC_ADDRESSES:
+            if not any(start in network and end in network for network in LOCAL_NETWORKS):
+                raise ValueError(f"Public ranges can contain up to {MAX_PUBLIC_ADDRESSES:,} IPv4 addresses.")
         if java_port is None and bedrock_port is None:
             raise ValueError("Select Java Edition, Bedrock Edition, or both.")
 
@@ -61,8 +74,8 @@ class ScanOptions:
             end,
             bounded_int(java_port, "Java port", 1, 65535) if java_port is not None else None,
             bounded_int(bedrock_port, "Bedrock port", 1, 65535) if bedrock_port is not None else None,
-            bounded_int(timeout_ms, "Timeout", 200, 5000),
-            bounded_int(workers, "Parallel IPs", 1, 32),
+            bounded_int(timeout_ms, "Timeout", 1, MAX_TIMEOUT_MS),
+            bounded_int(workers, "Parallel IPs", 1, MAX_WORKERS),
         )
 
 

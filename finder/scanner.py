@@ -1,33 +1,38 @@
-"""Run network work off the GUI thread and report one event per checked IP."""
+"""Check a lazy IPv4 range with a fixed pool of concurrent workers."""
 
 import asyncio
 from dataclasses import dataclass
 from ipaddress import IPv4Address
-from queue import SimpleQueue
+import socket
 import threading
 
 import aiohttp
 
-from .models import ScanOptions, ServerStatus
+from .models import ScanOptions
 from .protocols import scan_host
+from .results import ResultStore
+from .usage import Traffic
 
 
 @dataclass(frozen=True, slots=True)
-class HostChecked:
-    servers: tuple[ServerStatus, ...]
-
-
-@dataclass(frozen=True, slots=True)
-class ScanFinished:
-    outcome: str
-    error: str = ""
+class ScanProgress:
+    checked: int
+    found: int
+    sent: int
+    received: int
+    outcome: str | None
+    error: str
 
 
 class ScanSession:
-    def __init__(self, options: ScanOptions, messages: SimpleQueue[HostChecked | ScanFinished]) -> None:
+    def __init__(self, options: ScanOptions, store: ResultStore) -> None:
         self.options = options
-        self.messages = messages
+        self.store = store
+        self.traffic = Traffic()
         self._lock = threading.Lock()
+        self._checked = self._found = 0
+        self._outcome = None
+        self._error = ""
         self._paused = False
         self._stopped = False
         self._loop = None
@@ -37,6 +42,10 @@ class ScanSession:
 
     def start(self) -> None:
         self._thread.start()
+
+    def progress(self) -> ScanProgress:
+        with self._lock:
+            return ScanProgress(self._checked, self._found, *self.traffic.snapshot(), self._outcome, self._error)
 
     def pause(self, paused: bool) -> None:
         with self._lock:
@@ -53,16 +62,21 @@ class ScanSession:
                 self._loop.call_soon_threadsafe(self._task.cancel)
 
     def _run(self) -> None:
+        error_text = ""
         try:
-            asyncio.run(self._scan())
+            # Use socket methods for actual byte counts. Three sockets per worker remain below the Windows limit.
+            asyncio.run(self._scan(), loop_factory=asyncio.SelectorEventLoop)
         except asyncio.CancelledError:
-            finished = ScanFinished("Stopped")
+            outcome = "Stopped"
         except Exception as error:
-            finished = ScanFinished("Failed", f"{type(error).__name__}: {error}")
+            while isinstance(error, ExceptionGroup) and len(error.exceptions) == 1:
+                error = error.exceptions[0]
+            outcome = "Failed"
+            error_text = f"{type(error).__name__}: {error}"
         else:
-            with self._lock:
-                finished = ScanFinished("Stopped" if self._stopped else "Complete")
-        self.messages.put(finished)
+            outcome = "Stopped" if self._stopped else "Complete"
+        with self._lock:
+            self._outcome, self._error = outcome, error_text
 
     async def _scan(self) -> None:
         gate = asyncio.Event()
@@ -86,21 +100,27 @@ class ScanSession:
                             break
                         gate.clear()
                     await gate.wait()
-                servers = await scan_host(client, str(IPv4Address(address)), self.options)
-                self.messages.put(HostChecked(servers))
+                servers = await scan_host(client, str(IPv4Address(address)), self.options, self.traffic)
+                if servers:
+                    self.store.append(db, servers)
+                with self._lock:
+                    self._checked += 1
+                    self._found += len(servers)
 
         try:
             # Connect directly to the selected IP and discard cookies from status servers.
-            connector = aiohttp.TCPConnector(force_close=True)
-            async with aiohttp.ClientSession(
-                connector=connector,
-                cookie_jar=aiohttp.DummyCookieJar(),
-                auto_decompress=False,
-                headers={"Accept": "application/json", "Accept-Encoding": "identity"},
-            ) as client:
-                async with asyncio.TaskGroup() as group:
-                    for _ in range(min(self.options.size, self.options.workers)):
-                        group.create_task(worker(client))
+            with self.store.writer() as db:
+                connector = aiohttp.TCPConnector(force_close=True, family=socket.AF_INET,
+                                                  limit=self.options.workers, socket_factory=self.traffic.socket_factory)
+                async with aiohttp.ClientSession(
+                    connector=connector,
+                    cookie_jar=aiohttp.DummyCookieJar(),
+                    auto_decompress=False,
+                    headers={"Accept": "application/json", "Accept-Encoding": "identity"},
+                ) as client:
+                    async with asyncio.TaskGroup() as group:
+                        for _ in range(min(self.options.size, self.options.workers)):
+                            group.create_task(worker(client))
         finally:
             with self._lock:
                 self._loop = self._task = self._gate = None
