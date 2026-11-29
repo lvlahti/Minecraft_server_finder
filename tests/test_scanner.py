@@ -115,6 +115,23 @@ def options(first=LOOPBACK, last=LOOPBACK, java="25565", bedrock="19132", timeou
 
 
 class ValidationTests(unittest.TestCase):
+    def test_custom_port_applies_to_selected_editions(self):
+        for java, bedrock, expected in (
+            ("25565", "19132", (30123, 30123)),
+            ("unused", None, (30123, None)),
+            (None, "unused", (None, 30123)),
+        ):
+            with self.subTest(java=java, bedrock=bedrock):
+                config = ScanOptions.parse(LOOPBACK, LOOPBACK, java, bedrock, "1000", "1", custom_port="30123")
+                self.assertEqual((config.java_port, config.bedrock_port), expected)
+
+    def test_custom_port_requires_a_valid_port_and_an_edition(self):
+        for port in ("", "0", "65536", "abc"):
+            with self.subTest(port=port), self.assertRaisesRegex(ValueError, "Custom port"):
+                ScanOptions.parse(LOOPBACK, LOOPBACK, "25565", None, "1000", "1", custom_port=port)
+        with self.assertRaisesRegex(ValueError, "Select Java Edition, Bedrock Edition, or both"):
+            ScanOptions.parse(LOOPBACK, LOOPBACK, None, None, "1000", "1", custom_port="30123")
+
     def test_range_is_inclusive_and_disabled_port_is_optional(self):
         config = options(first="192.168.0.255", last="192.168.1.1", bedrock=None)
         self.assertEqual(config.size, 3)

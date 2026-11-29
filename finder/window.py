@@ -87,7 +87,7 @@ class FinderWindow:
 
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
-        self.compact = screen_height < 720
+        self.compact = screen_height < 750
         width = min(1060, screen_width - 32)
         height = min(680, screen_height - 98)
         left = (screen_width - width) // 2
@@ -101,8 +101,10 @@ class FinderWindow:
         self.last_ip = tk.StringVar(value="127.0.0.1")
         self.use_java = tk.BooleanVar(value=True)
         self.use_bedrock = tk.BooleanVar(value=True)
+        self.use_custom_port = tk.BooleanVar(value=False)
         self.java_port = tk.StringVar(value=str(DEFAULT_JAVA_PORT))
         self.bedrock_port = tk.StringVar(value=str(DEFAULT_BEDROCK_PORT))
+        self.custom_port = tk.StringVar()
         self.timeout = tk.StringVar(value=str(DEFAULT_TIMEOUT_MS))
         self.workers = tk.StringVar(value=str(DEFAULT_WORKERS))
         self.message = tk.StringVar()
@@ -143,7 +145,7 @@ class FinderWindow:
         style.configure(".", background=FACE, foreground=TEXT, bordercolor=SHADOW,
                         lightcolor=LIGHT, darkcolor=SHADOW, troughcolor=FACE)
         style.configure("TButton", padding=(9, 3 if self.compact else 4), relief="raised")
-        style.configure("TEntry", fieldbackground="white", padding=2 if self.compact else 4)
+        style.configure("TEntry", fieldbackground="white", padding=1 if self.compact else 4)
         style.map("TEntry", fieldbackground=[("disabled", "#e2e5e4"), ("readonly", "#f1f3f2")])
         style.map("TButton", background=[("pressed", "#b1b9bb"), ("active", "#dce1e1")])
         style.configure("TLabelframe", relief="groove")
@@ -224,8 +226,8 @@ class FinderWindow:
             )
 
     def create_settings(self, parent: ttk.Frame) -> None:
-        gap = 4 if self.compact else 12
-        row_gap = 2 if self.compact else 3
+        gap = 2 if self.compact else 12
+        row_gap = 1 if self.compact else 3
         box = ttk.LabelFrame(parent, text="Scan settings", padding=6 if self.compact else 12, width=219)
         box.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         box.grid_columnconfigure(0, weight=1)
@@ -245,6 +247,7 @@ class FinderWindow:
         for row, label, enabled, port in (
             (7, "Java Edition", self.use_java, self.java_port),
             (8, "Bedrock Edition", self.use_bedrock, self.bedrock_port),
+            (9, "Custom port", self.use_custom_port, self.custom_port),
         ):
             check = ttk.Checkbutton(box, text=label, variable=enabled, command=self.update_controls)
             check.grid(row=row, column=0, sticky="w", padx=(0, 11), pady=row_gap)
@@ -253,8 +256,8 @@ class FinderWindow:
             self.settings_controls.append(check)
             self.port_controls.append((enabled, entry))
 
-        ttk.Separator(box).grid(row=9, column=0, columnspan=2, sticky="ew", pady=gap)
-        for row, label, variable in ((10, "Timeout (ms)", self.timeout), (11, "Parallel IPs", self.workers)):
+        ttk.Separator(box).grid(row=10, column=0, columnspan=2, sticky="ew", pady=gap)
+        for row, label, variable in ((11, "Timeout (ms)", self.timeout), (12, "Parallel IPs", self.workers)):
             ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", padx=(0, 11), pady=row_gap)
             entry = ttk.Entry(box, textvariable=variable, width=6, justify="right")
             entry.grid(row=row, column=1, sticky="ew", pady=row_gap)
@@ -350,6 +353,7 @@ class FinderWindow:
                 self.java_port.get() if self.use_java.get() else None,
                 self.bedrock_port.get() if self.use_bedrock.get() else None,
                 self.timeout.get(), self.workers.get(),
+                custom_port=self.custom_port.get() if self.use_custom_port.get() else None,
             )
         except ValueError as error:
             messagebox.showerror("Scan settings", str(error), parent=self.root)
@@ -486,8 +490,10 @@ class FinderWindow:
         self.history_button.configure(state="normal" if not busy and self.history_table.selection() else "disabled")
         for widget in self.settings_controls:
             widget.configure(state=idle_state)
+        custom_active = self.use_custom_port.get()
         for enabled, widget in self.port_controls:
-            widget.configure(state="normal" if not busy and enabled.get() else "disabled")
+            active = enabled.get() and (enabled is self.use_custom_port or not custom_active)
+            widget.configure(state="normal" if not busy and active else "disabled")
         self.update_end_entry()
         self.update_page_controls()
 
@@ -648,8 +654,10 @@ class FinderWindow:
         self.last_ip.set(str(options.last))
         self.use_java.set(options.java_port is not None)
         self.use_bedrock.set(options.bedrock_port is not None)
+        self.use_custom_port.set(False)
         self.java_port.set(str(options.java_port or DEFAULT_JAVA_PORT))
         self.bedrock_port.set(str(options.bedrock_port or DEFAULT_BEDROCK_PORT))
+        self.custom_port.set("")
         self.timeout.set(str(options.timeout_ms))
         self.workers.set(str(options.workers))
         self.update_controls()

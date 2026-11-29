@@ -45,6 +45,8 @@ class ScanOptions:
         bedrock_port: str | None,
         timeout_ms: str,
         workers: str,
+        *,
+        custom_port: str | None = None,
     ) -> "ScanOptions":
         first = first.strip()
         try:
@@ -69,11 +71,19 @@ class ScanOptions:
         if java_port is None and bedrock_port is None:
             raise ValueError("Select Java Edition, Bedrock Edition, or both.")
 
+        if custom_port is None:
+            java = bounded_int(java_port, "Java port", 1, 65535) if java_port is not None else None
+            bedrock = bounded_int(bedrock_port, "Bedrock port", 1, 65535) if bedrock_port is not None else None
+        else:
+            shared = bounded_int(custom_port, "Custom port", 1, 65535)
+            java = shared if java_port is not None else None
+            bedrock = shared if bedrock_port is not None else None
+
         return cls(
             start,
             end,
-            bounded_int(java_port, "Java port", 1, 65535) if java_port is not None else None,
-            bounded_int(bedrock_port, "Bedrock port", 1, 65535) if bedrock_port is not None else None,
+            java,
+            bedrock,
             bounded_int(timeout_ms, "Timeout", 1, MAX_TIMEOUT_MS),
             bounded_int(workers, "Parallel IPs", 1, MAX_WORKERS),
         )
