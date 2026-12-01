@@ -1,4 +1,5 @@
 from dataclasses import dataclass, field
+from enum import StrEnum
 from ipaddress import IPv4Address, IPv4Network
 
 MAX_PUBLIC_ADDRESSES = 1024
@@ -11,6 +12,40 @@ DEFAULT_JAVA_PORT = 25565
 DEFAULT_BEDROCK_PORT = 19132
 DEFAULT_TIMEOUT_MS = 1000
 DEFAULT_WORKERS = 12
+
+
+class AuthMode(StrEnum):
+    ONLINE = "Online"
+    OFFLINE = "Offline (Cracked)"
+    UNKNOWN = "Unknown"
+    NOT_CHECKED = "Not Checked"
+    CHECKING = "Checking"
+    ERROR = "Error"
+
+
+@dataclass(frozen=True, slots=True)
+class Endpoint:
+    host: str
+    port: int
+    edition: str
+
+    @property
+    def address(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"{host}:{self.port}"
+
+
+@dataclass(frozen=True, slots=True)
+class Player:
+    name: str
+    uuid: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class PlayerList:
+    players: tuple[Player, ...] = ()
+    total: int | None = None
+    source: str = "Status Ping"
 
 
 def bounded_int(value: str, label: str, minimum: int, maximum: int) -> int:
@@ -101,7 +136,13 @@ class ServerStatus:
     motd: str
     icon_png: bytes | None = field(default=None, repr=False)
     responding: bool = True
+    player_list: PlayerList = field(default=PlayerList(), repr=False)
+    auth_mode: AuthMode = AuthMode.NOT_CHECKED
 
     @property
     def address(self) -> str:
-        return f"{self.ip}:{self.port}"
+        return self.endpoint.address
+
+    @property
+    def endpoint(self) -> Endpoint:
+        return Endpoint(self.ip, self.port, self.edition)

@@ -1,5 +1,5 @@
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
@@ -14,16 +14,23 @@ from PIL import Image, ImageTk
 
 from . import __version__
 from .images import server_images
-from .minecraft import default_game_directory
+from .inspection import read_auth_mode
+from .inspection_window import PlayersDialog, choose_auth_source
+from .minecraft import default_game_directory, java_address
 from .minecraft_window import MinecraftImportDialog, SavedServersDialog
 from .models import (
+    AuthMode,
     DEFAULT_BEDROCK_PORT,
     DEFAULT_JAVA_PORT,
     DEFAULT_TIMEOUT_MS,
     DEFAULT_WORKERS,
+    Endpoint,
+    PlayerList,
     ScanOptions,
     ServerStatus,
 )
+from .monitor_window import MonitorDialog
+from .monitoring import Monitor
 from .results import PageKey, ResultRow, ResultStore
 from .scanner import ScanProgress, ScanSession
 from .storage import ScanRecord, export_csv, load_records, save_record
@@ -41,6 +48,8 @@ RESULT_COLUMNS = (
     ("version", "Version", 106, "w"),
     ("players", "Players", 67, "e"),
     ("ping", "Ping (ms)", 71, "e"),
+    ("auth", "Auth Mode", 113, "w"),
+    ("uptime", "Uptime", 70, "e"),
     ("motd", "Server message", 218, "w"),
 )
 
@@ -79,6 +88,8 @@ class FinderWindow:
         self.page = ResultPage()
         self.page_future: Future[ResultPage] | None = None
         self.export_future: Future[None] | None = None
+        self.auth_future: Future[AuthMode] | None = None
+        self.auth_row = ""
         self.io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="finder-disk")
         self.cancel_io = Event()
         self.failed_page_at = None
@@ -95,6 +106,7 @@ class FinderWindow:
         self.elapsed = 0
         self.sent = self.received = 0
         self.next_memory_sample = 0.0
+        self.monitor: Monitor | None = None
 
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -141,6 +153,10 @@ class FinderWindow:
         self.create_log(body)
         self.first_ip.trace_add("write", self.update_end_entry)
 
+        try:
+            self.monitor = Monitor(history_path.with_name("monitoring.sqlite3"))
+        except (OSError, sqlite3.Error):
+            self.write_log("Could not open the monitoring database.")
         self.load_history()
         self.update_controls()
         self.update_status()
@@ -196,6 +212,9 @@ class FinderWindow:
         self.tools_menu.add_command(label="Open scan history", command=lambda: self.tabs.select(self.history_tab))
         self.tools_menu.add_command(label="Saved Servers…", command=self.open_saved_servers)
         self.tools_menu.add_command(label="Add to Minecraft…", command=self.add_to_minecraft)
+        self.tools_menu.add_command(label="Online Players…", command=self.open_players)
+        self.tools_menu.add_command(label="Check Auth Mode…", command=self.open_auth_check)
+        self.tools_menu.add_command(label="Monitoring…", command=self.monitor_result)
         bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
 
         self.settings_menu = tk.Menu(bar, tearoff=False)
@@ -299,9 +318,12 @@ class FinderWindow:
         self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"), icons=True)
         self.table.bind("<<TreeviewSelect>>", self.select_server)
         self.table.bind("<Double-1>", self.copy_row)
+        self.table.bind("<ButtonRelease-1>", self.open_result_cell)
+        self.table.bind("<Motion>", self.result_cursor)
         self.table.bind("<Control-c>", lambda _: self.copy_server())
         for name, label, _, _ in RESULT_COLUMNS:
-            self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
+            if name != "uptime":
+                self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
 
         detail = ttk.Frame(self.results_tab)
         detail.grid(row=1, column=0, sticky="ew", pady=(7, 0))
@@ -313,6 +335,8 @@ class FinderWindow:
         ttk.Entry(detail, textvariable=self.message, state="readonly").grid(row=0, column=2, sticky="ew")
         actions = ttk.Frame(detail)
         actions.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
+        self.auth_button = ttk.Button(actions, text="Check Auth Mode", command=self.open_auth_check)
+        self.auth_button.pack(side="left")
         self.live_button = ttk.Button(actions, text="Live", command=self.follow_results)
         self.next_button = ttk.Button(actions, text="Next", command=lambda: self.move_page(False))
         self.prev_button = ttk.Button(actions, text="Prev", command=lambda: self.move_page(True))
@@ -380,7 +404,7 @@ class FinderWindow:
         self.log.configure(state="disabled")
 
     def start(self) -> None:
-        if self.closing or any((self.session, self.page_future, self.export_future)):
+        if self.closing or any((self.session, self.page_future, self.export_future, self.auth_future)):
             return
         try:
             options = ScanOptions.parse(
@@ -415,7 +439,7 @@ class FinderWindow:
         return self.session is not None and self.session.refresh_count is not None
 
     def refresh(self) -> None:
-        if self.closing or not self.found or any((self.session, self.page_future, self.export_future)):
+        if self.closing or not self.found or any((self.session, self.page_future, self.export_future, self.auth_future)):
             return
         options, store = self.last_scan_options, self.result_store
         if options is None or store is None:
@@ -495,6 +519,24 @@ class FinderWindow:
                 self.write_log(f"Exported {self.export_count:,} results to {self.export_path.name}.")
             controls_changed = True
 
+        if self.auth_future is not None and self.auth_future.done() and self.page_future is None:
+            future, self.auth_future = self.auth_future, None
+            try:
+                mode = future.result()
+            except Exception:
+                mode = AuthMode.ERROR
+            if not self.closing:
+                self.set_auth_mode(self.auth_row, mode)
+            self.auth_row = ""
+            controls_changed = True
+
+        if self.monitor is not None and not self.closing:
+            revision = self.monitor.revision
+            self.monitor.poll()
+            if revision != self.monitor.revision:
+                for row, server in self.results.items():
+                    self.table.set(row, "uptime", self.monitor.uptime(server.endpoint))
+
         if self.closing:
             if self.close_if_idle():
                 return
@@ -541,17 +583,19 @@ class FinderWindow:
         pause_icon = self.icons["start" if self.state == "Paused" else "pause"]
         idle_state = "disabled" if busy else "normal"
         active_state = "normal" if scanning else "disabled"
-        start_state = "normal" if not busy and not any((self.page_future, self.export_future)) else "disabled"
+        start_state = "normal" if not busy and not any((self.page_future, self.export_future, self.auth_future)) else "disabled"
         refresh_state = "normal" if self.found and start_state == "normal" else "disabled"
         export_state = "normal" if self.found and self.export_future is None and not self.refreshing else "disabled"
         copy_state = "normal" if self.table.selection() else "disabled"
         add_state = "normal" if copy_state == "normal" and os.name == "nt" else "disabled"
+        auth_state = "normal" if len(self.table.selection()) == 1 and start_state == "normal" else "disabled"
         self.start_button.configure(state=start_state)
         self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
         self.stop_button.configure(state=active_state)
         self.refresh_button.configure(state=refresh_state)
         self.export_button.configure(state=export_state)
         self.add_button.configure(state=add_state)
+        self.auth_button.configure(state=auth_state)
         self.file_menu.entryconfigure(0, state=export_state)
         self.scan_menu.entryconfigure(0, state=start_state)
         self.scan_menu.entryconfigure(1, label=pause_label, state=active_state)
@@ -559,6 +603,8 @@ class FinderWindow:
         self.scan_menu.entryconfigure(3, state=refresh_state)
         self.tools_menu.entryconfigure(0, state=copy_state)
         self.tools_menu.entryconfigure(3, state=add_state)
+        self.tools_menu.entryconfigure(4, state=copy_state)
+        self.tools_menu.entryconfigure(5, state=auth_state)
         self.settings_menu.entryconfigure(0, state=idle_state)
         self.history_button.configure(state="normal" if not busy and self.history_table.selection() else "disabled")
         for widget in self.settings_controls:
@@ -654,7 +700,10 @@ class FinderWindow:
             online = "—" if server.players_online is None else str(server.players_online)
             maximum = "—" if server.players_max is None else str(server.players_max)
             ping = server.ping_ms if server.responding else "No reply"
-            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", ping, server.motd)
+            mode = AuthMode.CHECKING if row == self.auth_row and self.auth_future is not None else server.auth_mode
+            uptime = self.monitor.uptime(server.endpoint) if self.monitor else "N/A"
+            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", ping,
+                      mode.value, uptime, server.motd)
             if old is None or old.icon_png != server.icon_png:
                 self.row_photos[row] = self.icon_photos(server.icon_png)
             image = self.row_photos[row][0]
@@ -693,6 +742,8 @@ class FinderWindow:
         return focus if focus in selection else (selection[0] if selection else "")
 
     def copy_row(self, event: tk.Event) -> None:
+        if self.result_cell(event) in ("players", "uptime"):
+            return
         row = self.table.identify_row(event.y)
         if row:
             self.table.selection_set(row)
@@ -715,7 +766,97 @@ class FinderWindow:
 
     def open_saved_servers(self) -> None:
         if not self.closing:
-            SavedServersDialog(self.root, self.io, self.game_directory)
+            SavedServersDialog(self.root, self.io, self.game_directory, self.monitor_saved)
+
+    def result_cell(self, event: tk.Event) -> str:
+        if self.table.identify_region(event.x, event.y) != "cell":
+            return ""
+        column = self.table.identify_column(event.x)
+        return self.table.column(column, "id") if column else ""
+
+    def result_cursor(self, event: tk.Event) -> None:
+        cursor = "hand2" if self.result_cell(event) in ("players", "uptime") else ""
+        if self.table.cget("cursor") != cursor:
+            self.table.configure(cursor=cursor)
+
+    def open_result_cell(self, event: tk.Event) -> None:
+        if event.state & 0x0005:  # Keep Shift and Control available for row selection.
+            return
+        column, row = self.result_cell(event), self.table.identify_row(event.y)
+        if column == "players":
+            self.open_players(row)
+        elif column == "uptime":
+            self.monitor_result(row)
+
+    def open_players(self, row: str = "") -> None:
+        row = row or self.focused_server_row()
+        server = self.results.get(row)
+        store = self.result_store
+        if self.closing or server is None or store is None:
+            return
+
+        def save(players: PlayerList) -> None:
+            if store is not self.result_store or self.closing or self.refreshing:
+                return
+            try:
+                store.set_player_list(int(row), players)
+            except (OSError, sqlite3.Error):
+                self.write_log("Could not save the refreshed player list.")
+            else:
+                if row in self.results:
+                    self.results[row] = replace(self.results[row], player_list=players)
+
+        PlayersDialog(self.root, self.io, server, save)
+
+    def open_auth_check(self) -> None:
+        selection = self.table.selection()
+        if self.closing or len(selection) != 1 or any((self.session, self.page_future, self.export_future, self.auth_future)):
+            return
+        row = selection[0]
+        server = self.results.get(row)
+        if server is None or self.result_store is None:
+            return
+
+        def check(source: Path | None) -> None:
+            if source is None:
+                self.set_auth_mode(row, AuthMode.UNKNOWN)
+                return
+            self.auth_row = row
+            self.auth_future = self.io.submit(read_auth_mode, source, server.edition)
+            self.table.set(row, "auth", AuthMode.CHECKING.value)
+            self.update_controls()
+
+        choose_auth_source(self.root, server, check)
+
+    def set_auth_mode(self, row: str, mode: AuthMode) -> None:
+        try:
+            self.result_store.set_auth_mode(int(row), mode)
+        except (OSError, sqlite3.Error):
+            mode = AuthMode.ERROR
+        if row in self.results:
+            self.results[row] = replace(self.results[row], auth_mode=mode)
+            self.table.set(row, "auth", mode.value)
+
+    def monitor_result(self, row: str = "") -> None:
+        server = self.results.get(row or self.focused_server_row())
+        self.open_monitor(self.root, server.endpoint if server else None)
+
+    def monitor_saved(self, window: tk.Toplevel, name: str, address: str) -> None:
+        try:
+            host, port = java_address(address.strip())
+        except ValueError:
+            messagebox.showerror("Saved Servers", "Edit this server to use a valid hostname or IP address and port.",
+                                 parent=window)
+            return
+        self.open_monitor(window, Endpoint(host, port, "Java"), name)
+
+    def open_monitor(self, parent: tk.Misc, endpoint: Endpoint | None, name: str = "") -> None:
+        if self.closing:
+            return
+        if self.monitor is None:
+            messagebox.showerror("Monitoring", "Could not open the monitoring database.", parent=parent)
+            return
+        MonitorDialog(parent, self.io, self.monitor, endpoint, name)
 
     def export(self) -> None:
         if not self.found or any((self.export_future, self.closing, self.refreshing)):
@@ -780,6 +921,8 @@ class FinderWindow:
             "Export CSV saves all results collected so far.\n\n"
             "Select servers with Ctrl or Shift and choose Add to Minecraft to save them in the game. "
             "Saved Servers opens the Java multiplayer list for editing.\n\n"
+            "Click a Players count for published names. Check Auth Mode uses the server operator's settings. "
+            "Click Uptime or choose Monitoring in the Tools menu to view saved monitor history.\n\n"
             "RAM shows memory in use by the app. Traffic shows scan data sent and received.",
             parent=self.root,
         )
@@ -795,12 +938,14 @@ class FinderWindow:
         self.close_if_idle()
 
     def close_if_idle(self) -> bool:
-        if any((self.session, self.page_future, self.export_future)):
+        if any((self.session, self.page_future, self.export_future, self.auth_future)):
             return False
         if self.poll_id is not None:
             self.root.after_cancel(self.poll_id)
             self.poll_id = None
-        self.io.shutdown(wait=False)
+        if self.monitor is not None:
+            self.monitor.close()
+        self.io.shutdown(wait=False, cancel_futures=True)
         if self.result_store is not None:
             self.result_store.close()
         self.root.destroy()

@@ -10,14 +10,16 @@ import socket
 import struct
 import time
 import unicodedata
+from uuid import UUID
 
 import aiohttp
 
-from .models import ScanOptions, ServerStatus
+from .models import Player, PlayerList, ScanOptions, ServerStatus
 from .images import inline_icon
 from .usage import Traffic
 
 MAX_STATUS_BYTES = 128 * 1024
+MAX_PUBLISHED_PLAYERS = 512
 RAKNET_MAGIC = bytes.fromhex("00ffff00fefefefefdfdfdfd12345678")
 FORMATTING_CODE = re.compile(r"§[0-9a-fk-orx]", re.IGNORECASE)
 
@@ -46,6 +48,27 @@ def chat_text(component: object, depth: int = 0) -> str:
 
 def player_count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value <= 2**31 - 1 else None
+
+
+def published_players(sample: object, total: int | None) -> PlayerList:
+    if not isinstance(sample, list):
+        return PlayerList(total=total)
+    players = {}
+    for entry in sample:
+        if not isinstance(entry, dict) or not (name := plain_text(entry.get("name"), 64)):
+            continue
+        identity = entry.get("id")
+        try:
+            player_id = UUID(identity) if isinstance(identity, str) and len(identity) <= 38 else None
+        except ValueError:
+            player_id = None
+        if player_id is not None and not player_id.int:
+            continue  # Java's anonymous profile uses the all-zero UUID.
+        player = Player(name, str(player_id) if player_id else "")
+        players[player] = None
+        if len(players) == MAX_PUBLISHED_PLAYERS:
+            break
+    return PlayerList(tuple(players), total)
 
 
 def varint(value: int) -> bytes:
@@ -108,7 +131,7 @@ def elapsed_ms(start: float) -> int:
 
 async def open_java_connection(ip: str, port: int, traffic: Traffic | None):
     if traffic is None:
-        return await asyncio.open_connection(ip, port, family=socket.AF_INET)
+        return await asyncio.open_connection(ip, port)
     sock = traffic.create_socket()
     sock.setblocking(False)
     try:
@@ -119,8 +142,9 @@ async def open_java_connection(ip: str, port: int, traffic: Traffic | None):
         raise
 
 
-async def java_status(ip: str, port: int, traffic: Traffic | None = None) -> ServerStatus:
-    address = ip.encode("ascii")
+async def java_status(ip: str, port: int, traffic: Traffic | None = None, *,
+                      advertised_host: str | None = None, details: bool = True) -> ServerStatus:
+    address = (advertised_host or ip).encode("ascii")
     # Protocol -1 requests status regardless of the server's game version.
     handshake = b"\x00" + varint(-1) + varint(len(address)) + address + struct.pack(">HB", port, 1)
     start = time.perf_counter()
@@ -143,10 +167,13 @@ async def java_status(ip: str, port: int, traffic: Traffic | None = None) -> Ser
     players = data.get("players")
     if not isinstance(players, dict):
         players = {}
+    online = player_count(players.get("online"))
     return ServerStatus(
         ip, port, "Java", plain_text(version["name"], 80),
-        player_count(players.get("online")), player_count(players.get("max")),
-        ping, plain_text(chat_text(data.get("description")), 512), inline_icon(data.get("favicon")),
+        online, player_count(players.get("max")), ping,
+        plain_text(chat_text(data.get("description")), 512) if details else "",
+        inline_icon(data.get("favicon")) if details else None,
+        player_list=published_players(players.get("sample"), online) if details else PlayerList(total=online),
     )
 
 
@@ -173,9 +200,10 @@ async def raknet_status(ip: str, port: int, traffic: Traffic | None = None) -> S
     name = plain_text(parts[1], 512)
     if not name and len(parts) > 7:
         name = plain_text(parts[7], 512)
+    online = player_count(int(parts[4]))
     return ServerStatus(
         ip, port, "Bedrock", plain_text(parts[3], 80),
-        player_count(int(parts[4])), player_count(int(parts[5])), ping, name,
+        online, player_count(int(parts[5])), ping, name, player_list=PlayerList(total=online),
     )
 
 
@@ -199,7 +227,8 @@ async def nethernet_status(client: aiohttp.ClientSession, ip: str, port: int, sc
             or not isinstance(version, str) or online is None or maximum is None):
         raise ValueError("Missing NetherNet status information")
     icon = inline_icon(data.get("favicon")) or inline_icon(data.get("icon"))
-    return ServerStatus(ip, port, "Bedrock", plain_text(version, 80), online, maximum, ping, plain_text(name, 512), icon)
+    return ServerStatus(ip, port, "Bedrock", plain_text(version, 80), online, maximum, ping,
+                        plain_text(name, 512), icon, player_list=PlayerList(total=online))
 
 
 async def try_status(probe, timeout: float) -> ServerStatus | None:

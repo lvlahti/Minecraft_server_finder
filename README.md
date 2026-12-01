@@ -23,6 +23,24 @@ Java checks use the server-list status protocol over TCP. Bedrock checks use Net
 
 The **Icon** column shows a 32×32 thumbnail, and selecting a row shows the 64×64 icon in the details panel. Java icons come from the status response. NetherNet icons are available when a server supplies a 64×64 PNG as an inline `favicon` or `icon` value. Other Bedrock responses and missing or invalid images show a pixel icon. The results database and image cache reuse the received data throughout the current scan.
 
+## Check Auth Mode
+
+After a scan finishes, select one server and choose **Check Auth Mode**. Choose the active `server.properties` file for a direct server you have permission to check. The checker reads the configured `online-mode` value locally. **Online** reflects an explicit enabled setting. **Offline (Cracked)** reflects an explicit disabled setting on a direct Java server. Use **Mark Unknown** for a proxy address or an unavailable configuration. Ambiguous values and Bedrock's disabled setting are **Unknown**. A file read failure is **Error**. This check reports operator-provided configuration and makes no login attempt.
+
+## Online Players
+
+Click the **Players** count or choose **Tools → Online Players** for the selected result. The app saves the names and optional UUIDs that Java publishes with its ordinary status reply. **Refresh** requests a new status reply. **Query** requests the player list once from the selected Java server's operator-enabled UDP port. Query supplies names when available. [Java status and player sample](https://github.com/PrismarineJS/node-minecraft-protocol/blob/master/docs/API.md#mcpingoptions-callback)
+
+The window shows how many names were returned and how many players the server reported online. A status sample may be partial, and ordinary Bedrock status reports a count. **Player list unavailable** indicates the response did not contain usable names. Use **Search** to filter by name or UUID and **Copy** to copy the selection or the filtered list. The list is saved with the current scan result. [Bedrock NetherNet status](https://mojang.github.io/bedrock-protocol-docs/guides/nether-net-onboarding-guide/)
+
+## Server monitoring
+
+Click **Uptime** for a result or choose **Monitoring** on a saved Java server. **Start Monitoring** saves that exact endpoint and checks status while Finder is open. The default interval is 60 seconds and can be set to 5 seconds or longer. **Stop Monitoring** stops future checks for the selected endpoint. Use **Tools → Monitoring** to reopen saved monitors and resume checks after restarting Finder.
+
+The summary shows online or offline observations, uptime, first and last replies, last check, average response time, and peak reported players. **Offline** means a scheduled check received no valid status reply. **Unknown** covers stopped monitoring and periods without a recent check. Uptime estimates the share of observed time between adjacent checks in the same run. Pairs with different results split that interval equally. Stops, restarts, and missed intervals add no downtime. **N/A** appears until there is an observed interval.
+
+The **Ping & Players** and **Downtime History** tabs offer newer and older pages. A chart breaks the line across missing observations. A downtime entry has a recovery time only when a subsequent online check was observed in the same continuous run. History is kept in `%LOCALAPPDATA%\Minecraft Server Finder\monitoring.sqlite3`.
+
 ## Add results to Minecraft
 
 Hold **Ctrl** or **Shift** to select servers on the current results page, then choose **Add to Minecraft**.
@@ -63,7 +81,7 @@ From the repository directory, using the environment created above:
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
   --name Minecraft-Server-Finder --icon assets/finder.ico --version-file assets/version.txt `
   --add-data "assets/finder.ico:assets" `
-  --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock server_finder.py
+  --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock --copy-metadata dnspython server_finder.py
 ```
 
 Open `dist\Minecraft-Server-Finder.exe` to run the portable build.

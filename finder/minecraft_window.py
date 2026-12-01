@@ -40,7 +40,7 @@ def when_finished[T](window: tk.Toplevel, future: Future[T], callback: Callable[
         if future.done():
             callback(future)
         else:
-            window.master.after(70, when_finished, window, future, callback)
+            window.nametowidget(".").after(70, when_finished, window, future, callback)
 
 
 class MinecraftImportDialog:
@@ -144,8 +144,10 @@ class MinecraftImportDialog:
 
 
 class SavedServersDialog:
-    def __init__(self, parent: tk.Tk, io: ThreadPoolExecutor, directory: tk.StringVar) -> None:
+    def __init__(self, parent: tk.Tk, io: ThreadPoolExecutor, directory: tk.StringVar,
+                 monitor: Callable[[tk.Toplevel, str, str], None]) -> None:
         self.io, self.directory = io, directory
+        self.monitor = monitor
         self.saved: JavaServerList | None = None
         self.rows: dict[str, SavedServer] = {}
         self.busy = False
@@ -211,6 +213,8 @@ class SavedServersDialog:
         self.remove_button.pack(side="left")
         self.reload_button = ttk.Button(controls, text="Reload", command=self.load)
         self.reload_button.pack(side="left", padx=(5, 0))
+        self.monitor_button = ttk.Button(controls, text="Monitoring…", command=self.open_monitor)
+        self.monitor_button.pack(side="left", padx=(5, 0))
         self.close_button = ttk.Button(controls, text="Close", command=self.close)
         self.close_button.pack(side="right")
         ttk.Label(panel, textvariable=self.status, relief="sunken", padding=(5, 3), wraplength=510).grid(
@@ -302,9 +306,16 @@ class SavedServersDialog:
         edit_state = "normal" if available and len(selected) == 1 else "disabled"
         for widget in (self.name_entry, self.address_entry, self.save_button):
             widget.configure(state=edit_state)
+        self.monitor_button.configure(state=edit_state)
         self.remove_button.configure(state="normal" if available and selected else "disabled")
         for button in (self.browse_button, self.reload_button, self.close_button):
             button.configure(state="disabled" if self.busy else "normal")
+
+    def open_monitor(self) -> None:
+        selected = self.table.selection()
+        if not self.busy and len(selected) == 1:
+            row = self.rows[selected[0]]
+            self.monitor(self.window, row.name, row.address)
 
     def edit(self) -> None:
         selected = self.table.selection()

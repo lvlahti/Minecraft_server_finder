@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.5.0
+
+- **Auth Mode** reports the setting from operator-provided configuration for a selected server. Uncertain cases show **Unknown**.
+- **Online Players** shows names and available UUIDs published in the Java status sample. Search, copy, refresh, and an operator-enabled Java Query are available for the selected server.
+- **Uptime** and **Server Monitoring** show persisted observations, response time and player history, and downtime events for opted-in servers.
+
 ## v1.4.0
 
 - Added a **Saved Servers** popup for sorting, editing, and removing saved Java multiplayer entries.

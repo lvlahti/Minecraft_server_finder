@@ -4,12 +4,13 @@ from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from ipaddress import IPv4Address
+import json
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Event
 
-from .models import ServerStatus
+from .models import AuthMode, Player, PlayerList, ServerStatus
 
 PAGE_SIZE = 128
 SORT_KEYS = {
@@ -19,9 +20,24 @@ SORT_KEYS = {
     "version": ("version_order",),
     "players": ("players_order",),
     "ping": ("ping_ms",),
+    "auth": ("auth_mode",),
     "motd": ("motd_order",),
 }
 PageKey = tuple[int | str, ...]
+
+
+def player_list_json(players: PlayerList) -> str | None:
+    if not players.players and players.total is None and players.source == "Status Ping":
+        return None
+    return json.dumps((players.source, players.total, [(player.name, player.uuid) for player in players.players]),
+                      ensure_ascii=False, separators=(",", ":"))
+
+
+def stored_player_list(value: str | None) -> PlayerList:
+    if value is None:
+        return PlayerList()
+    source, total, players = json.loads(value)
+    return PlayerList(tuple(Player(name, identity) for name, identity in players), total, source)
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,7 +59,7 @@ class ResultStore:
                     edition TEXT NOT NULL, version TEXT NOT NULL, players_online INTEGER,
                     players_max INTEGER, ping_ms INTEGER NOT NULL, motd TEXT NOT NULL,
                     version_order TEXT NOT NULL, players_order INTEGER NOT NULL, motd_order TEXT NOT NULL,
-                    icon_png BLOB,
+                    icon_png BLOB, player_list TEXT, auth_mode TEXT NOT NULL DEFAULT 'Not Checked',
                     responding INTEGER NOT NULL DEFAULT 1
                 )""")
                 for column, keys in SORT_KEYS.items():
@@ -67,11 +83,12 @@ class ResultStore:
         with db:
             db.executemany("""INSERT INTO results (
                 ip, port, edition, version, players_online, players_max, ping_ms, motd,
-                version_order, players_order, motd_order, icon_png
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
+                version_order, players_order, motd_order, icon_png, player_list
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""", (
                 (int(IPv4Address(server.ip)), server.port, server.edition, server.version, server.players_online,
                  server.players_max, server.ping_ms, server.motd, server.version.casefold(),
-                 -1 if server.players_online is None else server.players_online, server.motd.casefold(), server.icon_png)
+                 -1 if server.players_online is None else server.players_online, server.motd.casefold(), server.icon_png,
+                 player_list_json(server.player_list))
                 for server in servers
             ))
 
@@ -84,7 +101,7 @@ class ResultStore:
         direction = "DESC" if reverse else "ASC"
         order = ", ".join(f"{key} {direction}" for key in keys)
         fields = ", ".join(("id, ip, port, edition, version, players_online, players_max, ping_ms, motd",
-                            "icon_png, responding", *terms))
+                            "icon_png, responding, player_list, auth_mode", *terms))
         filters = "id <= ?"
         parameters = (through_id,)
         if after is not None:
@@ -99,9 +116,9 @@ class ResultStore:
                               (*parameters, PAGE_SIZE)).fetchall()
         return [
             ResultRow(row_id, ServerStatus(str(IPv4Address(ip)), port, edition, version, online, maximum, ping, motd,
-                                          icon, bool(responding)),
+                                          icon, bool(responding), stored_player_list(players), AuthMode(auth)),
                       (*sort_values, row_id))
-            for row_id, ip, port, edition, version, online, maximum, ping, motd, icon, responding, *sort_values in rows
+            for row_id, ip, port, edition, version, online, maximum, ping, motd, icon, responding, players, auth, *sort_values in rows
         ]
 
     @staticmethod
@@ -120,12 +137,21 @@ class ResultStore:
                 db.execute("UPDATE results SET responding = 0 WHERE id = ?", (row_id,))
                 return
             db.execute("""UPDATE results SET version = ?, players_online = ?, players_max = ?, ping_ms = ?, motd = ?,
-                          version_order = ?, players_order = ?, motd_order = ?, icon_png = ?, responding = 1
+                          version_order = ?, players_order = ?, motd_order = ?, icon_png = ?, player_list = ?, responding = 1
                           WHERE id = ?""", (
                 server.version, server.players_online, server.players_max, server.ping_ms, server.motd,
                 server.version.casefold(), -1 if server.players_online is None else server.players_online,
-                server.motd.casefold(), server.icon_png, row_id,
+                server.motd.casefold(), server.icon_png, player_list_json(server.player_list), row_id,
             ))
+
+    def set_player_list(self, row_id: int, players: PlayerList) -> None:
+        # A manual refresh has its own total, which can differ from the main grid's last scan.
+        with self.writer() as db, db:
+            db.execute("UPDATE results SET player_list = ? WHERE id = ?", (player_list_json(players), row_id))
+
+    def set_auth_mode(self, row_id: int, mode: AuthMode) -> None:
+        with self.writer() as db, db:
+            db.execute("UPDATE results SET auth_mode = ? WHERE id = ?", (mode.value, row_id))
 
     def servers(self, through_id: int, sort: str | None, reverse: bool, cancel: Event | None = None) -> Iterator[ServerStatus]:
         after = None

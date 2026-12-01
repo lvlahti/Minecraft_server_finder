@@ -34,7 +34,7 @@ def length_prefix(payload):
 
 
 @asynccontextmanager
-async def java_fixture(favicon=None):
+async def java_fixture(favicon=None, *, players_sample=None):
     requests = []
     status = {
         "version": {"name": "1.21.11", "protocol": 774},
@@ -43,6 +43,8 @@ async def java_fixture(favicon=None):
     }
     if favicon is not None:
         status["favicon"] = favicon
+    if players_sample is not None:
+        status["players"].update(online=3, sample=players_sample)
     response = length_prefix(b"\x00" + length_prefix(json.dumps(status).encode()))
 
     async def reply(reader, writer):
