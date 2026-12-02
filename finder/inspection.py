@@ -1,8 +1,7 @@
-"""Read operator-provided settings and check one selected Minecraft endpoint."""
+"""Status and published player lists for one selected Minecraft endpoint."""
 
 import asyncio
 from ipaddress import ip_address
-from pathlib import Path
 import re
 import secrets
 import socket
@@ -12,41 +11,12 @@ import aiohttp
 from dns import resolver
 from dns.exception import DNSException
 
-from .models import AuthMode, DEFAULT_JAVA_PORT, Endpoint, Player, PlayerList, ServerStatus
+from .models import DEFAULT_JAVA_PORT, Endpoint, Player, PlayerList, ServerStatus
 from .protocols import MAX_PUBLISHED_PLAYERS, bedrock_status, java_status, plain_text, player_count, try_status
 
 STATUS_TIMEOUT = 4.0
-MAX_PROPERTIES_BYTES = 256 * 1024
-ONLINE_MODE = re.compile(r"online-mode(?:[ \t]*[=:][ \t]*|[ \t]+)(.*)")
 QUERY_HEADER = b"splitnum\x00\x80\x00"
 QUERY_PLAYERS = b"\x00\x01player_\x00\x00"
-
-
-def read_auth_mode(path: Path, edition: str) -> AuthMode:
-    try:
-        with path.open("rb") as stream:
-            data = stream.read(MAX_PROPERTIES_BYTES + 1)
-    except OSError:
-        return AuthMode.ERROR
-    if len(data) > MAX_PROPERTIES_BYTES:
-        return AuthMode.ERROR
-
-    values = set()
-    continued = False
-    for raw in data.removeprefix(b"\xef\xbb\xbf").decode("latin-1").splitlines():
-        line = raw.lstrip()
-        if not continued and line and line[0] not in "#!":
-            # Escaped property names may override the plain setting.
-            if "\\" in re.split(r"[\s=:]", line, maxsplit=1)[0]:
-                return AuthMode.UNKNOWN
-            if match := ONLINE_MODE.fullmatch(line):
-                values.add(match[1].lower())
-        continued = bool(line) and line[0] not in "#!" and (len(line) - len(line.rstrip("\\"))) % 2 == 1
-    if values == {"true"}:
-        return AuthMode.ONLINE
-    if values == {"false"} and edition == "Java":
-        return AuthMode.OFFLINE
-    return AuthMode.UNKNOWN
 
 
 def java_destination(endpoint: Endpoint) -> tuple[str, int]:

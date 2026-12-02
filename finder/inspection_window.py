@@ -2,49 +2,13 @@
 
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
-from pathlib import Path
 from struct import error as StructError
 import tkinter as tk
-from tkinter import filedialog, simpledialog, ttk
+from tkinter import simpledialog, ttk
 
 from .inspection import check_java_query, check_status
 from .minecraft_window import when_finished
 from .models import PlayerList, ServerStatus
-
-
-def choose_auth_source(parent: tk.Tk, server: ServerStatus, check: Callable[[Path | None], None]) -> None:
-    dialog = tk.Toplevel(parent)
-    dialog.title("Check Auth Mode")
-    dialog.transient(parent)
-    dialog.resizable(False, False)
-    panel = ttk.Frame(dialog, padding=12)
-    panel.pack(fill="both", expand=True)
-    ttk.Label(panel, text=server.address).pack(anchor="w")
-    ttk.Label(panel, wraplength=415, text=(
-        "Choose the active server.properties file for this direct server. For a proxy address "
-        "or when the file is unavailable, choose Mark Unknown."
-    )).pack(fill="x", pady=(5, 8))
-
-    def finish(source: Path | None) -> None:
-        dialog.destroy()
-        check(source)
-
-    def choose() -> None:
-        filename = filedialog.askopenfilename(parent=dialog, title="Choose the active server.properties",
-                                              filetypes=[("Server properties", "*.properties"), ("All files", "*.*")])
-        if filename:
-            finish(Path(filename))
-
-    authorized = tk.BooleanVar(master=dialog)
-    ttk.Checkbutton(panel, text="I have permission to check this direct server.", variable=authorized,
-                    command=lambda: browse.configure(state="normal" if authorized.get() else "disabled")).pack(anchor="w")
-    buttons = ttk.Frame(panel)
-    buttons.pack(fill="x", pady=(10, 0))
-    browse = ttk.Button(buttons, text="Choose File…", command=choose, state="disabled")
-    browse.pack(side="left")
-    ttk.Button(buttons, text="Mark Unknown", command=lambda: finish(None)).pack(side="left", padx=5)
-    ttk.Button(buttons, text="Cancel", command=dialog.destroy).pack(side="right")
-    dialog.grab_set()
 
 
 class PlayersDialog:

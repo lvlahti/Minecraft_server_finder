@@ -174,6 +174,7 @@ async def java_status(ip: str, port: int, traffic: Traffic | None = None, *,
         plain_text(chat_text(data.get("description")), 512) if details else "",
         inline_icon(data.get("favicon")) if details else None,
         player_list=published_players(players.get("sample"), online) if details else PlayerList(total=online),
+        checked_at=time.time(),
     )
 
 
@@ -203,7 +204,7 @@ async def raknet_status(ip: str, port: int, traffic: Traffic | None = None) -> S
     online = player_count(int(parts[4]))
     return ServerStatus(
         ip, port, "Bedrock", plain_text(parts[3], 80),
-        online, player_count(int(parts[5])), ping, name, player_list=PlayerList(total=online),
+        online, player_count(int(parts[5])), ping, name, player_list=PlayerList(total=online), checked_at=time.time(),
     )
 
 
@@ -228,7 +229,7 @@ async def nethernet_status(client: aiohttp.ClientSession, ip: str, port: int, sc
         raise ValueError("Missing NetherNet status information")
     icon = inline_icon(data.get("favicon")) or inline_icon(data.get("icon"))
     return ServerStatus(ip, port, "Bedrock", plain_text(version, 80), online, maximum, ping,
-                        plain_text(name, 512), icon, player_list=PlayerList(total=online))
+                        plain_text(name, 512), icon, player_list=PlayerList(total=online), checked_at=time.time())
 
 
 async def try_status(probe, timeout: float) -> ServerStatus | None:

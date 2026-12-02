@@ -8,11 +8,34 @@ from tkinter import messagebox, ttk
 
 from .minecraft_window import when_finished
 from .models import Endpoint, bounded_int
-from .monitoring import DEFAULT_INTERVAL, HISTORY_PAGE_SIZE, Check, Downtime, Monitor, Summary
+from .monitoring import AlertSettings, DEFAULT_INTERVAL, HISTORY_PAGE_SIZE, Check, Downtime, Monitor, Summary
 
 
 def display_time(value: float | None) -> str:
-    return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S") if value is not None else "N/A"
+    if value is not None:
+        try:
+            return datetime.fromtimestamp(value).strftime("%Y-%m-%d %H:%M:%S")
+        except (OverflowError, OSError, ValueError):
+            pass
+    return "N/A"
+
+
+def show_alert(parent: tk.Tk, messages: tuple[str, ...]) -> tk.Toplevel:
+    window = tk.Toplevel(parent)
+    window.withdraw()
+    window.overrideredirect(True)
+    window.attributes("-topmost", True)
+    panel = ttk.Frame(window, padding=10, relief="raised", borderwidth=2)
+    panel.pack(fill="both", expand=True)
+    ttk.Button(panel, text="Close", command=window.destroy).pack(side="right", padx=(8, 0), anchor="n")
+    ttk.Label(panel, text="\n".join(messages), wraplength=355).pack(side="left")
+    window.update_idletasks()
+    x = max(0, window.winfo_screenwidth() - window.winfo_reqwidth() - 18)
+    y = max(0, window.winfo_screenheight() - window.winfo_reqheight() - 62)
+    window.geometry(f"+{x}+{y}")
+    window.deiconify()
+    parent.after(8500, lambda: window.destroy() if window.winfo_exists() else None)
+    return window
 
 
 class HistoryChart(tk.Canvas):
@@ -82,7 +105,7 @@ class MonitorDialog:
         self.window = tk.Toplevel(parent)
         self.window.title("Server Monitoring")
         self.window.transient(parent)
-        self.window.minsize(630, 405)
+        self.window.minsize(630, 445)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Destroy>", self.cancel_timer)
         self.interval = tk.StringVar(master=self.window, value=str(DEFAULT_INTERVAL))
@@ -90,11 +113,11 @@ class MonitorDialog:
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(2, weight=1)
+        panel.rowconfigure(3, weight=1)
 
         self.targets = self.create_table(panel, 0, (
             ("name", "Name", 128), ("address", "Address", 184), ("edition", "Edition", 64),
-            ("status", "Status", 110), ("uptime", "Uptime", 70),
+            ("status", "Status", 125),
         ), height=4)
         self.targets.bind("<<TreeviewSelect>>", self.on_selection)
         options = ttk.Frame(panel)
@@ -108,8 +131,20 @@ class MonitorDialog:
         self.stop_button.pack(side="left")
         ttk.Button(options, text="Close", command=self.close).pack(side="right")
 
+        notices = ttk.LabelFrame(panel, text="Notifications", padding=(6, 3))
+        notices.grid(row=2, column=0, sticky="ew", pady=(0, 7))
+        self.alert_offline, self.alert_recovery, self.alert_room = (
+            tk.BooleanVar(master=self.window) for _ in range(3)
+        )
+        self.alert_buttons = []
+        for label, variable in (("After two missed checks", self.alert_offline),
+                                ("Back online", self.alert_recovery), ("A slot opens", self.alert_room)):
+            button = ttk.Checkbutton(notices, text=label, variable=variable)
+            button.pack(side="left", padx=(0, 12))
+            self.alert_buttons.append(button)
+
         tabs = ttk.Notebook(panel)
-        tabs.grid(row=2, column=0, sticky="nsew")
+        tabs.grid(row=3, column=0, sticky="nsew")
         summary_tab = ttk.Frame(tabs, padding=9)
         chart_tab = ttk.Frame(tabs, padding=6)
         downtime_tab = ttk.Frame(tabs, padding=6)
@@ -118,13 +153,11 @@ class MonitorDialog:
         tabs.add(downtime_tab, text="Downtime History")
 
         self.metrics = {}
-        for index, key in enumerate(("Status", "Uptime", "First Seen", "Last Seen", "Last Checked", "Average Ping", "Peak Players")):
+        for index, key in enumerate(("Status", "First Seen", "Last Seen", "Last Checked", "Average Ping", "Peak Players")):
             value = tk.StringVar(master=summary_tab, value="N/A")
             self.metrics[key] = value
             ttk.Label(summary_tab, text=key, width=16).grid(row=index, column=0, sticky="w", pady=2)
             ttk.Label(summary_tab, textvariable=value).grid(row=index, column=1, sticky="w", pady=2)
-        ttk.Label(summary_tab, text="Uptime uses only intervals with nearby observations while monitoring.",
-                  wraplength=535).grid(row=len(self.metrics), column=0, columnspan=2, sticky="w", pady=(8, 0))
 
         chart_tab.columnconfigure(0, weight=1)
         chart_tab.rowconfigure((0, 1), weight=1)
@@ -147,7 +180,7 @@ class MonitorDialog:
         ), height=8)
         self.older_events, self.newest_events = self.paging(downtime_tab, 1, True)
         ttk.Label(panel, textvariable=self.notice, padding=(5, 3), wraplength=595, relief="sunken").grid(
-            row=3, column=0, sticky="ew", pady=(7, 0)
+            row=4, column=0, sticky="ew", pady=(7, 0)
         )
         self.refresh_targets()
         selected = self.item_id(endpoint) if endpoint else next(iter(self.rows), "")
@@ -198,7 +231,7 @@ class MonitorDialog:
         for index, (item, endpoint) in enumerate(self.rows.items()):
             summary = summaries.get(endpoint)
             name = summary.name if summary else self.name or endpoint.address
-            values = (name, endpoint.address, endpoint.edition, self.monitor.status(endpoint), self.monitor.uptime(endpoint))
+            values = (name, endpoint.address, endpoint.edition, self.monitor.status(endpoint))
             tags = ("alternate",) if index % 2 else ()
             if self.targets.exists(item):
                 self.targets.item(item, values=values, tags=tags)
@@ -209,6 +242,10 @@ class MonitorDialog:
     def on_selection(self, _event: tk.Event | None = None) -> None:
         summary = self.monitor.summaries.get(self.selected())
         self.interval.set(str(summary.interval if summary else DEFAULT_INTERVAL))
+        alerts = summary.alerts if summary else AlertSettings()
+        self.alert_offline.set(alerts.offline)
+        self.alert_recovery.set(alerts.recovery)
+        self.alert_room.set(alerts.room)
         self.checks_before = self.downtime_before = None
         self.history_key = None
         self.clear_history()
@@ -222,7 +259,9 @@ class MonitorDialog:
         self.start_button.configure(state="normal" if endpoint and not active else "disabled")
         self.stop_button.configure(state="normal" if active else "disabled")
         self.interval_entry.configure(state="normal" if endpoint and not active else "disabled")
-        report = {"Status": self.monitor.status(endpoint), "Uptime": self.monitor.uptime(endpoint)}
+        for button in self.alert_buttons:
+            button.configure(state="normal" if endpoint and not active else "disabled")
+        report = {"Status": self.monitor.status(endpoint)}
         if summary:
             report.update({"First Seen": display_time(summary.first_seen), "Last Seen": display_time(summary.last_seen),
                            "Last Checked": display_time(summary.last_checked)})
@@ -253,7 +292,8 @@ class MonitorDialog:
         summary = self.monitor.summaries.get(endpoint)
         try:
             name = summary.name if summary else self.name
-            self.monitor.start(endpoint, name, interval)
+            alerts = AlertSettings(self.alert_offline.get(), self.alert_recovery.get(), self.alert_room.get())
+            self.monitor.start(endpoint, name, interval, alerts)
         except (OSError, sqlite3.Error):
             self.notice.set("Could not save this monitor. Check access to the monitoring database.")
             return

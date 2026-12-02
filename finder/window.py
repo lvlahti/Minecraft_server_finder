@@ -14,12 +14,11 @@ from PIL import Image, ImageTk
 
 from . import __version__
 from .images import server_images
-from .inspection import read_auth_mode
-from .inspection_window import PlayersDialog, choose_auth_source
+from .inspection_window import PlayersDialog
+from .library import JavaSignature, ServerLibrary, ServerNotes, saved_java_addresses
 from .minecraft import default_game_directory, java_address
 from .minecraft_window import MinecraftImportDialog, SavedServersDialog
 from .models import (
-    AuthMode,
     DEFAULT_BEDROCK_PORT,
     DEFAULT_JAVA_PORT,
     DEFAULT_TIMEOUT_MS,
@@ -29,10 +28,12 @@ from .models import (
     ScanOptions,
     ServerStatus,
 )
-from .monitor_window import MonitorDialog
+from .monitor_window import MonitorDialog, display_time, show_alert
 from .monitoring import Monitor
-from .results import PageKey, ResultRow, ResultStore
+from .results import SORT_KEYS, PageKey, ResultFilters, ResultRow, ResultStore
+from .results_window import show_filters, show_notes
 from .scanner import ScanProgress, ScanSession
+from .snapshots import LoadedScan, load_scan, save_scan
 from .storage import ScanRecord, export_csv, load_records, save_record
 from .usage import format_bytes, working_set_bytes
 
@@ -45,12 +46,13 @@ SERVER_ROW_SIZE = 36
 RESULT_COLUMNS = (
     ("address", "Address", 150, "w"),
     ("edition", "Edition", 72, "w"),
+    ("favorite", "★", 38, "center"),
+    ("saved", "In Java", 62, "center"),
     ("version", "Version", 106, "w"),
     ("players", "Players", 67, "e"),
     ("ping", "Ping (ms)", 71, "e"),
-    ("auth", "Auth Mode", 113, "w"),
-    ("uptime", "Uptime", 70, "e"),
     ("motd", "Server message", 218, "w"),
+    ("checked", "Last Checked", 161, "w"),
 )
 
 
@@ -62,6 +64,8 @@ class ResultPage:
     sort: str | None = None
     reverse: bool = False
     live: bool = True
+    through: int = 0
+    filters: ResultFilters = ResultFilters()
 
 
 def toolbar_icons(root: tk.Tk) -> dict[str, tk.PhotoImage]:
@@ -88,8 +92,16 @@ class FinderWindow:
         self.page = ResultPage()
         self.page_future: Future[ResultPage] | None = None
         self.export_future: Future[None] | None = None
-        self.auth_future: Future[AuthMode] | None = None
-        self.auth_row = ""
+        self.open_future: Future[LoadedScan] | None = None
+        self.saved_future: Future[tuple[JavaSignature, frozenset[Endpoint]] | None] | None = None
+        self.saved_signature: JavaSignature | None = None
+        self.saved_addresses: frozenset[Endpoint] = frozenset()
+        self.next_saved_read = 0.0
+        self.filters = ResultFilters()
+        self.filters_due: float | None = None
+        self.library: ServerLibrary | None = None
+        self.notes: dict[str, ServerNotes] = {}
+        self.alert_popup: tk.Toplevel | None = None
         self.io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="finder-disk")
         self.cancel_io = Event()
         self.failed_page_at = None
@@ -132,6 +144,7 @@ class FinderWindow:
         self.timeout = tk.StringVar(value=str(DEFAULT_TIMEOUT_MS))
         self.workers = tk.StringVar(value=str(DEFAULT_WORKERS))
         self.message = tk.StringVar()
+        self.search = tk.StringVar()
         self.progress_text = tk.StringVar()
         self.status_text = tk.StringVar()
         self.servers_text = tk.StringVar()
@@ -152,11 +165,16 @@ class FinderWindow:
         self.create_tabs(body)
         self.create_log(body)
         self.first_ip.trace_add("write", self.update_end_entry)
+        self.search.trace_add("write", lambda *_: self.change_filters(self.filters))
 
         try:
             self.monitor = Monitor(history_path.with_name("monitoring.sqlite3"))
         except (OSError, sqlite3.Error):
             self.write_log("Could not open the monitoring database.")
+        try:
+            self.library = ServerLibrary(history_path.with_name("server-notes.sqlite3"))
+        except (OSError, sqlite3.Error):
+            self.write_log("Could not open the server notes database.")
         self.load_history()
         self.update_controls()
         self.update_status()
@@ -196,6 +214,8 @@ class FinderWindow:
 
         self.file_menu = tk.Menu(bar, tearoff=False)
         self.file_menu.add_command(label="Export CSV…", accelerator="Ctrl+E", command=self.export)
+        self.file_menu.add_command(label="Save Scan…", accelerator="Ctrl+S", command=self.save_current_scan)
+        self.file_menu.add_command(label="Open Scan…", accelerator="Ctrl+O", command=self.open_scan)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Exit", command=self.close)
         bar.add_cascade(label="File", menu=self.file_menu, underline=0)
@@ -205,6 +225,7 @@ class FinderWindow:
         self.scan_menu.add_command(label="Pause", accelerator="Ctrl+P", command=self.pause)
         self.scan_menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
         self.scan_menu.add_command(label="Refresh Servers", command=self.refresh)
+        self.scan_menu.add_command(label="Refresh Selected", accelerator="F5", command=self.refresh_selected)
         bar.add_cascade(label="Scan", menu=self.scan_menu, underline=0)
 
         self.tools_menu = tk.Menu(bar, tearoff=False)
@@ -213,7 +234,7 @@ class FinderWindow:
         self.tools_menu.add_command(label="Saved Servers…", command=self.open_saved_servers)
         self.tools_menu.add_command(label="Add to Minecraft…", command=self.add_to_minecraft)
         self.tools_menu.add_command(label="Online Players…", command=self.open_players)
-        self.tools_menu.add_command(label="Check Auth Mode…", command=self.open_auth_check)
+        self.tools_menu.add_command(label="Server Notes…", command=self.edit_server_notes)
         self.tools_menu.add_command(label="Monitoring…", command=self.monitor_result)
         bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
 
@@ -230,6 +251,10 @@ class FinderWindow:
         self.root.bind("<Control-p>", lambda _: self.pause())
         self.root.bind("<Escape>", lambda _: self.stop())
         self.root.bind("<Control-e>", lambda _: self.export())
+        self.root.bind("<Control-s>", lambda _: self.save_current_scan())
+        self.root.bind("<Control-o>", lambda _: self.open_scan())
+        self.root.bind("<Control-f>", lambda _: self.focus_search())
+        self.root.bind("<F5>", lambda _: self.refresh_selected())
         self.root.bind("<F1>", lambda _: self.help())
 
     def create_toolbar(self) -> None:
@@ -315,18 +340,30 @@ class FinderWindow:
         self.tabs.add(self.results_tab, text="Servers", underline=0)
         self.tabs.add(self.history_tab, text="History", underline=0)
 
-        self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"), icons=True)
+        searchbar = ttk.Frame(self.results_tab)
+        searchbar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
+        ttk.Label(searchbar, text="Search").pack(side="left", padx=(0, 5))
+        self.search_entry = ttk.Entry(searchbar, textvariable=self.search)
+        self.search_entry.pack(side="left", fill="x", expand=True)
+        self.filters_button = ttk.Button(searchbar, text="Filters…",
+                                         command=lambda: show_filters(self.root, self.filters, self.change_filters))
+        self.filters_button.pack(side="left", padx=(5, 0))
+        ttk.Button(searchbar, text="Clear", command=self.clear_filters).pack(side="left", padx=(4, 0))
+
+        self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"), icons=True, row=1)
+        self.result_menu = tk.Menu(self.root, tearoff=False)
+        self.table.bind("<Button-3>", self.show_server_menu)
         self.table.bind("<<TreeviewSelect>>", self.select_server)
         self.table.bind("<Double-1>", self.copy_row)
         self.table.bind("<ButtonRelease-1>", self.open_result_cell)
         self.table.bind("<Motion>", self.result_cursor)
         self.table.bind("<Control-c>", lambda _: self.copy_server())
         for name, label, _, _ in RESULT_COLUMNS:
-            if name != "uptime":
+            if name in SORT_KEYS:
                 self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
 
         detail = ttk.Frame(self.results_tab)
-        detail.grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        detail.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         detail.columnconfigure(2, weight=1)
         self.empty_preview = ImageTk.PhotoImage(Image.new("RGBA", (64, 64), FACE), master=self.root)
         self.server_preview = ttk.Label(detail, image=self.empty_preview, relief="sunken")
@@ -335,8 +372,8 @@ class FinderWindow:
         ttk.Entry(detail, textvariable=self.message, state="readonly").grid(row=0, column=2, sticky="ew")
         actions = ttk.Frame(detail)
         actions.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(5, 0))
-        self.auth_button = ttk.Button(actions, text="Check Auth Mode", command=self.open_auth_check)
-        self.auth_button.pack(side="left")
+        self.notes_button = ttk.Button(actions, text="Notes…", command=self.edit_server_notes)
+        self.notes_button.pack(side="left")
         self.live_button = ttk.Button(actions, text="Live", command=self.follow_results)
         self.next_button = ttk.Button(actions, text="Next", command=lambda: self.move_page(False))
         self.prev_button = ttk.Button(actions, text="Prev", command=lambda: self.move_page(True))
@@ -352,11 +389,11 @@ class FinderWindow:
         self.history_button = ttk.Button(self.history_tab, text="Use settings", command=self.restore_history_settings)
         self.history_button.grid(row=1, column=0, sticky="w", pady=(7, 0))
 
-    def create_table(self, tab: ttk.Frame, columns: tuple, stretch: tuple[str, ...], *, icons=False) -> ttk.Treeview:
-        tab.grid_rowconfigure(0, weight=1)
+    def create_table(self, tab: ttk.Frame, columns: tuple, stretch: tuple[str, ...], *, icons=False, row=0) -> ttk.Treeview:
+        tab.grid_rowconfigure(row, weight=1)
         tab.grid_columnconfigure(0, weight=1)
         frame = ttk.Frame(tab, relief="sunken", borderwidth=1)
-        frame.grid(row=0, column=0, sticky="nsew")
+        frame.grid(row=row, column=0, sticky="nsew")
         frame.grid_rowconfigure(0, weight=1)
         frame.grid_columnconfigure(0, weight=1)
         height = (2 if self.compact else 6) if icons else (5 if self.compact else 10)
@@ -404,7 +441,7 @@ class FinderWindow:
         self.log.configure(state="disabled")
 
     def start(self) -> None:
-        if self.closing or any((self.session, self.page_future, self.export_future, self.auth_future)):
+        if self.closing or any((self.session, self.page_future, self.export_future, self.open_future)):
             return
         try:
             options = ScanOptions.parse(
@@ -419,7 +456,7 @@ class FinderWindow:
             return
 
         try:
-            store = ResultStore()
+            store = ResultStore(self.library)
         except (OSError, sqlite3.Error) as error:
             messagebox.showerror("Scan results", str(error), parent=self.root)
             return
@@ -438,15 +475,19 @@ class FinderWindow:
     def refreshing(self) -> bool:
         return self.session is not None and self.session.refresh_count is not None
 
-    def refresh(self) -> None:
-        if self.closing or not self.found or any((self.session, self.page_future, self.export_future, self.auth_future)):
+    def refresh(self, selected: tuple[int, ...] = ()) -> None:
+        if self.closing or not self.found or any((self.session, self.page_future, self.export_future, self.open_future)):
             return
         options, store = self.last_scan_options, self.result_store
         if options is None or store is None:
             return
-        session = ScanSession(options, store, refresh_count=self.found)
-        self.start_session(session, self.found, "Refreshing", "servers",
-                           f"Refreshing {self.found:,} discovered servers.")
+        session = ScanSession(options, store, refresh_count=self.found, refresh_rows=selected)
+        count = len(selected) or self.found
+        self.start_session(session, count, "Refreshing", "servers", f"Refreshing {count:,} servers.")
+
+    def refresh_selected(self) -> None:
+        if selected := self.table.selection():
+            self.refresh(tuple(int(row) for row in selected))
 
     def start_session(self, session: ScanSession, total: int, state: str, unit: str, message: str) -> None:
         self.checked, self.total, self.elapsed = 0, total, 0
@@ -504,7 +545,7 @@ class FinderWindow:
                 if not self.closing:
                     self.write_log(f"Could not read results. {error}")
             else:
-                if not self.closing:
+                if not self.closing and page.filters == self.filters:
                     self.render_page(page)
             controls_changed = True
 
@@ -514,33 +555,32 @@ class FinderWindow:
                 future.result()
             except (OSError, sqlite3.Error) as error:
                 if not self.closing:
-                    messagebox.showerror("Export CSV", str(error), parent=self.root)
+                    messagebox.showerror(self.export_title, str(error), parent=self.root)
             else:
-                self.write_log(f"Exported {self.export_count:,} results to {self.export_path.name}.")
+                self.write_log(f"{self.export_verb} {self.export_count:,} results to {self.export_path.name}.")
             controls_changed = True
 
-        if self.auth_future is not None and self.auth_future.done() and self.page_future is None:
-            future, self.auth_future = self.auth_future, None
-            try:
-                mode = future.result()
-            except Exception:
-                mode = AuthMode.ERROR
-            if not self.closing:
-                self.set_auth_mode(self.auth_row, mode)
-            self.auth_row = ""
+        if self.open_future is not None and self.open_future.done():
+            self.finish_open_scan()
             controls_changed = True
 
-        if self.monitor is not None and not self.closing:
-            revision = self.monitor.revision
-            self.monitor.poll()
-            if revision != self.monitor.revision:
-                for row, server in self.results.items():
-                    self.table.set(row, "uptime", self.monitor.uptime(server.endpoint))
+        if not self.closing:
+            self.poll_saved_servers()
+            if self.monitor is not None and (messages := self.monitor.poll()):
+                for message in messages:
+                    self.write_log(message)
+                if self.alert_popup is not None and self.alert_popup.winfo_exists():
+                    self.alert_popup.destroy()
+                self.alert_popup = show_alert(self.root, messages)
 
         if self.closing:
             if self.close_if_idle():
                 return
-        elif self.page.live and self.page.total < self.found and self.failed_page_at != self.found:
+        elif self.filters_due is not None and time.monotonic() >= self.filters_due and self.page_future is None:
+            if not self.refreshing and self.open_future is None:
+                self.filters_due = None
+                self.request_page(self.found, sort=self.page.sort, reverse=self.page.reverse, live=self.page.live)
+        elif self.page.live and self.page.through < self.found and self.failed_page_at != self.found and self.filters_due is None:
             self.follow_results()
         if controls_changed:
             self.update_controls()
@@ -583,28 +623,31 @@ class FinderWindow:
         pause_icon = self.icons["start" if self.state == "Paused" else "pause"]
         idle_state = "disabled" if busy else "normal"
         active_state = "normal" if scanning else "disabled"
-        start_state = "normal" if not busy and not any((self.page_future, self.export_future, self.auth_future)) else "disabled"
+        start_state = "normal" if not busy and not any((self.page_future, self.export_future, self.open_future)) else "disabled"
         refresh_state = "normal" if self.found and start_state == "normal" else "disabled"
-        export_state = "normal" if self.found and self.export_future is None and not self.refreshing else "disabled"
+        export_state = "normal" if self.found and not any((self.export_future, self.open_future, self.refreshing)) else "disabled"
         copy_state = "normal" if self.table.selection() else "disabled"
         add_state = "normal" if copy_state == "normal" and os.name == "nt" else "disabled"
-        auth_state = "normal" if len(self.table.selection()) == 1 and start_state == "normal" else "disabled"
+        notes_state = "normal" if self.library and copy_state == "normal" else "disabled"
         self.start_button.configure(state=start_state)
         self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
         self.stop_button.configure(state=active_state)
         self.refresh_button.configure(state=refresh_state)
         self.export_button.configure(state=export_state)
         self.add_button.configure(state=add_state)
-        self.auth_button.configure(state=auth_state)
+        self.notes_button.configure(state=notes_state)
         self.file_menu.entryconfigure(0, state=export_state)
+        self.file_menu.entryconfigure(1, state=refresh_state)
+        self.file_menu.entryconfigure(2, state=start_state)
         self.scan_menu.entryconfigure(0, state=start_state)
         self.scan_menu.entryconfigure(1, label=pause_label, state=active_state)
         self.scan_menu.entryconfigure(2, state=active_state)
         self.scan_menu.entryconfigure(3, state=refresh_state)
+        self.scan_menu.entryconfigure(4, state=refresh_state if self.table.selection() else "disabled")
         self.tools_menu.entryconfigure(0, state=copy_state)
         self.tools_menu.entryconfigure(3, state=add_state)
         self.tools_menu.entryconfigure(4, state=copy_state)
-        self.tools_menu.entryconfigure(5, state=auth_state)
+        self.tools_menu.entryconfigure(5, state=notes_state)
         self.settings_menu.entryconfigure(0, state=idle_state)
         self.history_button.configure(state="normal" if not busy and self.history_table.selection() else "disabled")
         for widget in self.settings_controls:
@@ -633,7 +676,7 @@ class FinderWindow:
         self.traffic_text.set(f"Traffic {format_bytes(self.sent + self.received)}")
 
     def update_page_controls(self) -> None:
-        ready = self.page_future is None and not self.refreshing
+        ready = self.page_future is None and self.open_future is None and not self.refreshing and self.filters_due is None
         last = self.page.offset + len(self.page.rows)
         self.prev_button.configure(state="normal" if ready and self.page.offset > 0 else "disabled")
         self.next_button.configure(state="normal" if ready and last < self.page.total else "disabled")
@@ -641,18 +684,20 @@ class FinderWindow:
             not self.page.live or self.failed_page_at is not None
         ) else "disabled")
         first = self.page.offset + 1
-        self.page_text.set(f"{first:,}–{last:,}" if last else "")
+        self.page_text.set(f"{first:,}–{last:,} / {self.page.total:,}" if last else "0 matches" if self.found else "")
 
     def request_page(
-        self, total: int, offset: int = 0, *, sort: str | None = None, reverse: bool = False,
+        self, through: int, offset: int = 0, *, sort: str | None = None, reverse: bool = False,
         after: PageKey | None = None, previous: bool = False, live: bool = False,
     ) -> None:
-        if self.result_store is None or self.page_future is not None or self.closing or self.refreshing:
+        if self.result_store is None or self.page_future is not None or self.open_future is not None or self.closing or self.refreshing:
             return
         store = self.result_store
+        filters = self.filters
 
         def read() -> ResultPage:
-            rows = store.page(total, sort=sort, reverse=reverse ^ (previous or live), after=after, cancel=self.cancel_io)
+            rows, total = store.read_page(through, sort=sort, reverse=reverse ^ (previous or live),
+                                          after=after, cancel=self.cancel_io, filters=filters)
             for row in rows:
                 server_images(row.server.icon_png)
             if previous or live:
@@ -660,7 +705,7 @@ class FinderWindow:
             start = total - len(rows) if live else offset
             if previous:
                 start -= len(rows)
-            return ResultPage(total, start, tuple(rows), sort, reverse, live)
+            return ResultPage(total, start, tuple(rows), sort, reverse, live, through, filters)
 
         self.failed_page_at = None
         self.page_future = self.io.submit(read)
@@ -671,13 +716,13 @@ class FinderWindow:
 
     def move_page(self, previous: bool) -> None:
         page = self.page
-        if not page.rows:
+        if not page.rows or self.filters_due is not None:
             return
         offset = page.offset if previous else page.offset + len(page.rows)
         if (previous and offset == 0) or (not previous and offset >= page.total):
             return
         anchor = page.rows[0] if previous else page.rows[-1]
-        self.request_page(page.total, offset, sort=page.sort, reverse=page.reverse, after=anchor.key, previous=previous)
+        self.request_page(page.through, offset, sort=page.sort, reverse=page.reverse, after=anchor.key, previous=previous)
 
     def sort_results(self, column: str) -> None:
         if self.found:
@@ -686,6 +731,7 @@ class FinderWindow:
     def render_page(self, page: ResultPage) -> None:
         self.page = page
         current = {str(row.id): row.server for row in page.rows}
+        notes = {str(row.id): row.notes for row in page.rows}
         removed = self.results.keys() - current.keys()
         if removed:
             self.table.delete(*removed)
@@ -694,16 +740,15 @@ class FinderWindow:
         for index, (row, server) in enumerate(current.items()):
             tags = ("alternate",) if index % 2 else ()
             old = self.results.get(row)
-            if old == server:
+            if old == server and self.notes.get(row) == notes[row]:
                 self.table.item(row, tags=tags)
                 continue
             online = "—" if server.players_online is None else str(server.players_online)
             maximum = "—" if server.players_max is None else str(server.players_max)
             ping = server.ping_ms if server.responding else "No reply"
-            mode = AuthMode.CHECKING if row == self.auth_row and self.auth_future is not None else server.auth_mode
-            uptime = self.monitor.uptime(server.endpoint) if self.monitor else "N/A"
-            values = (server.address, server.edition, server.version or "—", f"{online} / {maximum}", ping,
-                      mode.value, uptime, server.motd)
+            values = (server.address, server.edition, "★" if notes[row].favorite else "",
+                      "Yes" if server.endpoint in self.saved_addresses else "",
+                      server.version or "—", f"{online} / {maximum}", ping, server.motd, display_time(server.checked_at))
             if old is None or old.icon_png != server.icon_png:
                 self.row_photos[row] = self.icon_photos(server.icon_png)
             image = self.row_photos[row][0]
@@ -712,6 +757,7 @@ class FinderWindow:
             else:
                 self.table.item(row, tags=tags, values=values, image=image)
         self.results = current
+        self.notes = notes
         self.table.set_children("", *current)
         if page.live and page.rows and not self.table.selection():
             self.table.see(str(page.rows[-1].id))
@@ -742,7 +788,7 @@ class FinderWindow:
         return focus if focus in selection else (selection[0] if selection else "")
 
     def copy_row(self, event: tk.Event) -> None:
-        if self.result_cell(event) in ("players", "uptime"):
+        if self.result_cell(event) == "players":
             return
         row = self.table.identify_row(event.y)
         if row:
@@ -750,17 +796,17 @@ class FinderWindow:
             self.table.focus(row)
             self.copy_server()
 
-    def copy_server(self) -> None:
-        server = self.results.get(self.focused_server_row())
+    def copy_server(self, row: str = "") -> None:
+        server = self.results.get(row or self.focused_server_row())
         if server:
             self.root.clipboard_clear()
             self.root.clipboard_append(server.address)
             self.write_log(f"Copied {server.address}.")
 
-    def add_to_minecraft(self) -> None:
+    def add_to_minecraft(self, rows: tuple[str, ...] = ()) -> None:
         if self.closing or os.name != "nt":
             return
-        selected = tuple(self.results[row] for row in self.table.selection() if row in self.results)
+        selected = tuple(self.results[row] for row in (rows or self.table.selection()) if row in self.results)
         if selected:
             MinecraftImportDialog(self.root, self.io, self.game_directory, selected)
 
@@ -775,7 +821,7 @@ class FinderWindow:
         return self.table.column(column, "id") if column else ""
 
     def result_cursor(self, event: tk.Event) -> None:
-        cursor = "hand2" if self.result_cell(event) in ("players", "uptime") else ""
+        cursor = "hand2" if self.result_cell(event) == "players" else ""
         if self.table.cget("cursor") != cursor:
             self.table.configure(cursor=cursor)
 
@@ -785,8 +831,93 @@ class FinderWindow:
         column, row = self.result_cell(event), self.table.identify_row(event.y)
         if column == "players":
             self.open_players(row)
-        elif column == "uptime":
-            self.monitor_result(row)
+
+    def focus_search(self) -> None:
+        self.tabs.select(self.results_tab)
+        self.search_entry.focus_set()
+
+    def change_filters(self, filters: ResultFilters) -> None:
+        updated = replace(filters, text=self.search.get().strip())
+        if self.filters == updated:
+            return
+        self.filters = updated
+        self.filters_due = time.monotonic() + 0.18
+        advanced = replace(updated, text="") != ResultFilters()
+        self.filters_button.configure(text="Filters (on)…" if advanced else "Filters…")
+        self.update_page_controls()
+
+    def clear_filters(self) -> None:
+        self.search.set("")
+        self.change_filters(ResultFilters())
+
+    def show_server_menu(self, event: tk.Event) -> None:
+        row = self.table.identify_row(event.y)
+        if row not in self.results:
+            return
+        if row not in self.table.selection():
+            self.table.selection_set(row)
+        self.table.focus(row)
+        chosen = tuple(int(item) for item in self.table.selection())
+        menu = self.result_menu
+        menu.delete(0, "end")
+        refresh_state = "normal" if not self.refresh_button.instate(("disabled",)) else "disabled"
+        menu.add_command(label="Refresh This Server", state=refresh_state, command=lambda: self.refresh((int(row),)))
+        if len(chosen) > 1:
+            menu.add_command(label="Refresh Selected", state=refresh_state, command=lambda: self.refresh(chosen))
+        menu.add_command(label="Copy Address", command=lambda: self.copy_server(row))
+        menu.add_command(label="Online Players…", command=lambda: self.open_players(row))
+        menu.add_command(label="Add to Minecraft…", command=lambda: self.add_to_minecraft((row,)),
+                         state="normal" if os.name == "nt" else "disabled")
+        menu.add_command(label="Monitoring…", command=lambda: self.monitor_result(row))
+        menu.add_separator()
+        notes_state = "normal" if self.library else "disabled"
+        label = "Remove from Favorites" if self.notes[row].favorite else "Add to Favorites"
+        menu.add_command(label=label, state=notes_state, command=lambda: self.toggle_favorite(row))
+        menu.add_command(label="Edit Tags and Note…", state=notes_state, command=lambda: self.edit_server_notes(row))
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def toggle_favorite(self, row: str) -> None:
+        server, notes = self.results.get(row), self.notes.get(row)
+        if server is not None and notes is not None:
+            self.save_server_notes(server.endpoint, replace(notes, favorite=not notes.favorite))
+
+    def edit_server_notes(self, row: str = "") -> None:
+        row = row or self.focused_server_row()
+        server = self.results.get(row)
+        if server is not None and self.library is not None:
+            show_notes(self.root, server.address, self.notes[row], lambda notes: self.save_server_notes(server.endpoint, notes))
+
+    def save_server_notes(self, endpoint: Endpoint, notes: ServerNotes) -> bool:
+        if self.library is None:
+            return False
+        try:
+            self.library.save(endpoint, notes)
+        except (OSError, sqlite3.Error):
+            messagebox.showerror("Server Notes", "Could not save your notes.", parent=self.root)
+            return False
+        for row, server in self.results.items():
+            if server.endpoint == endpoint:
+                self.notes[row] = notes
+                self.table.set(row, "favorite", "★" if notes.favorite else "")
+        self.filters_due = time.monotonic()
+        return True
+
+    def poll_saved_servers(self) -> None:
+        directory = self.game_directory.get().strip()
+        if self.saved_future is not None and self.saved_future.done():
+            future, self.saved_future = self.saved_future, None
+            result = future.result()
+            if result is not None and directory == self.saved_read_directory:
+                self.saved_signature, self.saved_addresses = result
+                for row, server in self.results.items():
+                    self.table.set(row, "saved", "Yes" if server.endpoint in self.saved_addresses else "")
+        if self.results and self.saved_future is None and time.monotonic() >= self.next_saved_read:
+            self.saved_read_directory = directory
+            self.next_saved_read = time.monotonic() + 1
+            self.saved_future = self.io.submit(saved_java_addresses, Path(directory), self.saved_signature)
 
     def open_players(self, row: str = "") -> None:
         row = row or self.focused_server_row()
@@ -807,35 +938,6 @@ class FinderWindow:
                     self.results[row] = replace(self.results[row], player_list=players)
 
         PlayersDialog(self.root, self.io, server, save)
-
-    def open_auth_check(self) -> None:
-        selection = self.table.selection()
-        if self.closing or len(selection) != 1 or any((self.session, self.page_future, self.export_future, self.auth_future)):
-            return
-        row = selection[0]
-        server = self.results.get(row)
-        if server is None or self.result_store is None:
-            return
-
-        def check(source: Path | None) -> None:
-            if source is None:
-                self.set_auth_mode(row, AuthMode.UNKNOWN)
-                return
-            self.auth_row = row
-            self.auth_future = self.io.submit(read_auth_mode, source, server.edition)
-            self.table.set(row, "auth", AuthMode.CHECKING.value)
-            self.update_controls()
-
-        choose_auth_source(self.root, server, check)
-
-    def set_auth_mode(self, row: str, mode: AuthMode) -> None:
-        try:
-            self.result_store.set_auth_mode(int(row), mode)
-        except (OSError, sqlite3.Error):
-            mode = AuthMode.ERROR
-        if row in self.results:
-            self.results[row] = replace(self.results[row], auth_mode=mode)
-            self.table.set(row, "auth", mode.value)
 
     def monitor_result(self, row: str = "") -> None:
         server = self.results.get(row or self.focused_server_row())
@@ -859,18 +961,69 @@ class FinderWindow:
         MonitorDialog(parent, self.io, self.monitor, endpoint, name)
 
     def export(self) -> None:
-        if not self.found or any((self.export_future, self.closing, self.refreshing)):
+        if not self.found or any((self.export_future, self.open_future, self.closing, self.refreshing)):
             return
         filename = filedialog.asksaveasfilename(
             parent=self.root, title="Export server results", initialfile="minecraft-servers.csv",
             defaultextension=".csv", filetypes=[("CSV files", "*.csv")],
         )
         if filename:
+            self.export_title, self.export_verb = "Export CSV", "Exported"
             self.export_path, self.export_count = Path(filename), self.found
             servers = self.result_store.servers(self.found, self.page.sort, self.page.reverse, self.cancel_io)
             self.export_future = self.io.submit(export_csv, self.export_path, servers, self.cancel_io)
             self.write_log(f"Exporting {self.export_count:,} results.")
             self.update_controls()
+
+    def save_current_scan(self) -> None:
+        if self.closing or not self.found or any((self.session, self.page_future, self.export_future, self.open_future)):
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self.root, title="Save Scan", initialfile="minecraft-servers.mcscan",
+            defaultextension=".mcscan", filetypes=[("Finder scan", "*.mcscan")],
+        )
+        if filename:
+            self.export_title, self.export_verb = "Save Scan", "Saved"
+            self.export_path, self.export_count = Path(filename), self.found
+            self.export_future = self.io.submit(save_scan, self.export_path, self.result_store, self.found,
+                                                self.last_scan_options, self.cancel_io)
+            self.write_log(f"Saving {self.found:,} results.")
+            self.update_controls()
+
+    def open_scan(self) -> None:
+        if self.closing or any((self.session, self.page_future, self.export_future, self.open_future)):
+            return
+        filename = filedialog.askopenfilename(parent=self.root, title="Open Scan",
+                                             filetypes=[("Finder scan", "*.mcscan"), ("All files", "*.*")])
+        if filename:
+            self.open_path = Path(filename)
+            self.open_future = self.io.submit(load_scan, self.open_path, self.library, self.cancel_io)
+            self.write_log(f"Opening {self.open_path.name}.")
+            self.update_controls()
+
+    def finish_open_scan(self) -> None:
+        job, self.open_future = self.open_future, None
+        try:
+            scan = job.result()
+        except (OSError, ValueError, sqlite3.Error) as error:
+            if not self.closing:
+                messagebox.showerror("Open Scan", str(error), parent=self.root)
+            return
+        if self.closing:
+            scan.store.close()
+            return
+        if self.result_store is not None:
+            self.result_store.close()
+        self.result_store = scan.store
+        self.last_scan_options = scan.options
+        self.found = scan.found
+        self.checked = self.total = self.elapsed = self.sent = self.received = 0
+        self.state, self.progress_unit = "Loaded", "IPs"
+        self.set_settings(scan.options)
+        self.render_page(ResultPage())
+        self.tabs.select(self.results_tab)
+        self.request_page(self.found)
+        self.write_log(f"Opened {self.found:,} results from {self.open_path.name}.")
 
     def load_history(self) -> None:
         try:
@@ -919,10 +1072,10 @@ class FinderWindow:
             "Choose the editions and ports, then choose Start. Pause lets checks already in progress finish.\n\n"
             "Refresh Servers updates the results from the current scan. Use Prev, Next and Live to browse them. "
             "Export CSV saves all results collected so far.\n\n"
+            "Search and Filters narrow the whole scan. Use File to save or open a scan, including its last check times.\n\n"
             "Select servers with Ctrl or Shift and choose Add to Minecraft to save them in the game. "
             "Saved Servers opens the Java multiplayer list for editing.\n\n"
-            "Click a Players count for published names. Check Auth Mode uses the server operator's settings. "
-            "Click Uptime or choose Monitoring in the Tools menu to view saved monitor history.\n\n"
+            "Click a Players count for published names. Right-click a result to refresh it, edit notes or open monitoring.\n\n"
             "RAM shows memory in use by the app. Traffic shows scan data sent and received.",
             parent=self.root,
         )
@@ -938,7 +1091,7 @@ class FinderWindow:
         self.close_if_idle()
 
     def close_if_idle(self) -> bool:
-        if any((self.session, self.page_future, self.export_future, self.auth_future)):
+        if any((self.session, self.page_future, self.export_future, self.open_future)):
             return False
         if self.poll_id is not None:
             self.root.after_cancel(self.poll_id)

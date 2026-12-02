@@ -23,9 +23,13 @@ Java checks use the server-list status protocol over TCP. Bedrock checks use Net
 
 The **Icon** column shows a 32×32 thumbnail, and selecting a row shows the 64×64 icon in the details panel. Java icons come from the status response. NetherNet icons are available when a server supplies a 64×64 PNG as an inline `favicon` or `icon` value. Other Bedrock responses and missing or invalid images show a pixel icon. The results database and image cache reuse the received data throughout the current scan.
 
-## Check Auth Mode
+## Find and save results
 
-After a scan finishes, select one server and choose **Check Auth Mode**. Choose the active `server.properties` file for a direct server you have permission to check. The checker reads the configured `online-mode` value locally. **Online** reflects an explicit enabled setting. **Offline (Cracked)** reflects an explicit disabled setting on a direct Java server. Use **Mark Unknown** for a proxy address or an unavailable configuration. Ambiguous values and Bedrock's disabled setting are **Unknown**. A file read failure is **Error**. This check reports operator-provided configuration and makes no login attempt.
+Use **Search** to find addresses, messages, versions, or your tags and notes across the entire scan. **Filters** adds edition, version, maximum ping, minimum players, free slots, tags, and favorites. Filters apply as results arrive. **Clear** restores the full list.
+
+**File → Save Scan** writes all results to a `.mcscan` file with their last check times, icons, and published player lists. **File → Open Scan** restores the results and their settings, ready for a manual refresh.
+
+Right-click a row to refresh that server, copy its address, view players, add it to Minecraft, or open monitoring. Select several visible rows and use **Scan → Refresh Selected** or **F5** to check them together. **Edit Tags and Note** and **Add to Favorites** keep your annotations in the local Finder library. **In Java** marks addresses found in the selected Java game folder's multiplayer list.
 
 ## Online Players
 
@@ -35,9 +39,11 @@ The window shows how many names were returned and how many players the server re
 
 ## Server monitoring
 
-Click **Uptime** for a result or choose **Monitoring** on a saved Java server. **Start Monitoring** saves that exact endpoint and checks status while Finder is open. The default interval is 60 seconds and can be set to 5 seconds or longer. **Stop Monitoring** stops future checks for the selected endpoint. Use **Tools → Monitoring** to reopen saved monitors and resume checks after restarting Finder.
+Right-click a result and choose **Monitoring**, or choose **Monitoring** on a saved Java server. **Start Monitoring** saves that exact endpoint and checks status while Finder is open. The default interval is 60 seconds and can be set to 5 seconds or longer. **Stop Monitoring** stops future checks for the selected endpoint. Use **Tools → Monitoring** to reopen saved monitors and resume checks after restarting Finder.
 
-The summary shows online or offline observations, uptime, first and last replies, last check, average response time, and peak reported players. **Offline** means a scheduled check received no valid status reply. **Unknown** covers stopped monitoring and periods without a recent check. Uptime estimates the share of observed time between adjacent checks in the same run. Pairs with different results split that interval equally. Stops, restarts, and missed intervals add no downtime. **N/A** appears until there is an observed interval.
+The summary shows online or offline observations, first and last replies, last check, average response time, and peak reported players. **Offline** means a scheduled check received no valid status reply. **Unknown** covers stopped monitoring and periods without a recent check.
+
+Enable the desired **Notifications** before starting each monitor. Finder shows a temporary desktop notification after two consecutive missed replies, when a confirmed outage recovers, or when a previously full server reports a free slot. Preferences are saved per server, and notifications also appear in the session log.
 
 The **Ping & Players** and **Downtime History** tabs offer newer and older pages. A chart breaks the line across missing observations. A downtime entry has a recovery time only when a subsequent online check was observed in the same continuous run. History is kept in `%LOCALAPPDATA%\Minecraft Server Finder\monitoring.sqlite3`.
 

@@ -18,6 +18,43 @@ HISTORY_PAGE_SIZE = 180
 
 
 @dataclass(frozen=True, slots=True)
+class AlertSettings:
+    offline: bool = False
+    recovery: bool = False
+    room: bool = False
+
+
+def adjacent(checked: float, previous: float | None, interval: int) -> bool:
+    return previous is not None and 0 < checked - previous <= interval * 1.5 + 2
+
+
+@dataclass(slots=True)
+class AlertTracker:
+    previous: float | None = None
+    failures: int = 0
+    room: bool | None = None
+
+    def observe(self, reached: bool, room: bool | None, checked: float, interval: int,
+                settings: AlertSettings) -> tuple[str, ...]:
+        if not adjacent(checked, self.previous, interval):
+            self.failures, self.room = 0, None
+        self.previous = checked
+        messages = []
+        if reached:
+            if self.failures >= 2 and settings.recovery:
+                messages.append("Responding again")
+            if self.room is False and room is True and settings.room:
+                messages.append("A player slot opened")
+            self.failures, self.room = 0, room
+        else:
+            self.failures += 1
+            self.room = None
+            if self.failures == 2 and settings.offline:
+                messages.append("Two checks received no reply")
+        return tuple(messages)
+
+
+@dataclass(frozen=True, slots=True)
 class Summary:
     id: int
     endpoint: Endpoint
@@ -31,14 +68,15 @@ class Summary:
     last_online: int | None
     average_ping: float | None
     peak_players: int | None
-    uptime: float | None
+    alerts: AlertSettings
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> "Summary":
         return cls(row["id"], Endpoint(row["host"], row["port"], row["edition"]), row["name"], row["interval"],
                    row["run"], row["last_run"], row["first_seen"], row["last_seen"], row["last_checked"],
                    row["last_online"], row["ping_sum"] / row["ping_count"] if row["ping_count"] else None,
-                   row["peak_players"], 100 * row["up_seconds"] / row["seen_seconds"] if row["seen_seconds"] else None)
+                   row["peak_players"], AlertSettings(bool(row["alert_offline"]), bool(row["alert_recovery"]),
+                                                     bool(row["alert_room"])))
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,8 +109,9 @@ class MonitorStore:
                     id INTEGER PRIMARY KEY, host TEXT NOT NULL, port INTEGER NOT NULL, edition TEXT NOT NULL,
                     name TEXT NOT NULL, interval INTEGER NOT NULL, run TEXT, last_run TEXT,
                     first_seen REAL, last_seen REAL, last_checked REAL, last_online INTEGER,
-                    up_seconds REAL NOT NULL DEFAULT 0, seen_seconds REAL NOT NULL DEFAULT 0,
                     ping_sum INTEGER NOT NULL DEFAULT 0, ping_count INTEGER NOT NULL DEFAULT 0, peak_players INTEGER,
+                    alert_offline INTEGER NOT NULL DEFAULT 0, alert_recovery INTEGER NOT NULL DEFAULT 0,
+                    alert_room INTEGER NOT NULL DEFAULT 0,
                     UNIQUE(host, port, edition)
                 );
                 CREATE TABLE IF NOT EXISTS checks (
@@ -86,6 +125,11 @@ class MonitorStore:
                 );
                 CREATE INDEX IF NOT EXISTS downtime_by_target ON downtime(target, id);
             """)
+            db.execute("BEGIN IMMEDIATE")
+            columns = {row["name"] for row in db.execute("PRAGMA table_info(targets)")}
+            for name in ("alert_offline", "alert_recovery", "alert_room"):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE targets ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):
@@ -98,14 +142,19 @@ class MonitorStore:
             summaries = [Summary.from_row(row) for row in db.execute("SELECT * FROM targets ORDER BY id")]
         return {summary.endpoint: summary for summary in summaries}
 
-    def begin(self, endpoint: Endpoint, name: str, interval: int, run: str) -> Summary:
+    def begin(self, endpoint: Endpoint, name: str, interval: int, run: str,
+              alerts: AlertSettings = AlertSettings()) -> Summary:
         with self.connect() as db:
             row = db.execute("""
-                INSERT INTO targets (host, port, edition, name, interval, run) VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO targets (host, port, edition, name, interval, run, alert_offline, alert_recovery, alert_room)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(host, port, edition) DO UPDATE SET
-                    name = excluded.name, interval = excluded.interval, run = excluded.run
+                    name = excluded.name, interval = excluded.interval, run = excluded.run,
+                    alert_offline = excluded.alert_offline, alert_recovery = excluded.alert_recovery,
+                    alert_room = excluded.alert_room
                 RETURNING *
-            """, (endpoint.host, endpoint.port, endpoint.edition, name, interval, run)).fetchone()
+            """, (endpoint.host, endpoint.port, endpoint.edition, name, interval, run,
+                  alerts.offline, alerts.recovery, alerts.room)).fetchone()
             return Summary.from_row(row)
 
     def end(self, target: int, run: str) -> None:
@@ -123,11 +172,7 @@ class MonitorStore:
             if previous is None or cancel.is_set():
                 return None
 
-            elapsed = checked - previous["last_checked"] if previous["last_run"] == run else 0
-            # Missed checks and inactive periods contribute no observed time.
-            linked = 0 < elapsed <= previous["interval"] * 1.5 + 2
-            observed = elapsed if linked else 0
-            up = observed * (previous["last_online"] + online) / 2 if linked else 0
+            linked = previous["last_run"] == run and adjacent(checked, previous["last_checked"], previous["interval"])
             db.execute("INSERT INTO checks (target, checked, online, ping, players, linked) VALUES (?, ?, ?, ?, ?, ?)",
                        (target, checked, online, ping, players, linked))
             if linked and not previous["last_online"]:
@@ -143,12 +188,11 @@ class MonitorStore:
             row = db.execute("""
                 UPDATE targets SET last_checked = ?, last_online = ?, last_run = ?,
                     first_seen = COALESCE(first_seen, ?), last_seen = COALESCE(?, last_seen),
-                    up_seconds = up_seconds + ?, seen_seconds = seen_seconds + ?,
                     ping_sum = ping_sum + ?, ping_count = ping_count + ?,
                     peak_players = CASE WHEN ? IS NULL THEN peak_players
                                         ELSE MAX(COALESCE(peak_players, 0), ?) END
                 WHERE id = ? RETURNING *
-            """, (checked, online, run, seen, seen, up, observed, ping or 0, ping is not None,
+            """, (checked, online, run, seen, seen, ping or 0, ping is not None,
                   players, players, target)).fetchone()
             return Summary.from_row(row)
 
@@ -172,6 +216,7 @@ class Schedule:
     run: str
     due: float
     cancel: Event = field(default_factory=Event)
+    alerts: AlertTracker = field(default_factory=AlertTracker)
 
 
 class Monitor:
@@ -181,16 +226,16 @@ class Monitor:
         self.store = MonitorStore(path)
         self.summaries = self.store.summaries()
         self.active: dict[Endpoint, Schedule] = {}
-        self.pending: dict[Endpoint, tuple[Schedule, Future[Summary | None]]] = {}
+        self.pending: dict[Endpoint, tuple[Schedule, Future[tuple[Summary | None, bool | None]]]] = {}
         self.errors: set[Endpoint] = set()
         self.pool = ThreadPoolExecutor(max_workers=MONITOR_WORKERS, thread_name_prefix="finder-monitor")
         self.revision = 0
 
-    def start(self, endpoint: Endpoint, name: str, interval: int) -> None:
+    def start(self, endpoint: Endpoint, name: str, interval: int, alerts: AlertSettings = AlertSettings()) -> None:
         if endpoint in self.active:
             return
         run = uuid4().hex
-        summary = self.store.begin(endpoint, name or endpoint.address, interval, run)
+        summary = self.store.begin(endpoint, name or endpoint.address, interval, run, alerts)
         self.summaries[endpoint] = summary
         self.active[endpoint] = Schedule(summary, run, time.monotonic())
         self.errors.discard(endpoint)
@@ -215,11 +260,8 @@ class Monitor:
             return "Unknown"
         return "Online" if summary.last_online else "Offline"
 
-    def uptime(self, endpoint: Endpoint | None) -> str:
-        summary = self.summaries.get(endpoint)
-        return f"{summary.uptime:.1f}%" if summary is not None and summary.uptime is not None else "N/A"
-
-    def poll(self) -> None:
+    def poll(self) -> tuple[str, ...]:
+        alerts = []
         for endpoint, (schedule, future) in tuple(self.pending.items()):
             if not future.done():
                 continue
@@ -228,31 +270,38 @@ class Monitor:
                 continue
             self.revision += 1
             try:
-                summary = future.result()
+                summary, room = future.result()
             except Exception:
                 self.errors.add(endpoint)
+                schedule.alerts = AlertTracker()
             else:
                 if summary is not None:
                     self.summaries[endpoint] = summary
                     self.errors.discard(endpoint)
+                    alerts.extend(f"{endpoint.address} — {event}" for event in schedule.alerts.observe(
+                        bool(summary.last_online), room, summary.last_checked, summary.interval, summary.alerts))
                 else:
                     self.active.pop(endpoint, None)
 
         free = MONITOR_WORKERS - len(self.pending)
         if not free or not self.active:
-            return
+            return tuple(alerts)
         now = time.monotonic()
         ready = [schedule for endpoint, schedule in self.active.items() if endpoint not in self.pending and schedule.due <= now]
         for schedule in sorted(ready, key=lambda item: item.due)[:free]:
             endpoint = schedule.summary.endpoint
             schedule.due = now + schedule.summary.interval
             self.pending[endpoint] = schedule, self.pool.submit(self.check, schedule)
+        return tuple(alerts)
 
-    def check(self, schedule: Schedule) -> Summary | None:
+    def check(self, schedule: Schedule) -> tuple[Summary | None, bool | None]:
         if schedule.cancel.is_set():
-            return None
+            return None, None
         reply = check_status(schedule.summary.endpoint, details=False)
-        return self.store.record(schedule.summary.id, schedule.run, time.time(), reply, schedule.cancel)
+        room = None
+        if reply is not None and reply.players_online is not None and reply.players_max:
+            room = reply.players_online < reply.players_max
+        return self.store.record(schedule.summary.id, schedule.run, time.time(), reply, schedule.cancel), room
 
     def close(self) -> None:
         for schedule in self.active.values():

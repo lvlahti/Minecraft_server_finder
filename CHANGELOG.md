@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.6.0
+
+- Added live search and filters across full scans, favorites, tags, notes, and indicators for servers saved in Java.
+- Added `.mcscan` files, per-result last check times, and selected-server refresh and actions in the context menu.
+- Added optional monitoring notifications for missed checks, recovery, and available player slots.
+- Removed Auth Mode and Uptime from the app. Monitoring retains status, charts, and downtime history.
+
 ## v1.5.0
 
 - **Auth Mode** reports the setting from operator-provided configuration for a selected server. Uncertain cases show **Unknown**.

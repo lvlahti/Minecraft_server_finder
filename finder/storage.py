@@ -1,6 +1,6 @@
 import csv
 from collections.abc import Iterable
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from ipaddress import IPv4Address
 from pathlib import Path
@@ -64,23 +64,28 @@ def csv_text(value: str) -> str:
     return "'" + value if value.startswith(("=", "+", "-", "@")) else value
 
 
-def export_csv(path: Path, servers: Iterable[ServerStatus], cancel: Event | None = None) -> None:
+@contextmanager
+def atomic_text(path: Path, encoding: str, cancel: Event | None):
     temp = None
     try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8-sig", newline="", dir=path.parent,
+        with NamedTemporaryFile(mode="w", encoding=encoding, newline="", dir=path.parent,
                                 prefix=".minecraft-servers-", suffix=".tmp", delete=False) as file:
             temp = Path(file.name)
-            writer = csv.writer(file)
-            writer.writerow(("Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message"))
-            for server in servers:
-                if cancel is not None and cancel.is_set():
-                    raise InterruptedError("Export cancelled.")
-                writer.writerow((server.address, server.edition, csv_text(server.version), server.players_online,
-                                 server.players_max, server.ping_ms if server.responding else None,
-                                 csv_text(server.motd)))
+            yield file
         if cancel is not None and cancel.is_set():
-            raise InterruptedError("Export cancelled.")
+            raise InterruptedError("File write cancelled.")
         temp.replace(path)
     finally:
         if temp is not None:
             temp.unlink(missing_ok=True)
+
+
+def export_csv(path: Path, servers: Iterable[ServerStatus], cancel: Event | None = None) -> None:
+    with atomic_text(path, "utf-8-sig", cancel) as file:
+        writer = csv.writer(file)
+        writer.writerow(("Address", "Edition", "Version", "Players online", "Player limit", "Ping (ms)", "Message"))
+        for server in servers:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Export cancelled.")
+            writer.writerow((server.address, server.edition, csv_text(server.version), server.players_online,
+                             server.players_max, server.ping_ms if server.responding else None, csv_text(server.motd)))

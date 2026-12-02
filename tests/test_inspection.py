@@ -1,15 +1,13 @@
 import asyncio
-from pathlib import Path
 import struct
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from dns.name import from_text
 
-from finder.inspection import endpoint_status, java_destination, java_query_players, read_auth_mode
-from finder.models import AuthMode, Endpoint, Player, PlayerList
+from finder.inspection import endpoint_status, java_destination, java_query_players
+from finder.models import Endpoint, Player, PlayerList
 from finder.protocols import published_players
 from finder.results import ResultStore
 from test_scanner import LOOPBACK, java_fixture
@@ -21,28 +19,6 @@ PLAYER_SAMPLE = [
     {"name": "Anonymous Player", "id": "00000000-0000-0000-0000-000000000000"},
     {"name": "Alpha", "id": UUID},
 ]
-
-
-class AuthModeTests(unittest.TestCase):
-    def test_reads_only_explicit_settings(self):
-        cases = (
-            (b"# header\nonline-mode=true\n", "Java", AuthMode.ONLINE),
-            (b"online-mode : false\n", "Java", AuthMode.OFFLINE),
-            (b"online-mode=false\n", "Bedrock", AuthMode.UNKNOWN),
-            (b"online-mode=true\n", "Bedrock", AuthMode.ONLINE),
-            (b"# online-mode=true\n", "Java", AuthMode.UNKNOWN),
-            (b"online-mode=true \n", "Java", AuthMode.UNKNOWN),
-            (b"online-mode=false\nonline-mode=true\n", "Java", AuthMode.UNKNOWN),
-            (b"motd=part\\\nonline-mode=false\n", "Java", AuthMode.UNKNOWN),
-            (b"online-mode=true\n\\u006fnline-mode=false\n", "Java", AuthMode.UNKNOWN),
-        )
-        with TemporaryDirectory() as folder:
-            path = Path(folder) / "server.properties"
-            self.assertEqual(read_auth_mode(path, "Java"), AuthMode.ERROR)
-            for contents, edition, expected in cases:
-                with self.subTest(contents=contents, edition=edition):
-                    path.write_bytes(contents)
-                    self.assertEqual(read_auth_mode(path, edition), expected)
 
 
 class QueryFixture(asyncio.DatagramProtocol):
@@ -79,8 +55,7 @@ class PlayerListTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(store.close)
         with store.writer() as db:
             store.append(db, (server,))
-        self.assertEqual(store.page(1)[0].server.auth_mode, AuthMode.NOT_CHECKED)
-        store.set_auth_mode(1, AuthMode.ONLINE)
+        self.assertEqual(store.page(1)[0].server.checked_at, server.checked_at)
         sample = PlayerList((Player("Aster"),), 5, "Query")
         store.set_player_list(1, sample)
         current = store.page(1)[0].server
@@ -88,7 +63,7 @@ class PlayerListTests(unittest.IsolatedAsyncioTestCase):
         with store.writer() as db:
             store.update_status(db, 1, server)
         current = store.page(1)[0].server
-        self.assertEqual((current.auth_mode, current.player_list), (AuthMode.ONLINE, expected))
+        self.assertEqual((current.checked_at, current.player_list), (server.checked_at, expected))
 
     async def test_query_requests_the_selected_port_and_keeps_uuids_unset(self):
         loop = asyncio.get_running_loop()

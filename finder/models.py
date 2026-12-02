@@ -1,5 +1,4 @@
 from dataclasses import dataclass, field
-from enum import StrEnum
 from ipaddress import IPv4Address, IPv4Network
 
 MAX_PUBLIC_ADDRESSES = 1024
@@ -12,15 +11,6 @@ DEFAULT_JAVA_PORT = 25565
 DEFAULT_BEDROCK_PORT = 19132
 DEFAULT_TIMEOUT_MS = 1000
 DEFAULT_WORKERS = 12
-
-
-class AuthMode(StrEnum):
-    ONLINE = "Online"
-    OFFLINE = "Offline (Cracked)"
-    UNKNOWN = "Unknown"
-    NOT_CHECKED = "Not Checked"
-    CHECKING = "Checking"
-    ERROR = "Error"
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +127,7 @@ class ServerStatus:
     icon_png: bytes | None = field(default=None, repr=False)
     responding: bool = True
     player_list: PlayerList = field(default=PlayerList(), repr=False)
-    auth_mode: AuthMode = AuthMode.NOT_CHECKED
+    checked_at: float | None = None
 
     @property
     def address(self) -> str:

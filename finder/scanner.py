@@ -25,10 +25,12 @@ class ScanProgress:
 
 
 class ScanSession:
-    def __init__(self, options: ScanOptions, store: ResultStore, *, refresh_count: int | None = None) -> None:
+    def __init__(self, options: ScanOptions, store: ResultStore, *, refresh_count: int | None = None,
+                 refresh_rows: tuple[int, ...] = ()) -> None:
         self.options = options
         self.store = store
         self.refresh_count = refresh_count
+        self.refresh_rows = refresh_rows
         self.traffic = Traffic()
         self._lock = threading.Lock()
         self._checked = self._found = 0
@@ -121,8 +123,8 @@ class ScanSession:
                     targets = iter(range(int(self.options.first), int(self.options.last) + 1))
                     target_count = self.options.size
                 else:
-                    targets = self.store.refresh_targets(db, refresh_count)
-                    target_count = refresh_count
+                    targets = self.store.refresh_targets(db, refresh_count, self.refresh_rows)
+                    target_count = len(self.refresh_rows) or refresh_count
                 connector = aiohttp.TCPConnector(force_close=True, family=socket.AF_INET,
                                                   limit=self.options.workers, socket_factory=self.traffic.socket_factory)
                 async with aiohttp.ClientSession(

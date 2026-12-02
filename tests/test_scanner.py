@@ -361,7 +361,8 @@ class SessionTests(unittest.TestCase):
         self.assertEqual(called, list(endpoints))
         rows = list(store.servers(len(original), None, False))
         self.assertEqual((rows[0].version, rows[0].players_online, rows[0].motd), ("new", 3, "Updated"))
-        self.assertEqual(rows[-1], replace(original[-1], responding=False))
+        self.assertIsInstance(rows[-1].checked_at, float)
+        self.assertEqual(rows[-1], replace(original[-1], responding=False, checked_at=rows[-1].checked_at))
 
 
 class StorageTests(unittest.TestCase):
