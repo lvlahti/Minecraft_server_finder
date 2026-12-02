@@ -147,7 +147,7 @@ class ServerSettingsPanel:
             self.whitelist_table.set_children("", *current)
             self.whitelist_rows = rows
         self.whitelist_note.set(f"{len(rows):,} allowed players" if enabled is not None
-                                else "Update Minecraft Finder Bridge to use Whitelist.")
+                                else "Install Bridge 1.4.0 or later to use Whitelist.")
         self.whitelist_controls()
 
     def add_to_whitelist(self) -> None:

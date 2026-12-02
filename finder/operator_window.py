@@ -9,6 +9,7 @@ from tkinter import messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
+from . import __version__
 from .minecraft import default_game_directory
 from .minecraft_window import when_finished
 from .operator_actions import GAME_MODES, InventoryPicker, TeleportDialog
@@ -56,7 +57,7 @@ class OperatorDialog:
     def __init__(self, parent: tk.Tk, trust_file: Path, ssh_defaults: SSHLogin, *, standalone: bool = False,
                  game_directory: Path | None = None) -> None:
         self.window = parent if standalone else tk.Toplevel(parent)
-        self.window.title("Operator Panel")
+        self.window.title(f"Operator Panel — {__version__}")
         if not standalone:
             self.window.transient(parent)
         self.window.minsize(720, 430)
@@ -83,6 +84,7 @@ class OperatorDialog:
         self.offline: dict[str, OfflinePlayer] = {}
         self.offline_offset = 0
         self.inventory: InventoryWindow | None = None
+        self.teleport_dialog: TeleportDialog | None = None
         self.settings: ServerSettingsPanel | None = None
         self.attributes: AttributeWindow | None = None
         self.authme: AuthMeWindow | None = None
@@ -465,6 +467,9 @@ class OperatorDialog:
         if self.live_task is not None:
             self.live_task.cancel()
             self.live_task = None
+        if self.teleport_dialog is not None:
+            self.teleport_dialog.close()
+            self.teleport_dialog = None
         if self.inventory is not None and self.inventory.window.winfo_exists():
             self.inventory.close()
         self.inventory = None
@@ -695,9 +700,20 @@ class OperatorDialog:
         if not player.name or not self.roster or "AuthMe" not in dict(self.roster.plugins):
             return
         menu.add_separator()
-        enabled = self.roster.authme_admin and not self.busy and not self.live_failed
-        label = "AuthMe…" if self.roster.authme_admin else "AuthMe (enable authme-admin in Bridge)"
-        menu.add_command(label=label, command=lambda: self.open_authme(player), state="normal" if enabled else "disabled")
+        if self.roster.authme_admin:
+            enabled = not self.busy and not self.live_failed
+            menu.add_command(label="AuthMe…", command=lambda: self.open_authme(player),
+                             state="normal" if enabled else "disabled")
+        else:
+            menu.add_command(label="AuthMe Setup…", command=self.show_authme_setup)
+
+    def show_authme_setup(self) -> None:
+        messagebox.showinfo(
+            "AuthMe Setup",
+            "Set authme-admin: true in plugins/MinecraftFinderBridge/config.yml, then restart Minecraft.\n\n"
+            "If the menu still shows AuthMe Setup, check the server log for the Bridge's AuthMe API message.",
+            parent=self.window,
+        )
 
     @staticmethod
     def popup(menu: tk.Menu, event: tk.Event) -> None:
@@ -738,11 +754,8 @@ class OperatorDialog:
         if connection is None or roster is None or not self.can_manage():
             return
         if action == "teleport":
-            choice = TeleportDialog(self.window, player, roster).result
-            if choice is None:
-                return
-            action, options = choice
-            label = "Teleport"
+            self.open_teleport(connection, player, roster)
+            return
         elif action == "gamemode":
             options = {"mode": mode.upper()}
             label = "Game Mode"
@@ -754,12 +767,32 @@ class OperatorDialog:
             label = "Heal & Feed" if action == "heal" else "Kill"
         else:
             return
-        if self.connection is not connection:
-            return
+        self.send_game_action(connection, label, action, player, options)
+
+    def open_teleport(self, connection: BridgeConnection, player: OperatorPlayer | None, roster: OperatorRoster) -> None:
+        active = self.teleport_dialog
+        if active is not None and not active.closed:
+            if active.player_id == (player.uuid if player else None):
+                active.window.lift()
+                active.window.focus_set()
+                return
+            active.close()
+        self.teleport_dialog = TeleportDialog(
+            self.window, player, roster,
+            lambda action, options: self.send_game_action(connection, "Teleport", action, player, options),
+        )
+
+    def send_game_action(self, connection: BridgeConnection, label: str, action: str,
+                         player: OperatorPlayer | None, options: dict) -> bool:
+        if self.connection is not connection or not self.can_manage():
+            return False
         if player is None:
+            if self.roster is None or not self.roster.bulk_actions:
+                return False
             self.submit_batch(label, action, options)
         else:
             self.submit_action(connection, label, player.name, manage_player, action, player.uuid, options)
+        return True
 
     def submit_batch(self, label: str, action: str, options: dict) -> None:
         connection, roster = self.connection, self.roster

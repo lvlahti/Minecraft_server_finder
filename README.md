@@ -6,7 +6,7 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
-Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.11.0-preview.1)
+Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. The Operator Panel title shows the running app version. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.11.0-preview.2)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
@@ -103,9 +103,11 @@ Right-click the main **Players** tab header for actions on all online players. T
 
 With Bridge 1.4.0, **Server → Whitelist** shows Minecraft's native whitelist. Use **Enable whitelist** to turn it on or off. Enter a Java username and click **Add**, or select an existing entry and click **Remove selected**. You can prepare the player list before enabling it.
 
+If the window exits unexpectedly, check `%LOCALAPPDATA%\Minecraft Server Finder\diagnostics.log`. It records the running version, normal window closure, and locally captured stack traces.
+
 The live inventory window refreshes about once a second. Drag a stack to an empty slot to move it, onto another stack to swap the two, or onto **Trash** to delete the whole stack. The bridge rejects edits based on an outdated inventory and moves to incompatible armor slots.
 
-To manage accounts on a server running **AuthMeReloaded**, add `authme-admin: true` to `plugins/MinecraftFinderBridge/config.yml` and restart. Open **AuthMe** from a specific online or offline player's context menu. The window shows registration and login status and can submit a password change, unregister the account, or log out a signed-in player. These requests use the public AuthMe v3 API and run asynchronously in AuthMe. Use **Refresh** to see the latest registration or login status. Finder clears the masked new-password field on submit and sends the password only through the authenticated SSH connection.
+To manage accounts on a server running **AuthMeReloaded**, add `authme-admin: true` to `plugins/MinecraftFinderBridge/config.yml` and restart. The player context menu shows **AuthMe Setup** until Bridge advertises access. Open **AuthMe** on a specific online or offline player to see registration and login status, submit a password change, unregister the account, or log out a signed-in player. These requests use the public AuthMe v3 API and run asynchronously in AuthMe. Use **Refresh** to see the latest registration or login status. Finder clears the masked new-password field on submit and sends the password only through the authenticated SSH connection.
 
 Finder automatically reads matching vanilla or Fabric client textures, including block textures. Use **Client JAR…** to select another installed client archive. For inventory renders, use [Icon Exporter](https://modrinth.com/mod/icon-exporter) and `/iconexporter export` in your Minecraft client. Finder looks for `icon-exports-x64` in the local game folder. **Item Icons…** selects a different export directory. Rendered icons take priority over raw textures. Slots with missing artwork show a placeholder, and variants can display the base icon.
 

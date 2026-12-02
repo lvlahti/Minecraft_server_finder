@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from finder.clipboard import install_clipboard_shortcuts
+from finder.diagnostics import record, record_callback_error, start_diagnostics
 from finder.operator_ssh import SSHLogin
 from finder.operator_window import OperatorDialog
 from finder.window import FACE, FinderWindow
@@ -39,15 +40,19 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
 
 
 def main() -> None:
+    data_home = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".local" / "share")
+    directory = data_home / "Minecraft Server Finder"
+    start_diagnostics(directory)
     root = tk.Tk()
+    root.report_callback_exception = record_callback_error
     assets = Path(__file__).resolve().parent / "assets"
     icon = assets / "finder.ico"
     if icon.is_file() and os.name == "nt":
         root.iconbitmap(default=str(icon))
-    data_home = Path(os.getenv("LOCALAPPDATA") or Path.home() / ".local" / "share")
     install_clipboard_shortcuts(root)
-    show_startup(root, data_home / "Minecraft Server Finder" / "history.sqlite3")
+    show_startup(root, directory / "history.sqlite3")
     root.mainloop()
+    record("Window closed")
 
 
 if __name__ == "__main__":

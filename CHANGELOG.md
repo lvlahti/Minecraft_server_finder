@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.11.0-preview.2
+
+- Changed Teleport to handle its dialog and response without a nested Tk event loop and close the dialog on disconnect.
+- Added local crash and callback stack traces for the windowed app.
+- Added the displayed panel version, an AuthMe setup action, and a Bridge version message for Whitelist.
+
 ## v1.11.0-preview.1
 
 - Combined the SSH and operator login into one connection form with saved servers and an Advanced section.

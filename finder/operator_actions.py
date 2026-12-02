@@ -1,5 +1,6 @@
 """Dialogs for typed Minecraft player actions."""
 
+from collections.abc import Callable
 from math import isfinite
 import tkinter as tk
 from tkinter import simpledialog, ttk
@@ -10,8 +11,11 @@ GAME_MODES = ("Survival", "Creative", "Adventure", "Spectator")
 
 
 class TeleportDialog:
-    def __init__(self, parent: tk.Misc, player: OperatorPlayer | None, roster: OperatorRoster) -> None:
-        self.result: tuple[str, dict] | None = None
+    def __init__(self, parent: tk.Misc, player: OperatorPlayer | None, roster: OperatorRoster,
+                 on_teleport: Callable[[str, dict], bool]) -> None:
+        self.player_id = player.uuid if player else None
+        self.on_teleport = on_teleport
+        self.closed = False
         self.players = {entry.name: entry.uuid for entry in roster.players if player is None or entry.uuid != player.uuid}
         self.worlds = {entry.name: entry.uuid for entry in roster.worlds}
         self.window = tk.Toplevel(parent)
@@ -53,17 +57,17 @@ class TeleportDialog:
         controls = ttk.Frame(panel)
         controls.grid(row=5, column=0, columnspan=2, sticky="e", pady=(8, 0))
         ttk.Button(controls, text="Teleport", command=self.submit).pack(side="left", padx=(0, 5))
-        ttk.Button(controls, text="Cancel", command=self.window.destroy).pack(side="left")
+        ttk.Button(controls, text="Cancel", command=self.close).pack(side="left")
         self.window.bind("<Return>", lambda _event: self.submit())
-        self.window.bind("<Escape>", lambda _event: self.window.destroy())
+        self.window.bind("<Escape>", lambda _event: self.close())
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<Map>", self.focus_on_open)
         self.update_mode()
-        self.window.wait_visibility()
-        self.window.grab_set()
-        if self.players:
-            self.player_box.focus_set()
-        else:
-            self.world_box.focus_set()
-        parent.wait_window(self.window)
+
+    def focus_on_open(self, event: tk.Event) -> None:
+        if event.widget is self.window and not self.closed and self.window.winfo_viewable():
+            self.window.grab_set()
+            (self.player_box if self.players else self.world_box).focus_set()
 
     def update_mode(self) -> None:
         to_player = self.mode.get() == "player"
@@ -73,12 +77,14 @@ class TeleportDialog:
             entry.configure(state="disabled" if to_player else "normal")
 
     def submit(self) -> None:
+        if self.closed:
+            return
         if self.mode.get() == "player":
             target = self.players.get(self.target.get())
             if target is None:
                 self.status.set("Choose a player to teleport to.")
                 return
-            self.result = "teleport-player", {"target": target}
+            action, options = "teleport-player", {"target": target}
         else:
             world = self.worlds.get(self.world.get())
             if world is None:
@@ -92,8 +98,16 @@ class TeleportDialog:
                 self.status.set("Enter valid X, Y, and Z coordinates.")
                 return
             x, y, z = coordinates
-            self.result = "teleport-coordinate", {"world": world, "x": x, "y": y, "z": z}
-        self.window.destroy()
+            action, options = "teleport-coordinate", {"world": world, "x": x, "y": y, "z": z}
+        if self.on_teleport(action, options):
+            self.close()
+        else:
+            self.status.set("Wait for the current action to finish or reconnect to the server.")
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self.window.destroy()
 
 
 class InventoryPicker(simpledialog.Dialog):
