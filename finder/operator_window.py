@@ -1,45 +1,63 @@
 """The operator bridge window, using the main app's classic theme."""
 
+from collections.abc import Callable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
+from .minecraft import default_game_directory
 from .minecraft_window import when_finished
+from .operator_actions import GAME_MODES, TeleportDialog
 from .operator_bridge import (
     BridgeConnection,
     BridgeError,
-    InventorySlot,
     KEY_PATTERN,
+    OperatorBan,
     OperatorPlayer,
     OperatorRoster,
     bridge_key,
     connect_ssh,
+    fetch_bans,
     fetch_heads,
-    fetch_inventory,
     fetch_roster,
+    manage_player,
+    moderate_player,
 )
+from .operator_inventory import InventoryWindow
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHLoginDialog
+from .storage import atomic_text
 
 PAGE_SIZE = 40
+LIVE_MS = 2000
 
 
 class OperatorDialog:
-    def __init__(self, parent: tk.Tk, trust_file: Path, ssh_defaults: SSHLogin) -> None:
-        self.window = tk.Toplevel(parent)
+    def __init__(self, parent: tk.Tk, trust_file: Path, ssh_defaults: SSHLogin, *, standalone: bool = False,
+                 game_directory: Path | None = None) -> None:
+        self.window = parent if standalone else tk.Toplevel(parent)
         self.window.title("Operator Panel")
-        self.window.transient(parent)
-        self.window.minsize(622, 412)
+        if not standalone:
+            self.window.transient(parent)
+        self.window.minsize(720, 430)
+        self.window.geometry("")
         self.window.protocol("WM_DELETE_WINDOW", self.close)
-        self.io = ThreadPoolExecutor(max_workers=2, thread_name_prefix="finder-operator")
+        self.io = ThreadPoolExecutor(max_workers=4, thread_name_prefix="finder-operator")
         self.trust_file = trust_file
         self.ssh_defaults = ssh_defaults
+        self.game_directory = game_directory or default_game_directory()
+        self.icons_setting = trust_file.with_name("operator-icons-path.txt")
+        try:
+            folder = self.icons_setting.read_text(encoding="utf-8").strip()
+            self.exports = Path(folder) if folder else None
+        except (OSError, ValueError):
+            self.exports = None
         self.ssh_task: Future[tuple[BridgeConnection, OperatorRoster]] | None = None
         self.connection: BridgeConnection | None = None
         self.roster: OperatorRoster | None = None
@@ -47,65 +65,72 @@ class OperatorDialog:
         self.photos: dict[str, ImageTk.PhotoImage | None] = {}
         self.row_photos: dict[str, ImageTk.PhotoImage] = {}
         self.visible: dict[str, OperatorPlayer] = {}
+        self.bans: dict[str, OperatorBan] = {}
+        self.inventory: InventoryWindow | None = None
+        self.live_timer: str | None = None
+        self.live_task: Future[OperatorRoster | tuple[OperatorBan, ...]] | None = None
+        self.live_failed = False
         self.busy = False
         self.page = 0
 
-        self.address = tk.StringVar(self.window, value="http://127.0.0.1:8765")
         self.key = tk.StringVar(self.window)
         self.show_key = tk.BooleanVar(self.window)
         self.search = tk.StringVar(self.window)
         self.summary = tk.StringVar(self.window)
-        self.status = tk.StringVar(self.window, value="Enter your Bridge key. For a remote server, choose Connect via SSH.")
+        self.status = tk.StringVar(self.window, value="Enter your Bridge key and connect via SSH.")
         self.page_status = tk.StringVar(self.window)
+        self.ban_status = tk.StringVar(self.window, value="Connect to a server to see its bans.")
 
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(3, weight=1)
-        settings = ttk.Labelframe(panel, text="Server connection", padding=8)
+        panel.rowconfigure(2, weight=1)
+        settings = ttk.Labelframe(panel, text="SSH connection", padding=8)
         settings.grid(row=0, column=0, sticky="ew")
         settings.columnconfigure(1, weight=1)
-        ttk.Label(settings, text="Bridge URL").grid(row=0, column=0, sticky="w", padx=(0, 8), pady=(0, 5))
-        self.address_entry = ttk.Entry(settings, textvariable=self.address)
-        self.address_entry.grid(row=0, column=1, columnspan=3, sticky="ew", pady=(0, 5))
-        ttk.Label(settings, text="Bridge key").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        ttk.Label(settings, text="Bridge key").grid(row=0, column=0, sticky="w", padx=(0, 8))
         self.key_entry = ttk.Entry(settings, textvariable=self.key, show="•")
-        self.key_entry.grid(row=1, column=1, sticky="ew")
+        self.key_entry.grid(row=0, column=1, sticky="ew")
         self.show_check = ttk.Checkbutton(settings, text="Show key", variable=self.show_key, command=self.mask_key)
-        self.show_check.grid(row=1, column=2, padx=(6, 0))
+        self.show_check.grid(row=0, column=2, padx=(6, 0))
         setup = ttk.Frame(settings)
-        setup.grid(row=2, column=0, columnspan=4, sticky="ew", pady=(6, 0))
+        setup.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
         self.new_key = ttk.Button(setup, text="Generate Key", command=self.generate_key)
         self.new_key.pack(side="left")
         self.copy_hash = ttk.Button(setup, text="Copy Key Hash", command=self.copy_key_hash)
         self.copy_hash.pack(side="left", padx=(5, 0))
         self.ssh_button = ttk.Button(setup, text="Connect via SSH…", command=self.ask_for_ssh)
         self.ssh_button.pack(side="right")
-        self.connect_button = ttk.Button(setup, text="Connect URL", command=self.connect)
-        self.connect_button.pack(side="right", padx=(0, 5))
         self.disconnect_button = ttk.Button(setup, text="Disconnect", command=self.disconnect)
         self.disconnect_button.pack(side="right", padx=(0, 5))
 
         ttk.Label(panel, textvariable=self.summary, anchor="w").grid(row=1, column=0, sticky="ew", pady=(7, 0))
-        searchbar = ttk.Frame(panel)
-        searchbar.grid(row=2, column=0, sticky="ew", pady=(6, 5))
+        self.tabs = ttk.Notebook(panel)
+        self.tabs.grid(row=2, column=0, sticky="nsew", pady=(7, 0))
+        players = ttk.Frame(self.tabs, padding=6)
+        players.columnconfigure(0, weight=1)
+        players.rowconfigure(1, weight=1)
+        self.tabs.add(players, text="Players")
+        self.bans_tab = ttk.Frame(self.tabs, padding=6)
+        self.tabs.add(self.bans_tab, text="Bans")
+
+        searchbar = ttk.Frame(players)
+        searchbar.grid(row=0, column=0, sticky="ew", pady=(0, 5))
         ttk.Label(searchbar, text="Search players").pack(side="left", padx=(0, 6))
         self.search_entry = ttk.Entry(searchbar, textvariable=self.search)
         self.search_entry.pack(side="left", expand=True, fill="x")
-        self.refresh_button = ttk.Button(searchbar, text="Refresh", command=self.refresh)
-        self.refresh_button.pack(side="right", padx=(6, 0))
-
-        frame = ttk.Frame(panel, relief="sunken", borderwidth=1)
-        frame.grid(row=3, column=0, sticky="nsew")
+        frame = ttk.Frame(players, relief="sunken", borderwidth=1)
+        frame.grid(row=1, column=0, sticky="nsew")
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         style = ttk.Style(self.window)
         style.configure("Operator.Treeview", rowheight=24)
-        self.table = ttk.Treeview(frame, style="Operator.Treeview", columns=("name", "uuid", "ping"),
+        self.table = ttk.Treeview(frame, style="Operator.Treeview", columns=("name", "uuid", "ping", "mode"),
                                   show=("tree", "headings"), selectmode="browse", height=9)
         for column, title, width, stretch in (
             ("#0", "Avatar", 60, False), ("name", "Player", 130, True),
             ("uuid", "UUID", 255, True), ("ping", "Ping (ms)", 70, False),
+            ("mode", "Game Mode", 90, False),
         ):
             self.table.heading(column, text=title)
             self.table.column(column, width=width, minwidth=width, stretch=stretch,
@@ -116,19 +141,22 @@ class OperatorDialog:
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.table.configure(yscrollcommand=scrollbar.set)
 
-        controls = ttk.Frame(panel)
-        controls.grid(row=4, column=0, sticky="ew", pady=(7, 0))
+        controls = ttk.Frame(players)
+        controls.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         self.copy_button = ttk.Button(controls, text="Copy UUID", command=self.copy_uuid)
         self.copy_button.pack(side="left")
-        self.inventory_button = ttk.Button(controls, text="View Inventory…", command=self.view_inventory)
+        self.inventory_button = ttk.Button(controls, text="Open Inventory…", command=self.view_inventory)
         self.inventory_button.pack(side="left", padx=(5, 0))
-        ttk.Button(controls, text="Close", command=self.close).pack(side="right")
         self.next_button = ttk.Button(controls, text="Next", command=lambda: self.move_page(1))
         self.next_button.pack(side="right", padx=5)
         ttk.Label(controls, textvariable=self.page_status, width=13, anchor="center").pack(side="right")
         self.prev_button = ttk.Button(controls, text="Prev", command=lambda: self.move_page(-1))
         self.prev_button.pack(side="right")
-        ttk.Label(panel, textvariable=self.status, wraplength=600).grid(row=5, column=0, sticky="ew", pady=(6, 0))
+        footer = ttk.Frame(panel)
+        footer.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        ttk.Button(footer, text="Close", command=self.close).pack(side="right", padx=(5, 0))
+        ttk.Label(footer, textvariable=self.status, wraplength=560).pack(side="left", fill="x", expand=True)
+        self.create_bans_tab()
 
         fallback = Image.new("RGBA", (20, 20), "#bcc5c7")
         draw = ImageDraw.Draw(fallback)
@@ -137,13 +165,37 @@ class OperatorDialog:
         draw.rectangle((11, 8, 12, 9), fill="#4e6265")
         draw.line((8, 12, 11, 12), fill="#4e6265")
         self.fallback = ImageTk.PhotoImage(fallback, master=self.window)
+        self.player_actions = tk.Menu(self.window, tearoff=False)
+        self.mode_actions = tk.Menu(self.player_actions, tearoff=False)
+        self.ban_actions = tk.Menu(self.window, tearoff=False)
         self.table.bind("<<TreeviewSelect>>", lambda _event: self.update_controls())
-        self.table.bind("<Control-c>", lambda _event: self.copy_uuid())
-        self.key_entry.bind("<Return>", lambda _event: self.connect())
-        self.address_entry.bind("<Return>", lambda _event: self.connect())
+        self.table.bind("<<Copy>>", lambda _event: self.copy_uuid())
+        self.table.bind("<Button-3>", self.player_menu)
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
+        self.key_entry.bind("<Return>", lambda _event: self.ask_for_ssh())
         self.search.trace_add("write", self.reset_page)
         self.render()
         self.key_entry.focus_set()
+
+    def create_bans_tab(self) -> None:
+        self.bans_tab.columnconfigure(0, weight=1)
+        self.bans_tab.rowconfigure(1, weight=1)
+        ttk.Label(self.bans_tab, textvariable=self.ban_status).grid(row=0, column=0, sticky="w", pady=(0, 5))
+        self.ban_table = ttk.Treeview(self.bans_tab, columns=("name", "uuid", "reason", "expires"),
+                                      show="headings", selectmode="browse", height=9)
+        for column, label, width in (("name", "Player", 120), ("uuid", "UUID", 238),
+                                      ("reason", "Reason", 155), ("expires", "Expires", 100)):
+            self.ban_table.heading(column, text=label)
+            self.ban_table.column(column, width=width, minwidth=70)
+        self.ban_table.grid(row=1, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(self.bans_tab, command=self.ban_table.yview)
+        bar.grid(row=1, column=1, sticky="ns")
+        self.ban_table.configure(yscrollcommand=bar.set)
+        self.unban_button = ttk.Button(self.bans_tab, text="Unban…",
+                                       command=lambda: self.moderate("unban", self.selected_ban()))
+        self.unban_button.grid(row=2, column=0, sticky="w", pady=(7, 0))
+        self.ban_table.bind("<<TreeviewSelect>>", lambda _event: self.update_controls())
+        self.ban_table.bind("<Button-3>", self.ban_menu)
 
     def mask_key(self) -> None:
         self.key_entry.configure(show="" if self.show_key.get() else "•")
@@ -165,18 +217,6 @@ class OperatorDialog:
     def copy_text(self, value: str) -> None:
         self.window.clipboard_clear()
         self.window.clipboard_append(value)
-
-    def connect(self) -> None:
-        if self.busy or self.connection is not None:
-            return
-        try:
-            connection = BridgeConnection.parse(self.address.get(), self.key.get())
-        except BridgeError as error:
-            self.status.set(str(error))
-            return
-        self.show_key.set(False)
-        self.mask_key()
-        self.load_roster(connection, "Connecting…")
 
     def suggest_ssh_host(self, host: str) -> None:
         if not self.busy and self.connection is None and host and host != self.ssh_defaults.host:
@@ -227,61 +267,114 @@ class OperatorDialog:
             self.status.set(str(error))
             self.update_controls()
             return
-        self.show_roster(connection, roster)
+        self.connection = connection
+        self.show_roster(roster)
+        self.status.set("Connected via SSH · Live")
+        self.schedule_live()
 
-    def refresh(self) -> None:
-        if self.connection is not None and not self.busy:
-            self.photos = {key: photo for key, photo in self.photos.items() if photo is not None}
-            self.load_roster(self.connection, "Refreshing players…")
-
-    def load_roster(self, connection: BridgeConnection, status: str) -> None:
-        self.busy = True
-        self.status.set(status)
-        self.update_controls()
-        future = self.io.submit(fetch_roster, connection)
-        when_finished(self.window, future, lambda task: self.finish_roster(connection, task))
-
-    def finish_roster(self, connection: BridgeConnection, task: Future[OperatorRoster]) -> None:
-        self.busy = False
-        try:
-            roster = task.result()
-        except (BridgeError, SSHError) as error:
-            suffix = " Showing the previous player list." if self.roster is not None else ""
-            self.status.set(str(error) + suffix)
-            self.update_controls()
+    def schedule_live(self, delay: int = LIVE_MS) -> None:
+        if self.connection is None or self.live_task is not None:
             return
-        self.show_roster(connection, roster)
+        if self.live_timer is not None:
+            if delay > 0:
+                return
+            self.window.after_cancel(self.live_timer)
+        self.live_timer = self.window.after(delay, self.poll_live)
 
-    def show_roster(self, connection: BridgeConnection, roster: OperatorRoster) -> None:
-        self.connection, self.roster = connection, roster
+    def poll_live(self) -> None:
+        self.live_timer = None
+        connection = self.connection
+        if connection is None:
+            return
+        if self.busy:
+            self.schedule_live()
+            return
+        watching_bans = self.tabs.select() == str(self.bans_tab) and self.can_moderate()
+        self.live_task = self.io.submit(fetch_bans if watching_bans else fetch_roster, connection)
+        when_finished(self.window, self.live_task, lambda task: self.finish_live(connection, watching_bans, task))
+
+    def finish_live(self, connection: BridgeConnection, watching_bans: bool,
+                    task: Future[OperatorRoster | tuple[OperatorBan, ...]]) -> None:
+        if connection is not self.connection:
+            return
+        self.live_task = None
+        try:
+            data = task.result()
+            if isinstance(data, OperatorRoster):
+                self.show_roster(data)
+            else:
+                self.show_bans(data)
+            if self.live_failed:
+                self.status.set("Connected via SSH · Live")
+            self.live_failed = False
+        except (BridgeError, SSHError) as error:
+            self.live_failed = True
+            self.status.set(f"{error} Showing the last update.")
+        self.update_controls()
+        bans_visible = self.tabs.select() == str(self.bans_tab) and self.can_moderate()
+        self.schedule_live(LIVE_MS if bans_visible == watching_bans else 0)
+
+    def show_roster(self, roster: OperatorRoster) -> None:
+        changed = roster != self.roster
+        self.roster = roster
         detected = ", ".join(f"{name} {version}" for name, version in roster.plugins)
         text = f"{roster.server} · {roster.minecraft} · {len(roster.players):,} / {roster.maximum:,} online"
         self.summary.set(text + (f"\nDetected plugins: {detected}" if detected else ""))
-        status = "Connected via SSH." if connection.ssh is not None else "Connected."
-        if not roster.inventory_read:
-            status += " Inventory viewing is disabled on this server."
-        self.status.set(status)
-        self.render()
+        if not roster.moderation:
+            self.show_bans(())
+        if changed:
+            self.render()
+        else:
+            self.update_controls()
+
+    def show_bans(self, bans: tuple[OperatorBan, ...]) -> None:
+        current = {entry.uuid: entry for entry in bans}
+        if current != self.bans:
+            removed = self.bans.keys() - current.keys()
+            if removed:
+                self.ban_table.delete(*removed)
+            for uuid, entry in current.items():
+                values = (entry.name, uuid, entry.reason, entry.expires or "Permanent")
+                if self.ban_table.exists(uuid):
+                    self.ban_table.item(uuid, values=values)
+                else:
+                    self.ban_table.insert("", "end", iid=uuid, values=values)
+            self.ban_table.set_children("", *current)
+        self.bans = current
+        if self.connection is None:
+            self.ban_status.set("Connect to a server to see its bans.")
+        elif self.can_moderate():
+            self.ban_status.set(f"{len(bans):,} banned players")
+        else:
+            self.ban_status.set("Enable moderation in the server's Bridge settings to manage bans.")
 
     def disconnect(self) -> None:
+        if self.live_timer is not None:
+            self.window.after_cancel(self.live_timer)
+            self.live_timer = None
+        if self.live_task is not None:
+            self.live_task.cancel()
+            self.live_task = None
+        if self.inventory is not None and self.inventory.window.winfo_exists():
+            self.inventory.close()
+        self.inventory = None
         if self.connection is not None:
             self.connection.close()
         self.connection = None
         self.roster = None
+        self.live_failed = False
         self.avatar_future = None
         self.photos.clear()
         self.key.set("")
         self.summary.set("")
         self.status.set("Disconnected.")
+        self.show_bans(())
         self.search.set("")
 
     def close(self) -> None:
         if self.ssh_task is not None:
             self.ssh_task.add_done_callback(self.close_ssh_result)
-        if self.connection is not None:
-            self.connection.close()
-        self.key.set("")
-        self.connection = None
+        self.disconnect()
         self.io.shutdown(wait=False, cancel_futures=True)
         self.window.destroy()
 
@@ -297,6 +390,13 @@ class OperatorDialog:
         selected = self.table.selection()
         return self.visible.get(selected[0]) if selected else None
 
+    def selected_ban(self) -> OperatorBan | None:
+        selected = self.ban_table.selection()
+        return self.bans.get(selected[0]) if selected else None
+
+    def can_moderate(self) -> bool:
+        return bool(self.roster and self.roster.moderation)
+
     def copy_uuid(self) -> None:
         if (player := self.selected_player()) is not None:
             self.copy_text(player.uuid)
@@ -307,15 +407,15 @@ class OperatorDialog:
         editing = not connected and not self.busy
         selected = self.selected_player() is not None
         inventory_enabled = bool(self.roster and self.roster.inventory_read)
-        for widget in (self.address_entry, self.key_entry, self.show_check, self.new_key,
-                       self.copy_hash, self.connect_button, self.ssh_button):
+        for widget in (self.key_entry, self.show_check, self.new_key, self.copy_hash, self.ssh_button):
             widget.configure(state="normal" if editing else "disabled")
         for widget, enabled in (
             (self.disconnect_button, connected and not self.busy),
-            (self.refresh_button, connected and not self.busy),
             (self.search_entry, connected),
             (self.copy_button, selected),
             (self.inventory_button, selected and inventory_enabled and not self.busy),
+            (self.unban_button, self.selected_ban() is not None and self.can_moderate()
+             and not self.busy and not self.live_failed),
         ):
             widget.configure(state="normal" if enabled else "disabled")
 
@@ -336,21 +436,25 @@ class OperatorDialog:
         self.page_status.set(f"{self.page + 1} / {pages}" if pages else "")
         self.prev_button.configure(state="normal" if self.page > 0 else "disabled")
         self.next_button.configure(state="normal" if self.page + 1 < pages else "disabled")
-        selection = self.table.selection()
-        self.table.delete(*self.table.get_children())
-        self.visible.clear()
-        self.row_photos.clear()
         offset = self.page * PAGE_SIZE
-        for index, player in enumerate(matches[offset:offset + PAGE_SIZE]):
-            self.visible[player.uuid] = player
+        current = {player.uuid: player for player in matches[offset:offset + PAGE_SIZE]}
+        removed = self.visible.keys() - current.keys()
+        if removed:
+            self.table.delete(*removed)
+            for uuid in removed:
+                self.row_photos.pop(uuid, None)
+        for index, player in enumerate(current.values()):
             image = self.photos.get(player.texture) or self.fallback
             self.row_photos[player.uuid] = image
-            self.table.insert("", "end", iid=player.uuid, image=image,
-                              values=(player.name, player.uuid, player.ping),
-                              tags=("alternate",) if index % 2 else ())
-        if selection and selection[0] in self.visible:
-            self.table.selection_set(selection[0])
-            self.table.see(selection[0])
+            values = (player.name, player.uuid, player.ping, player.mode.title() if player.mode else "—")
+            tags = ("alternate",) if index % 2 else ()
+            if self.table.exists(player.uuid):
+                self.table.item(player.uuid, image=image, values=values, tags=tags)
+            else:
+                self.table.insert("", "end", iid=player.uuid, image=image, values=values, tags=tags)
+        if tuple(current) != tuple(self.visible):
+            self.table.set_children("", *current)
+        self.visible = current
         self.update_controls()
         self.request_avatars()
 
@@ -379,53 +483,137 @@ class OperatorDialog:
             self.table.item(uuid, image=image)
         self.request_avatars()
 
+    def player_menu(self, event: tk.Event) -> None:
+        uuid = self.table.identify_row(event.y)
+        player = self.visible.get(uuid)
+        if player is None:
+            return
+        self.table.selection_set(uuid)
+        menu = self.player_actions
+        menu.delete(0, "end")
+        menu.add_command(label="Open Inventory…", command=self.view_inventory,
+                         state="normal" if self.roster and self.roster.inventory_read and not self.busy else "disabled")
+        menu.add_command(label="Copy UUID", command=self.copy_uuid)
+        menu.add_separator()
+        moderation_state = "normal" if self.can_moderate() and not self.busy and not self.live_failed else "disabled"
+        menu.add_command(label="Kick…", command=lambda: self.moderate("kick", player), state=moderation_state)
+        menu.add_command(label="Ban…", command=lambda: self.moderate("ban", player), state=moderation_state)
+        management_state = "normal" if self.can_manage() else "disabled"
+        self.mode_actions.delete(0, "end")
+        for mode in GAME_MODES:
+            self.mode_actions.add_command(label=mode, command=lambda selected=mode: self.manage("gamemode", player, selected))
+        menu.add_separator()
+        menu.add_cascade(label="Game Mode", menu=self.mode_actions, state=management_state)
+        menu.add_command(label="Teleport…", command=lambda: self.manage("teleport", player), state=management_state)
+        menu.add_command(label="Heal & Feed…", command=lambda: self.manage("heal", player), state=management_state)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def ban_menu(self, event: tk.Event) -> None:
+        uuid = self.ban_table.identify_row(event.y)
+        entry = self.bans.get(uuid)
+        if entry is None:
+            return
+        self.ban_table.selection_set(uuid)
+        menu = self.ban_actions
+        menu.delete(0, "end")
+        menu.add_command(label="Unban…", command=lambda: self.moderate("unban", entry),
+                         state="normal" if self.can_moderate() and not self.busy and not self.live_failed else "disabled")
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def moderate(self, action: str, player: OperatorPlayer | OperatorBan | None) -> None:
+        connection = self.connection
+        if connection is None or player is None or not self.can_moderate() or self.busy or self.live_failed:
+            return
+        if action == "unban":
+            if not messagebox.askyesno("Unban Player", f"Unban {player.name}?\n{player.uuid}",
+                                       parent=self.window, default=messagebox.NO):
+                return
+            reason = ""
+        else:
+            question = f"Permanently ban {player.name}?" if action == "ban" else f"Kick {player.name}?"
+            reason = simpledialog.askstring(f"{action.title()} Player",
+                                           f"{question}\n{player.uuid}\n\nReason (optional)",
+                                           parent=self.window)
+            if reason is None:
+                return
+        if self.connection is not connection:
+            return
+        self.submit_action(connection, action.title(), player.name, moderate_player, action, player.uuid, reason)
+
+    def can_manage(self) -> bool:
+        return bool(self.roster and self.roster.player_management and not self.busy and not self.live_failed)
+
+    def manage(self, action: str, player: OperatorPlayer, mode: str = "") -> None:
+        connection, roster = self.connection, self.roster
+        if connection is None or roster is None or not self.can_manage():
+            return
+        if action == "teleport":
+            choice = TeleportDialog(self.window, player, roster).result
+            if choice is None:
+                return
+            action, options = choice
+            label = "Teleport"
+        elif action == "gamemode":
+            if not messagebox.askyesno("Game Mode", f"Change {player.name}'s game mode to {mode}?",
+                                       parent=self.window, default=messagebox.NO):
+                return
+            options = {"mode": mode.upper()}
+            label = "Game Mode"
+        else:
+            if not messagebox.askyesno("Heal & Feed", f"Restore health and hunger for {player.name}?",
+                                       parent=self.window, default=messagebox.NO):
+                return
+            options = {}
+            label = "Heal & Feed"
+        if self.connection is connection:
+            self.submit_action(connection, label, player.name, manage_player, action, player.uuid, options)
+
+    def submit_action(self, connection: BridgeConnection, label: str, name: str,
+                      send: Callable[..., None], *arguments) -> None:
+        self.busy = True
+        self.status.set(f"Sending {label} for {name}…")
+        self.update_controls()
+        future = self.io.submit(send, connection, *arguments)
+        when_finished(self.window, future, lambda task: self.finish_action(label, name, task))
+
+    def finish_action(self, action: str, name: str, task: Future[None]) -> None:
+        self.busy = False
+        try:
+            task.result()
+            self.status.set(f"{action} confirmed for {name}.")
+        except (BridgeError, SSHError) as error:
+            self.status.set(str(error))
+        self.update_controls()
+        self.schedule_live(0)
+
+    def remember_exports(self, path: Path) -> None:
+        self.exports = path
+        try:
+            self.icons_setting.parent.mkdir(parents=True, exist_ok=True)
+            with atomic_text(self.icons_setting, "utf-8", None) as file:
+                file.write(str(path))
+        except OSError:
+            self.status.set("The icon folder is available for this session.")
+
     def view_inventory(self) -> None:
         player = self.selected_player()
         if (self.busy or player is None or self.connection is None
                 or self.roster is None or not self.roster.inventory_read):
             return
-        self.busy = True
-        self.status.set(f"Reading inventory for {player.name}…")
-        self.update_controls()
-        future = self.io.submit(fetch_inventory, self.connection, player.uuid)
-        when_finished(self.window, future, lambda task: self.finish_inventory(player, task))
-
-    def finish_inventory(self, player: OperatorPlayer, task: Future[tuple[InventorySlot, ...]]) -> None:
-        self.busy = False
-        self.update_controls()
-        try:
-            slots = task.result()
-        except (BridgeError, SSHError) as error:
-            self.status.set(str(error))
-            return
-        self.status.set(f"Inventory read for {player.name}.")
-        show_inventory(self.window, player, slots)
-
-
-def show_inventory(parent: tk.Toplevel, player: OperatorPlayer, slots: tuple[InventorySlot, ...]) -> None:
-    window = tk.Toplevel(parent)
-    window.title(f"Inventory — {player.name}")
-    window.transient(parent)
-    window.minsize(595, 298)
-    panel = ttk.Frame(window, padding=10)
-    panel.pack(fill="both", expand=True)
-    panel.columnconfigure(0, weight=1)
-    panel.rowconfigure(1, weight=1)
-    description = f"{player.name}  ·  {len(slots)} occupied slots  ·  Read only" if slots else f"{player.name}  ·  Empty inventory"
-    ttk.Label(panel, text=description).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
-    table = ttk.Treeview(panel, columns=("section", "slot", "item", "amount", "name"), show="headings", height=9)
-    for column, title, width in (("section", "Section", 85), ("slot", "Slot", 65), ("item", "Item", 150),
-                                 ("amount", "Count", 50), ("name", "Custom Name", 195)):
-        table.heading(column, text=title)
-        table.column(column, width=width, stretch=column in ("name", "item"), anchor="e" if column == "amount" else "w")
-    table.tag_configure("alternate", background="#f1f5f5")
-    for index, slot in enumerate(slots):
-        table.insert("", "end", values=(slot.section, slot.slot, slot.item, slot.amount, slot.name),
-                     tags=("alternate",) if index % 2 else ())
-    table.grid(row=1, column=0, sticky="nsew")
-    scrollbar = ttk.Scrollbar(panel, command=table.yview)
-    scrollbar.grid(row=1, column=1, sticky="ns")
-    table.configure(yscrollcommand=scrollbar.set)
-    ttk.Button(panel, text="Close", command=window.destroy).grid(row=2, column=0, columnspan=2, sticky="e", pady=(8, 0))
-    window.grab_set()
-    window.bind("<Escape>", lambda _event: window.destroy())
+        if self.inventory is not None and self.inventory.window.winfo_exists():
+            if self.inventory.player.uuid == player.uuid:
+                self.inventory.window.lift()
+                self.inventory.window.focus_set()
+                return
+            self.inventory.close()
+        self.inventory = InventoryWindow(
+            self.window, self.io, self.connection, player, writable=self.roster.inventory_write,
+            game_directory=self.game_directory, version=self.roster.minecraft,
+            exports=self.exports, keep_exports=self.remember_exports,
+        )

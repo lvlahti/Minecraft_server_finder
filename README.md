@@ -6,7 +6,7 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
-The Operator Panel and its server plugins are available in the preview. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.7.0-preview.2)
+Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.8.0-preview.1)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
@@ -66,7 +66,7 @@ The **History** tab stores the last 20 scan ranges, settings, and summaries on t
 
 ## Operator Panel preview
 
-**Tools → Operator Panel** connects to a server that runs **Minecraft Finder Bridge**. The panel shows the server's online roster, player UUIDs, ping, and available skin portraits. Choose **Refresh** to get a new roster. Select a player to copy their UUID or read their inventory if the server enables that permission. OpenInv and AuthMe appear under **Detected plugins** when enabled on the server.
+Open **Operator Panel** at startup or under **Tools** in Finder. The panel connects through SSH to a server that runs **Minecraft Finder Bridge**. The player list refreshes automatically and shows online players, UUIDs, ping, and available portraits. OpenInv and AuthMe appear under **Detected plugins** when enabled on the server.
 
 For **Paper 26.3**, build the bridge with JDK 25 and Maven 3.9 from the repository root. Use the resulting `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar` with your Java 25 server.
 
@@ -81,15 +81,21 @@ mvn -f operator-bridge/pom.xml clean package
 ```
 
 1. Copy the JAR for your version to the server's `plugins/` directory. When upgrading, replace the previous bridge JAR and keep `plugins/MinecraftFinderBridge/config.yml`. Start the server to let the plugin create the config on a fresh install.
-2. In the desktop panel choose **Generate Key** and **Copy Key Hash**. Paste the copied hash into `key-sha256` in the server config. Set `inventory-read: true` if this key should also allow reading the inventory of online players.
-3. Restart the server. For a remote host choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for Bridge.
+2. For a fresh setup choose **Generate Key** and **Copy Key Hash**. Paste the hash into `key-sha256` in the server config. Use `inventory-read: true` for read-only access, `inventory-write: true` to allow inventory viewing and moves, `moderation: true` for kicks and bans, and `player-management: true` for game mode, teleport, and healing. Add the desired write settings to your existing config when upgrading to Bridge 1.1.0.
+3. Restart the server. Choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for the local Bridge service.
 4. On the first SSH connection, compare the displayed server fingerprint with the fingerprint from your hosting provider or existing SSH client. Approving it saves that host key for future connections. Finder uses the authenticated SSH connection to reach Bridge on the server's loopback interface. The SSH password or key passphrase stays in memory during sign-in.
 
-**Connect URL** is available for a local bridge at `http://127.0.0.1:8765`, an existing external SSH tunnel, or a trusted HTTPS reverse proxy. An HTTPS proxy forwards the bridge's `/v1/` path and Authorization header to its loopback port. Keep authorization headers out of proxy logs.
+The key entered in Finder authorizes the configured operations on that bridge. Finder holds it in memory during the session. Use a password manager if you want to reuse the key. To rotate it, generate a new key, replace the configured hash, and restart the bridge with the server. The bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
 
-The key entered in Finder authorizes the configured read operations on that bridge. Finder holds it in memory during the session. Use a password manager if you want to reuse the key. To rotate it, generate a new key, replace the configured hash, and restart the bridge with the server. The bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
+Right-click a player to **Kick**, **Ban**, or **Open Inventory**. **Ban** adds a permanent ban to Minecraft's native profile ban list. Open the **Bans** tab and select a profile to **Unban**. Players and the visible ban list poll every two seconds after each response.
 
-Inventory viewing lists occupied hotbar, storage, armor, and off-hand slots for an online player. Editing items and managing AuthMe registrations are planned as separate operator actions with permissions of their own.
+**Game Mode** offers Survival, Creative, Adventure, and Spectator. **Teleport** sends the selected player to another online player or to X, Y, Z in a selected world. **Heal & Feed** restores health and hunger. Finder requests these actions for the selected UUID and the bridge logs actions on the server.
+
+The inventory window refreshes after each one-second interval while it is open. Drag a stack to an empty slot to move it or onto another stack to swap the two. The bridge preserves the stack data and rejects moves based on an outdated inventory or an incompatible armor slot.
+
+For the game's rendered icons, export them from your Minecraft client with [Icon Exporter](https://modrinth.com/mod/icon-exporter) and `/iconexporter export`. Finder looks for `icon-exports-x64` in the local game folder. Use **Item Icons…** in the inventory window to select a different export folder. Finder uses the matching local item texture for available flat items and shows a placeholder when artwork is unavailable. Item-specific variants use the matching base icon when available. Minecraft artwork is loaded locally at runtime.
+
+On Windows, Ctrl+C, Ctrl+V, and Ctrl+X work in editing fields with Persian and Latin keyboard layouts.
 
 ## Run and test from source
 

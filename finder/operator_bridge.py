@@ -1,4 +1,4 @@
-"""Read-only connections to an operator-installed Minecraft Finder Bridge."""
+"""Work with one operator-installed Minecraft Finder Bridge."""
 
 import asyncio
 from dataclasses import dataclass, field
@@ -9,7 +9,6 @@ from uuid import UUID
 
 import aiohttp
 from PIL import Image
-from yarl import URL
 
 from .images import MAX_PNG_BYTES, load_png
 from .operator_ssh import SSHBridge, SSHHostKeyNeeded, SSHLogin
@@ -17,11 +16,13 @@ from .protocols import plain_text
 
 KEY_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}")
 TEXTURE_PATTERN = re.compile(r"[0-9a-f]{32,64}")
-INVENTORY_AREAS = ("Hotbar", "Inventory", "Armor", "Off Hand")
+ARMOR_INDEX = {"Feet": 36, "Legs": 37, "Chest": 38, "Head": 39}
 
 
 class BridgeError(ValueError):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def bridge_key(value: str) -> str:
@@ -33,28 +34,11 @@ def bridge_key(value: str) -> str:
 
 @dataclass(frozen=True, slots=True)
 class BridgeConnection:
-    base: URL
     key: str = field(repr=False)
-    ssh: SSHBridge | None = field(default=None, repr=False)
-
-    @classmethod
-    def parse(cls, address: str, key: str) -> "BridgeConnection":
-        address = address.strip()
-        try:
-            url = URL(address)
-            if (not url.host or url.user is not None or url.password is not None or url.raw_path not in ("", "/")
-                    or "?" in address or "#" in address or any(ord(char) <= 32 for char in address)
-                    or not 1 <= (url.port or 0) <= 65535):
-                raise ValueError
-        except (ValueError, UnicodeError):
-            raise BridgeError("Enter the bridge's base URL, including its port if needed.") from None
-        if url.scheme != "https" and not (url.scheme == "http" and url.raw_host == "127.0.0.1"):
-            raise BridgeError("Use HTTPS or the local address http://127.0.0.1:8765.")
-        return cls(url, bridge_key(key))
+    ssh: SSHBridge = field(repr=False)
 
     def close(self) -> None:
-        if self.ssh is not None:
-            self.ssh.close()
+        self.ssh.close()
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +47,13 @@ class OperatorPlayer:
     uuid: str
     ping: int
     texture: str | None
+    mode: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorWorld:
+    uuid: str
+    name: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +64,18 @@ class OperatorRoster:
     inventory_read: bool
     plugins: tuple[tuple[str, str], ...]
     players: tuple[OperatorPlayer, ...]
+    inventory_write: bool = False
+    moderation: bool = False
+    player_management: bool = False
+    worlds: tuple[OperatorWorld, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class OperatorBan:
+    uuid: str
+    name: str
+    reason: str
+    expires: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,6 +85,13 @@ class InventorySlot:
     item: str
     amount: int
     name: str
+    index: int
+
+
+@dataclass(frozen=True, slots=True)
+class InventorySnapshot:
+    slots: tuple[InventorySlot, ...]
+    revision: str | None
 
 
 async def read_body(response: aiohttp.ClientResponse, limit: int) -> bytes:
@@ -93,37 +103,33 @@ async def read_body(response: aiohttp.ClientResponse, limit: int) -> bytes:
     return bytes(body)
 
 
-async def request_http(url: URL, headers: dict[str, str], limit: int) -> tuple[int, str, bytes]:
-    timeout = aiohttp.ClientTimeout(total=8)
-    try:
-        async with aiohttp.ClientSession(timeout=timeout, auto_decompress=False) as session:
-            async with session.get(url, headers=headers, allow_redirects=False) as response:
-                body = await read_body(response, limit) if response.status == 200 else b""
-                return response.status, response.content_type, body
-    except aiohttp.ClientSSLError:
-        raise BridgeError("The HTTPS certificate is invalid for this address.") from None
-    except TimeoutError:
-        raise BridgeError("The bridge did not respond in time.") from None
-    except (OSError, aiohttp.ClientError):
-        raise BridgeError("Could not reach the bridge. Check the address and whether the bridge is running.") from None
-
-
-def request_json(connection: BridgeConnection, path: str, limit: int) -> dict:
+def request_json(connection: BridgeConnection, path: str, limit: int, payload: dict | None = None) -> dict:
     headers = {"Authorization": f"Bearer {connection.key}", "Accept": "application/json", "Accept-Encoding": "identity"}
-    if connection.ssh is not None:
-        status, content_type, body = connection.ssh.get(path, headers, limit)
-    else:
-        status, content_type, body = asyncio.run(request_http(connection.base.with_path(path), headers, limit))
+    method, request_body = "GET", b""
+    if payload is not None:
+        method = "POST"
+        request_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers.update({"Content-Type": "application/json", "Content-Length": str(len(request_body))})
+    status, content_type, body = connection.ssh.request(method, path, headers, request_body, limit)
     if status == 401:
-        raise BridgeError("The bridge rejected the key. Check the configured key hash.")
+        raise BridgeError("The bridge rejected the key. Check the configured key hash.", status)
     if status == 403:
-        raise BridgeError("The operator has disabled inventory access.")
+        raise BridgeError("This operation is disabled in the server's Bridge settings.", status)
     if status == 404 and path.startswith("/v1/inventory/"):
-        raise BridgeError("The selected player has left the server.")
+        raise BridgeError("The selected player has left the server.", status)
+    if status == 404 and path in ("/v1/moderation", "/v1/player-action"):
+        raise BridgeError("The selected player, world, or ban is no longer available.", status)
+    if status == 409:
+        message = "The inventory changed before your move." if path.endswith("/move") else "The server rejected that action."
+        raise BridgeError(message, status)
+    if status == 422:
+        raise BridgeError("That item does not fit the destination slot.", status)
+    if status == 400:
+        raise BridgeError("The bridge rejected the request. Check the selected action.", status)
     if status == 503:
-        raise BridgeError("The Minecraft server is busy. Try again shortly.")
+        raise BridgeError("The Minecraft server is busy. Try again shortly.", status)
     if status != 200 or content_type != "application/json":
-        raise BridgeError("This address did not return a Minecraft Finder Bridge response.")
+        raise BridgeError("This address did not return a Minecraft Finder Bridge response.", status)
     if len(body) > limit:
         raise BridgeError("The response is too large.")
     try:
@@ -138,8 +144,7 @@ def request_json(connection: BridgeConnection, path: str, limit: int) -> dict:
 def connect_ssh(login: SSHLogin, key: str, trust_file: Path,
                 approval: SSHHostKeyNeeded | None = None) -> tuple[BridgeConnection, OperatorRoster]:
     key = bridge_key(key)
-    url = URL.build(scheme="http", host="127.0.0.1", port=login.bridge_port)
-    connection = BridgeConnection(url, key, SSHBridge.open(login, trust_file, approval))
+    connection = BridgeConnection(key, SSHBridge.open(login, trust_file, approval))
     try:
         return connection, fetch_roster(connection)
     except BaseException:
@@ -178,7 +183,11 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             texture = row.get("texture")
             if not isinstance(texture, str) or not TEXTURE_PATTERN.fullmatch(texture):
                 texture = None
-            players.append(OperatorPlayer(text_field(row["name"], 32), uid, number_field(row["ping"]), texture))
+            players.append(OperatorPlayer(text_field(row["name"], 32), uid, number_field(row["ping"]), texture,
+                                          plain_text(row.get("mode"), 12)))
+        worlds = data.get("worlds", [])
+        if not isinstance(worlds, list):
+            raise ValueError
         return OperatorRoster(
             text_field(data["server"], 64),
             text_field(data["minecraft"], 64),
@@ -186,26 +195,86 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data["inventoryRead"],
             tuple((name, text_field(data["plugins"][name], 64)) for name in ("OpenInv", "AuthMe") if name in data["plugins"]),
             tuple(sorted(players, key=lambda player: player.name.casefold())),
+            data.get("inventoryWrite") is True,
+            data.get("moderation") is True,
+            data.get("playerManagement") is True,
+            tuple(OperatorWorld(str(UUID(world["uuid"])), text_field(world["name"], 80)) for world in worlds),
         )
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
 
 
-def fetch_inventory(connection: BridgeConnection, uuid: str) -> tuple[InventorySlot, ...]:
-    player_id = str(UUID(uuid))
-    data = request_json(connection, f"/v1/inventory/{player_id}", 96 * 1024)
+def inventory_snapshot(data: dict, player_id: str) -> InventorySnapshot:
     try:
         slots = data["slots"]
         if data["uuid"] != player_id or not isinstance(slots, list) or len(slots) > 41:
             raise ValueError
-        if any(row["section"] not in INVENTORY_AREAS for row in slots):
-            raise ValueError
-        return tuple(InventorySlot(
-            row["section"], text_field(row["slot"], 16), text_field(row["item"], 96),
-            number_field(row["amount"], 1), plain_text(row.get("name"), 160),
-        ) for row in slots)
-    except (KeyError, TypeError, ValueError):
+        revision = str(UUID(data["revision"])) if data.get("revision") else None
+        occupied = {}
+        for row in slots:
+            section = row["section"]
+            slot = text_field(row["slot"], 16)
+            if section in ("Hotbar", "Inventory"):
+                index = int(slot) - 1
+                expected = range(0, 9) if section == "Hotbar" else range(9, 36)
+                if index not in expected:
+                    raise ValueError
+            elif section == "Armor":
+                index = ARMOR_INDEX[slot]
+            elif section == "Off Hand":
+                index = 40
+            else:
+                raise ValueError
+            if index in occupied or ("index" in row and number_field(row["index"]) != index):
+                raise ValueError
+            occupied[index] = InventorySlot(section, slot, text_field(row["item"], 128),
+                                            number_field(row["amount"], 1), plain_text(row.get("name"), 160), index)
+        return InventorySnapshot(tuple(occupied.values()), revision)
+    except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid inventory.") from None
+
+
+def fetch_inventory(connection: BridgeConnection, uuid: str) -> InventorySnapshot:
+    player_id = str(UUID(uuid))
+    data = request_json(connection, f"/v1/inventory/{player_id}", 96 * 1024)
+    return inventory_snapshot(data, player_id)
+
+
+def move_inventory(connection: BridgeConnection, uuid: str, revision: str, source: int, target: int) -> InventorySnapshot:
+    player_id = str(UUID(uuid))
+    payload = {"revision": str(UUID(revision)), "from": source, "to": target}
+    data = request_json(connection, f"/v1/inventory/{player_id}/move", 96 * 1024, payload)
+    return inventory_snapshot(data, player_id)
+
+
+def fetch_bans(connection: BridgeConnection) -> tuple[OperatorBan, ...]:
+    data = request_json(connection, "/v1/bans", 2 * 1024 * 1024)
+    try:
+        if not isinstance(data["bans"], list):
+            raise ValueError
+        entries = {}
+        for row in data["bans"]:
+            player_id = str(UUID(row["uuid"]))
+            entries[player_id] = OperatorBan(player_id, plain_text(row.get("name"), 32) or player_id,
+                                             plain_text(row.get("reason"), 240), plain_text(row.get("expires"), 40))
+        return tuple(sorted(entries.values(), key=lambda entry: entry.name.casefold()))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise BridgeError("The bridge returned an invalid ban list.") from None
+
+
+def moderate_player(connection: BridgeConnection, action: str, uuid: str, reason: str = "") -> None:
+    send_player_action(connection, "/v1/moderation", uuid, {"action": action, "reason": plain_text(reason, 200)})
+
+
+def manage_player(connection: BridgeConnection, action: str, uuid: str, options: dict) -> None:
+    send_player_action(connection, "/v1/player-action", uuid, {"action": action, **options})
+
+
+def send_player_action(connection: BridgeConnection, route: str, uuid: str, options: dict) -> None:
+    player_id = str(UUID(uuid))
+    reply = request_json(connection, route, 2048, {**options, "uuid": player_id})
+    if reply.get("uuid") != player_id:
+        raise BridgeError("The bridge returned an invalid player action response.")
 
 
 def skin_head(png: bytes) -> Image.Image | None:

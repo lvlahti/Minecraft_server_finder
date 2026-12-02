@@ -70,7 +70,42 @@ final class BridgeHttpTest {
     void operatorCanDisableInventoryWithoutDisablingRoster() throws Exception {
         try (var server = new BridgeHttp(0, BridgeHttp.digest(KEY), BridgeHttpTest::roster, null)) {
             assertEquals(403, request(server, "GET", "/v1/inventory/" + PLAYER, KEY).statusCode());
+            assertEquals(403, request(server, "GET", "/v1/bans", KEY).statusCode());
+            assertEquals(403, request(server, "POST", "/v1/moderation", KEY, "{}").statusCode());
+            assertEquals(403, request(server, "POST", "/v1/player-action", KEY, "{}").statusCode());
+            assertEquals(403, request(server, "POST", "/v1/inventory/" + PLAYER + "/move", KEY, "{}").statusCode());
             assertEquals(200, request(server, "GET", "/v1/players", KEY).statusCode());
+        }
+    }
+
+    @Test
+    void writesRequireAnAuthenticatedJsonPostToAnEnabledRoute() throws Exception {
+        var writes = new AtomicInteger();
+        var operations = new BridgeHttp.Operations(BridgeHttpTest::roster, null, BridgeHttpTest::roster,
+                body -> {
+                    assertEquals(PLAYER.toString(), body.get("uuid").getAsString());
+                    writes.incrementAndGet();
+                    return roster();
+                }, (id, body) -> {
+                    assertEquals(PLAYER, id);
+                    assertEquals(1, body.get("to").getAsInt());
+                    throw new BridgeHttp.Failure(409);
+                }, body -> {
+                    assertEquals("gamemode", body.get("action").getAsString());
+                    return roster();
+                });
+        try (var server = new BridgeHttp(0, BridgeHttp.digest(KEY), operations)) {
+            String action = "{\"action\":\"ban\",\"uuid\":\"" + PLAYER + "\"}";
+            assertEquals(401, request(server, "POST", "/v1/moderation", null, action).statusCode());
+            assertEquals(405, request(server, "GET", "/v1/moderation", KEY).statusCode());
+            assertEquals(400, request(server, "POST", "/v1/moderation", KEY, "[{}]").statusCode());
+            assertEquals(400, request(server, "POST", "/v1/moderation", KEY, " ".repeat(4097)).statusCode());
+            assertEquals(0, writes.get());
+            assertEquals(200, request(server, "POST", "/v1/moderation", KEY, action).statusCode());
+            assertEquals(1, writes.get());
+            assertEquals(200, request(server, "GET", "/v1/bans", KEY).statusCode());
+            assertEquals(409, request(server, "POST", "/v1/inventory/" + PLAYER + "/move", KEY, "{\"to\":1}").statusCode());
+            assertEquals(200, request(server, "POST", "/v1/player-action", KEY, "{\"action\":\"gamemode\"}").statusCode());
         }
     }
 
@@ -90,9 +125,18 @@ final class BridgeHttpTest {
     }
 
     private HttpResponse<String> request(BridgeHttp server, String method, String path, String key) throws Exception {
+        return request(server, method, path, key, null);
+    }
+
+    private HttpResponse<String> request(BridgeHttp server, String method, String path, String key,
+                                         String body) throws Exception {
         var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.port() + path))
-                .timeout(Duration.ofSeconds(4))
-                .method(method, HttpRequest.BodyPublishers.noBody());
+                .timeout(Duration.ofSeconds(4));
+        if (body == null) {
+            request.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            request.method(method, HttpRequest.BodyPublishers.ofString(body)).header("Content-Type", "application/json");
+        }
         if (key != null) {
             request.header("Authorization", "Bearer " + key);
         }

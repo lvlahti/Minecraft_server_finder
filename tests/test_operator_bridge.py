@@ -1,59 +1,28 @@
-from contextlib import contextmanager
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
 import json
-from threading import Thread
 import unittest
+from unittest.mock import Mock
 
 from PIL import Image
 
-from finder.operator_bridge import BridgeConnection, BridgeError, fetch_inventory, fetch_roster, skin_head
+from finder.operator_bridge import BridgeConnection, BridgeError, bridge_key, fetch_inventory, fetch_roster, move_inventory, skin_head
 
 KEY = "k" * 43
 PLAYER = "5d652f5c-7dc5-4617-8874-c268b94db709"
 
 
-@contextmanager
-def bridge_fixture(routes):
-    seen = []
-
-    class FixtureHandler(BaseHTTPRequestHandler):
-        def do_GET(self):
-            seen.append((self.path, self.headers.get("Authorization")))
-            status, payload, headers = routes[self.path]
-            data = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            for name, value in headers.items():
-                self.send_header(name, value)
-            self.end_headers()
-            self.wfile.write(data)
-
-        def log_message(self, _format, *_args):
-            pass
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler) as server:
-        thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02})
-        thread.start()
-        try:
-            yield BridgeConnection.parse(f"http://127.0.0.1:{server.server_port}", KEY), seen
-        finally:
-            server.shutdown()
-            thread.join()
+def bridge_fixture(payload, status=200):
+    channel = Mock()
+    channel.request.return_value = (status, "application/json", json.dumps(payload).encode("utf-8"))
+    return BridgeConnection(KEY, channel)
 
 
 class OperatorBridgeTest(unittest.TestCase):
-    def test_connection_uses_only_verified_https_or_an_exact_loopback_url(self):
-        connection = BridgeConnection.parse("https://bridge.example.test:8443/", KEY)
-        self.assertNotIn(KEY, repr(connection))
-        for address in (
-            "http://bridge.example.test", "http://localhost:8765", "http://127.0.0.2:8765",
-            "https://user@bridge.example.test", "https://bridge.example.test/player",
-            "https://bridge.example.test/?key=x", "https://bridge.example.test:0",
-        ):
-            with self.subTest(address=address), self.assertRaises(BridgeError):
-                BridgeConnection.parse(address, KEY)
+    def test_bridge_key_stays_out_of_connection_representation(self):
+        self.assertNotIn(KEY, repr(bridge_fixture({})))
+        self.assertEqual(bridge_key(f"  {KEY} "), KEY)
+        with self.assertRaises(BridgeError):
+            bridge_key(KEY[:-1] + " ")
 
     def test_roster_keeps_server_uuids_and_drops_arbitrary_skin_urls(self):
         data = {
@@ -61,22 +30,22 @@ class OperatorBridgeTest(unittest.TestCase):
             "plugins": {"OpenInv": "5.3.0"},
             "players": [{"name": "Miner", "uuid": PLAYER, "ping": 32, "texture": "https://example.test/avatar.png"}],
         }
-        with bridge_fixture({"/v1/players": (200, data, {})}) as (connection, seen):
-            roster = fetch_roster(connection)
-            self.assertTrue(roster.inventory_read)
-            self.assertEqual(roster.plugins, (("OpenInv", "5.3.0"),))
-            self.assertEqual(roster.players[0].uuid, PLAYER)
-            self.assertIsNone(roster.players[0].texture)
-            self.assertEqual(seen, [("/v1/players", f"Bearer {KEY}")])
+        connection = bridge_fixture(data)
+        roster = fetch_roster(connection)
+        self.assertTrue(roster.inventory_read)
+        self.assertFalse(roster.inventory_write)
+        self.assertFalse(roster.moderation)
+        self.assertEqual(roster.plugins, (("OpenInv", "5.3.0"),))
+        self.assertEqual(roster.players[0].uuid, PLAYER)
+        self.assertIsNone(roster.players[0].texture)
+        method, path, headers, body, _ = connection.ssh.request.call_args.args
+        self.assertEqual((method, path, headers["Authorization"], body), ("GET", "/v1/players", f"Bearer {KEY}", b""))
 
     def test_authentication_key_is_never_forwarded_to_a_redirect(self):
-        with bridge_fixture({"/another-server": (200, {}, {})}) as (other, redirected):
-            url = str(other.base.with_path("/another-server"))
-            with bridge_fixture({"/v1/players": (307, {}, {"Location": url})}) as (connection, original):
-                with self.assertRaisesRegex(BridgeError, "did not return"):
-                    fetch_roster(connection)
-            self.assertEqual(original, [("/v1/players", f"Bearer {KEY}")])
-            self.assertEqual(redirected, [])
+        connection = bridge_fixture({}, status=307)
+        with self.assertRaisesRegex(BridgeError, "did not return"):
+            fetch_roster(connection)
+        connection.ssh.request.assert_called_once()
 
     def test_inventory_request_uses_the_selected_uuid_and_preserves_item_counts(self):
         data = {
@@ -85,14 +54,24 @@ class OperatorBridgeTest(unittest.TestCase):
             ],
         }
         path = f"/v1/inventory/{PLAYER}"
-        with bridge_fixture({path: (200, data, {})}) as (connection, seen):
-            item, = fetch_inventory(connection, PLAYER)
-            self.assertEqual((item.section, item.item, item.amount, item.name), ("Hotbar", "minecraft:bread", 4, "Food"))
-            self.assertEqual(seen, [(path, f"Bearer {KEY}")])
+        connection = bridge_fixture(data)
+        item, = fetch_inventory(connection, PLAYER).slots
+        self.assertEqual((item.section, item.item, item.amount, item.name, item.index), ("Hotbar", "minecraft:bread", 4, "Food", 0))
+        self.assertEqual(connection.ssh.request.call_args.args[:2], ("GET", path))
         data["uuid"] = "fe916e36-9034-4475-b769-3e42940716cf"
-        with bridge_fixture({path: (200, data, {})}) as (connection, _):
-            with self.assertRaisesRegex(BridgeError, "invalid inventory"):
-                fetch_inventory(connection, PLAYER)
+        with self.assertRaisesRegex(BridgeError, "invalid inventory"):
+            fetch_inventory(bridge_fixture(data), PLAYER)
+
+    def test_move_sends_observed_revision_and_refuses_a_stale_snapshot(self):
+        revision = "fe916e36-9034-4475-b769-3e42940716cf"
+        connection = bridge_fixture({}, status=409)
+        with self.assertRaisesRegex(BridgeError, "inventory changed"):
+            move_inventory(connection, PLAYER, revision, 3, 1)
+        method, path, headers, body, _ = connection.ssh.request.call_args.args
+        self.assertEqual((method, path), ("POST", f"/v1/inventory/{PLAYER}/move"))
+        self.assertEqual(int(headers["Content-Length"]), len(body))
+        self.assertEqual(json.loads(body), {"revision": revision, "from": 3, "to": 1})
+        connection.ssh.request.assert_called_once()
 
     def test_skin_head_crops_the_face_and_its_overlay(self):
         texture = Image.new("RGBA", (64, 64))

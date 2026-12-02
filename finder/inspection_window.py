@@ -65,7 +65,7 @@ class PlayersDialog:
         self.copy_button.pack(side="left", padx=(5, 0))
         ttk.Button(controls, text="Close", command=self.window.destroy).pack(side="right")
         ttk.Label(panel, textvariable=self.status, wraplength=445).grid(row=5, column=0, sticky="ew", pady=(5, 0))
-        self.table.bind("<Control-c>", lambda _: self.copy())
+        self.table.bind("<<Copy>>", lambda _: self.copy())
         self.search.trace_add("write", self.render)
         self.render()
         self.window.grab_set()

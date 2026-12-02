@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.8.0-preview.1
+
+- Choose Minecraft Server Finder or Operator Panel at startup. Operator Panel connects over SSH and keeps player, ban, and open inventory views updated.
+- Added confirmed kick, ban, and unban actions and a live slot editor with drag-and-drop swaps. Bridge 1.1.0 enables each write permission through its server configuration.
+- Added Game Mode, teleport to players or coordinates, and Heal & Feed in the player context menu.
+- Item icons can come from a Minecraft client render export or local client textures. Added Windows copy, paste, and cut shortcuts for Persian keyboard layouts.
+
 ## v1.7.0-preview.2
 
 - Added a preview of Operator Panel and its companion Java server plugin. A server operator can pair the panel with a server to view the online roster, UUIDs, player portraits, ping, and optionally read a selected player's inventory.

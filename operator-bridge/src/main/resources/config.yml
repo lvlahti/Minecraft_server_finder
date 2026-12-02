@@ -3,3 +3,8 @@
 key-sha256: ''
 port: 8765
 inventory-read: false
+# Enable inventory moves and native profile moderation for this bridge key as needed.
+inventory-write: false
+moderation: false
+# Allow changing game mode, teleporting, and healing online players.
+player-management: false

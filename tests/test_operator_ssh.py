@@ -6,15 +6,20 @@ import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
+from uuid import uuid4
 
 import paramiko
 
-from finder.operator_bridge import BridgeError, connect_ssh, fetch_inventory
+from finder.operator_bridge import (
+    BridgeError, connect_ssh, fetch_bans, fetch_inventory, fetch_roster, manage_player, moderate_player, move_inventory,
+)
 from finder.operator_ssh import PASSWORD, SSHError, SSHHostKeyNeeded, SSHLogin
 
 BRIDGE_KEY = "t" * 43
 SSH_PASSWORD = "test-only-password"
 PLAYER = "5d652f5c-7dc5-4617-8874-c268b94db709"
+OTHER_PLAYER = "fe916e36-9034-4475-b769-3e42940716cf"
+WORLD = "55f60045-d30c-4458-8818-ea387e524b07"
 BRIDGE_PORT = 7676
 
 
@@ -24,6 +29,14 @@ class FixtureSSHServer(paramiko.ServerInterface):
         self.auth_attempts = 0
         self.destinations: list[tuple[str, int]] = []
         self.requests: list[str] = []
+        self.ping = 8
+        self.online = True
+        self.ban = None
+        self.index = 0
+        self.revision = str(uuid4())
+        self.mode = "SURVIVAL"
+        self.extra_player = False
+        self.actions = []
 
     def check_auth_password(self, username, password):
         self.auth_attempts += 1
@@ -41,17 +54,47 @@ class FixtureSSHServer(paramiko.ServerInterface):
         with channel.makefile("rb") as incoming:
             method, path, _ = incoming.readline().decode("ascii").strip().split(" ")
             headers = parse_headers(incoming)
+            length = int(headers.get("Content-Length", "0"))
+            args = json.loads(incoming.read(length)) if length else {}
         self.requests.append(f"{method} {path}")
         if headers["Authorization"] != f"Bearer {BRIDGE_KEY}":
             channel.sendall(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             return
-        if path == f"/v1/inventory/{PLAYER}":
-            data = {"uuid": PLAYER, "slots": [{"section": "Hotbar", "slot": "1", "item": "minecraft:bread", "amount": 4}]}
+        if path == "/v1/bans":
+            data = {"bans": [self.ban] if self.ban else []}
+        elif path == "/v1/moderation" and method == "POST" and args["uuid"] == PLAYER:
+            if args["action"] == "ban":
+                self.ban = {"uuid": PLAYER, "name": "Miner", "reason": args["reason"]}
+            if args["action"] == "unban":
+                self.ban = None
+            else:
+                self.online = False
+            data = {"uuid": PLAYER}
+        elif path == "/v1/player-action" and method == "POST" and args["uuid"] == PLAYER:
+            self.actions.append(args)
+            if args["action"] == "gamemode":
+                self.mode = args["mode"]
+            data = {"uuid": PLAYER}
+        elif path.startswith(f"/v1/inventory/{PLAYER}"):
+            if method == "POST":
+                if args["revision"] != self.revision or args["from"] != self.index:
+                    channel.sendall(b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    return
+                self.index = args["to"]
+                self.revision = str(uuid4())
+            data = {"uuid": PLAYER, "revision": self.revision, "slots": [
+                {"section": "Hotbar", "slot": str(self.index + 1), "index": self.index,
+                 "item": "minecraft:bread", "amount": 4}
+            ]}
         else:
             data = {
                 "server": "Purpur", "minecraft": "26.3", "maxPlayers": 20, "inventoryRead": True,
-                "plugins": {}, "players": [{"name": "Miner", "uuid": PLAYER, "ping": 8}],
+                "inventoryWrite": True, "moderation": True, "playerManagement": True, "plugins": {},
+                "worlds": [{"uuid": WORLD, "name": "world"}],
+                "players": [{"name": "Miner", "uuid": PLAYER, "ping": self.ping, "mode": self.mode}] if self.online else [],
             }
+            if self.extra_player:
+                data["players"].append({"name": "Visitor", "uuid": OTHER_PLAYER, "ping": 22, "mode": "CREATIVE"})
         body = json.dumps({"protocol": 1, **data}).encode("ascii")
         response = (
             f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
@@ -110,7 +153,7 @@ class OperatorSSHTest(unittest.TestCase):
             connection, roster = connect_ssh(login, BRIDGE_KEY, trust, first.exception)
             try:
                 self.assertEqual(roster.players[0].uuid, PLAYER)
-                self.assertEqual(fetch_inventory(connection, PLAYER)[0].amount, 4)
+                self.assertEqual(fetch_inventory(connection, PLAYER).slots[0].amount, 4)
                 self.assertEqual(stub.destinations, [("127.0.0.1", BRIDGE_PORT)] * 2)
                 self.assertEqual(stub.requests, ["GET /v1/players", f"GET /v1/inventory/{PLAYER}"])
                 self.assertNotIn(SSH_PASSWORD, trust.read_text())
@@ -133,3 +176,51 @@ class OperatorSSHTest(unittest.TestCase):
             with self.assertRaisesRegex(SSHError, "key has changed"):
                 connect_ssh(login, BRIDGE_KEY, trust)
             self.assertEqual(stub.auth_attempts, 0)
+
+    def test_mutations_through_ssh_use_selected_uuid_and_confirm_with_reads(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            trust = Path(directory) / "known-hosts"
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_KEY, trust)
+            connection, roster = connect_ssh(login, BRIDGE_KEY, trust, first.exception)
+            try:
+                self.assertTrue(roster.inventory_write and roster.moderation)
+                before = fetch_inventory(connection, PLAYER)
+                after = move_inventory(connection, PLAYER, before.revision, 0, 1)
+                self.assertEqual((after.slots[0].index, after.slots[0].amount), (1, 4))
+                with self.assertRaisesRegex(BridgeError, "inventory changed"):
+                    move_inventory(connection, PLAYER, before.revision, 0, 2)
+                self.assertEqual(stub.index, 1)
+                moderate_player(connection, "kick", PLAYER)
+                self.assertFalse(fetch_roster(connection).players)
+                stub.online = True
+                moderate_player(connection, "ban", PLAYER, "دلیل آزمایشی")
+                self.assertEqual(fetch_bans(connection)[0].reason, "دلیل آزمایشی")
+                moderate_player(connection, "unban", PLAYER)
+                self.assertEqual(fetch_bans(connection), ())
+            finally:
+                connection.close()
+
+    def test_player_management_uses_uuid_world_and_typed_coordinates(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            trust = Path(directory) / "known-hosts"
+            stub.extra_player = True
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_KEY, trust)
+            connection, roster = connect_ssh(login, BRIDGE_KEY, trust, first.exception)
+            try:
+                self.assertTrue(roster.player_management)
+                self.assertEqual(roster.worlds[0].uuid, WORLD)
+                manage_player(connection, "gamemode", PLAYER, {"mode": "CREATIVE"})
+                self.assertEqual(fetch_roster(connection).players[0].mode, "CREATIVE")
+                manage_player(connection, "teleport-player", PLAYER, {"target": OTHER_PLAYER})
+                manage_player(connection, "teleport-coordinate", PLAYER, {"world": WORLD, "x": 22.5, "y": 72, "z": -1.5})
+                manage_player(connection, "heal", PLAYER, {})
+                self.assertEqual(stub.actions, [
+                    {"action": "gamemode", "uuid": PLAYER, "mode": "CREATIVE"},
+                    {"action": "teleport-player", "uuid": PLAYER, "target": OTHER_PLAYER},
+                    {"action": "teleport-coordinate", "uuid": PLAYER, "world": WORLD, "x": 22.5, "y": 72, "z": -1.5},
+                    {"action": "heal", "uuid": PLAYER},
+                ])
+            finally:
+                connection.close()

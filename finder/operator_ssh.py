@@ -142,7 +142,8 @@ class SSHBridge:
             if not ready:
                 client.close()
 
-    def get(self, path: str, headers: dict[str, str], limit: int) -> tuple[int, str, bytes]:
+    def request(self, method: str, path: str, headers: dict[str, str], body: bytes,
+                limit: int) -> tuple[int, str, bytes]:
         transport = self.client.get_transport()
         if transport is None or not transport.is_active():
             raise SSHError("The SSH session closed. Disconnect and connect again.")
@@ -161,12 +162,12 @@ class SSHBridge:
             timer.start()
             try:
                 request = (
-                    f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.bridge_port}\r\n"
+                    f"{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{self.bridge_port}\r\n"
                     + "".join(f"{name}: {value}\r\n" for name, value in headers.items())
                     + "Connection: close\r\n\r\n"
                 )
-                channel.sendall(request.encode("ascii"))
-                with HTTPResponse(channel, method="GET") as response:
+                channel.sendall(request.encode("ascii") + body)
+                with HTTPResponse(channel, method=method) as response:
                     response.begin()
                     body = response.read(limit + 1) if response.status == 200 else b""
                     return response.status, response.headers.get_content_type(), body

@@ -133,7 +133,7 @@ class FinderWindow:
         root.geometry(f"{width}x{height}+{left}+{top}")
         root.configure(background=FACE)
         root.protocol("WM_DELETE_WINDOW", self.close)
-        self.configure_styles()
+        self.configure_styles(root, self.compact)
         self.game_directory = tk.StringVar(master=root, value=str(default_game_directory()))
 
         self.first_ip = tk.StringVar(value="127.0.0.1")
@@ -186,15 +186,16 @@ class FinderWindow:
         root.minsize(min(820, width), min(root.winfo_reqheight(), height))
         self.poll_id = root.after(120, self.poll)
 
-    def configure_styles(self) -> None:
+    @staticmethod
+    def configure_styles(root: tk.Tk, compact: bool) -> None:
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-            font.nametofont(name, root=self.root).configure(family="Tahoma", size=9)
-        style = ttk.Style(self.root)
+            font.nametofont(name, root=root).configure(family="Tahoma", size=9)
+        style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(".", background=FACE, foreground=TEXT, bordercolor=SHADOW,
                         lightcolor=LIGHT, darkcolor=SHADOW, troughcolor=FACE)
-        style.configure("TButton", padding=(9, 3 if self.compact else 4), relief="raised")
-        style.configure("TEntry", fieldbackground="white", padding=1 if self.compact else 4)
+        style.configure("TButton", padding=(9, 3 if compact else 4), relief="raised")
+        style.configure("TEntry", fieldbackground="white", padding=1 if compact else 4)
         style.map("TEntry", fieldbackground=[("disabled", "#e2e5e4"), ("readonly", "#f1f3f2")])
         style.map("TButton", background=[("pressed", "#b1b9bb"), ("active", "#dce1e1")])
         style.configure("TLabelframe", relief="groove")
@@ -362,7 +363,7 @@ class FinderWindow:
         self.table.bind("<Double-1>", self.copy_row)
         self.table.bind("<ButtonRelease-1>", self.open_result_cell)
         self.table.bind("<Motion>", self.result_cursor)
-        self.table.bind("<Control-c>", lambda _: self.copy_server())
+        self.table.bind("<<Copy>>", lambda _: self.copy_server())
         for name, label, _, _ in RESULT_COLUMNS:
             if name in SORT_KEYS:
                 self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
@@ -825,7 +826,8 @@ class FinderWindow:
         server = self.results.get(row or self.focused_server_row())
         if self.operator_dialog is None or not self.operator_dialog.window.winfo_exists():
             defaults = self.operator_dialog.ssh_defaults if self.operator_dialog is not None else SSHLogin()
-            self.operator_dialog = OperatorDialog(self.root, self.history_path.with_name("operator-known-hosts"), defaults)
+            self.operator_dialog = OperatorDialog(self.root, self.history_path.with_name("operator-known-hosts"), defaults,
+                                                  game_directory=Path(self.game_directory.get()))
         else:
             self.operator_dialog.window.deiconify()
             self.operator_dialog.window.lift()

@@ -2,5 +2,5 @@ name: MinecraftFinderBridge
 main: io.github.lvlahti.finderbridge.FinderBridge
 version: '${project.version}'
 api-version: '${bridge.api-version}'
-description: Read-only player and inventory data for Minecraft Server Finder
+description: Live players, inventory, and moderation for Minecraft Server Finder
 softdepend: [OpenInv, AuthMe]
