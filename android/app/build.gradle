@@ -1,0 +1,83 @@
+plugins {
+    id 'com.android.application' version '8.13.2'
+    id 'com.chaquo.python' version '17.2.0'
+}
+
+android {
+    namespace 'io.github.lvlahti.finder'
+    compileSdk 35
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    defaultConfig {
+        applicationId 'io.github.lvlahti.finder'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.12.0-preview.1'
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+    }
+
+    signingConfigs {
+        if (System.getenv('FINDER_ANDROID_KEYSTORE')) {
+            release {
+                storeFile file(System.getenv('FINDER_ANDROID_KEYSTORE'))
+                storePassword System.getenv('FINDER_ANDROID_KEYSTORE_PASSWORD')
+                keyAlias 'minecraft-finder'
+                keyPassword System.getenv('FINDER_ANDROID_KEYSTORE_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (signingConfigs.findByName('release')) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+def shared = layout.buildDirectory.dir('sharedPython')
+def copySharedPython = tasks.register('copySharedPython', Sync) {
+    from(rootProject.file('../finder')) {
+        into 'finder'
+        include '__init__.py', 'models.py', 'protocols.py', 'scanner.py', 'usage.py', 'storage.py'
+        include 'results.py', 'snapshots.py', 'library.py', 'images.py', 'inspection.py', 'monitoring.py'
+        include 'minecraft.py', 'operator_bridge.py', 'operator_ssh.py', 'item_icons.py'
+    }
+    into shared
+}
+
+chaquopy {
+    defaultConfig {
+        version = '3.13'
+        pip {
+            install 'aiohttp>=3.12,<4'
+            install 'dnspython>=2.7,<3'
+            install 'filelock>=3.16,<5'
+            install 'Pillow>=11.0,<14'
+            install 'paramiko==5.1.0'
+            install 'PyNBT==3.2.0'
+            install './mutf8-portable'
+        }
+    }
+    sourceSets {
+        getByName('main') {
+            srcDir shared.get().asFile
+        }
+    }
+}
+
+tasks.configureEach {
+    if (name == 'preBuild' || name.endsWith('PythonSources')) {
+        dependsOn copySharedPython
+    }
+}
+
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+}
