@@ -1,0 +1,5 @@
+# Copy the SHA-256 hash from Tools → Operator Panel → Copy Key Hash.
+# A blank key hash leaves the bridge turned off.
+key-sha256: ''
+port: 8765
+inventory-read: false

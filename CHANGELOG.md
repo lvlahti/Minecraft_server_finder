@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.7.0-preview.2
+
+- Added a preview of Operator Panel and its companion Java server plugin. A server operator can pair the panel with a server to view the online roster, UUIDs, player portraits, ping, and optionally read a selected player's inventory.
+- The bridge reports the versions of enabled OpenInv and AuthMe plugins.
+- Added a dedicated bridge build for Paper 26.3 on Java 25.
+- Added **Connect via SSH** in Operator Panel for remote bridges. A selected result fills in the SSH host and Finder opens the encrypted connection on request.
+
 ## v1.6.0
 
 - Added live search and filters across full scans, favorites, tags, notes, and indicators for servers saved in Java.

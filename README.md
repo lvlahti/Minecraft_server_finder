@@ -6,6 +6,8 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
+The Operator Panel and its server plugins are available in the preview. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.7.0-preview.2)
+
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
 3. Choose **Start**. **Live** displays new results as they arrive. **Pause** lets current checks finish and holds the remaining IPs until you resume. **Stop** cancels the remaining checks and keeps all results collected so far.
@@ -62,6 +64,33 @@ Select one row, edit its name or address, and choose **Save Edit**. Use the addr
 
 The **History** tab stores the last 20 scan ranges, settings, and summaries on this computer. Select a scan and choose **Use settings** to load its configuration. CSV is the way to save the full server list. The history database is at `%LOCALAPPDATA%\Minecraft Server Finder\history.sqlite3`.
 
+## Operator Panel preview
+
+**Tools → Operator Panel** connects to a server that runs **Minecraft Finder Bridge**. The panel shows the server's online roster, player UUIDs, ping, and available skin portraits. Choose **Refresh** to get a new roster. Select a player to copy their UUID or read their inventory if the server enables that permission. OpenInv and AuthMe appear under **Detected plugins** when enabled on the server.
+
+For **Paper 26.3**, build the bridge with JDK 25 and Maven 3.9 from the repository root. Use the resulting `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar` with your Java 25 server.
+
+```powershell
+mvn -f operator-bridge/pom.xml -Ppaper-26-3 clean package
+```
+
+For **Paper or Spigot 1.21.11**, build `operator-bridge/target/Minecraft-Finder-Bridge.jar` with JDK 21.
+
+```powershell
+mvn -f operator-bridge/pom.xml clean package
+```
+
+1. Copy the JAR for your version to the server's `plugins/` directory. When upgrading, replace the previous bridge JAR and keep `plugins/MinecraftFinderBridge/config.yml`. Start the server to let the plugin create the config on a fresh install.
+2. In the desktop panel choose **Generate Key** and **Copy Key Hash**. Paste the copied hash into `key-sha256` in the server config. Set `inventory-read: true` if this key should also allow reading the inventory of online players.
+3. Restart the server. For a remote host choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for Bridge.
+4. On the first SSH connection, compare the displayed server fingerprint with the fingerprint from your hosting provider or existing SSH client. Approving it saves that host key for future connections. Finder uses the authenticated SSH connection to reach Bridge on the server's loopback interface. The SSH password or key passphrase stays in memory during sign-in.
+
+**Connect URL** is available for a local bridge at `http://127.0.0.1:8765`, an existing external SSH tunnel, or a trusted HTTPS reverse proxy. An HTTPS proxy forwards the bridge's `/v1/` path and Authorization header to its loopback port. Keep authorization headers out of proxy logs.
+
+The key entered in Finder authorizes the configured read operations on that bridge. Finder holds it in memory during the session. Use a password manager if you want to reuse the key. To rotate it, generate a new key, replace the configured hash, and restart the bridge with the server. The bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
+
+Inventory viewing lists occupied hotbar, storage, armor, and off-hand slots for an online player. Editing items and managing AuthMe registrations are planned as separate operator actions with permissions of their own.
+
 ## Run and test from source
 
 Install 64-bit Python 3.13 for Windows with the Tcl/Tk option enabled. In PowerShell, open the repository directory and run:
@@ -87,7 +116,7 @@ From the repository directory, using the environment created above:
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
   --name Minecraft-Server-Finder --icon assets/finder.ico --version-file assets/version.txt `
   --add-data "assets/finder.ico:assets" `
-  --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock --copy-metadata dnspython server_finder.py
+  --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock --copy-metadata dnspython --copy-metadata paramiko server_finder.py
 ```
 
 Open `dist\Minecraft-Server-Finder.exe` to run the portable build.

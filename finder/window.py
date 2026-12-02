@@ -30,6 +30,8 @@ from .models import (
 )
 from .monitor_window import MonitorDialog, display_time, show_alert
 from .monitoring import Monitor
+from .operator_ssh import SSHLogin
+from .operator_window import OperatorDialog
 from .results import SORT_KEYS, PageKey, ResultFilters, ResultRow, ResultStore
 from .results_window import show_filters, show_notes
 from .scanner import ScanProgress, ScanSession
@@ -119,6 +121,7 @@ class FinderWindow:
         self.sent = self.received = 0
         self.next_memory_sample = 0.0
         self.monitor: Monitor | None = None
+        self.operator_dialog: OperatorDialog | None = None
 
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
@@ -236,6 +239,8 @@ class FinderWindow:
         self.tools_menu.add_command(label="Online Players…", command=self.open_players)
         self.tools_menu.add_command(label="Server Notes…", command=self.edit_server_notes)
         self.tools_menu.add_command(label="Monitoring…", command=self.monitor_result)
+        self.tools_menu.add_separator()
+        self.tools_menu.add_command(label="Operator Panel…", command=self.open_operator_panel)
         bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
 
         self.settings_menu = tk.Menu(bar, tearoff=False)
@@ -814,6 +819,20 @@ class FinderWindow:
         if not self.closing:
             SavedServersDialog(self.root, self.io, self.game_directory, self.monitor_saved)
 
+    def open_operator_panel(self, row: str = "") -> None:
+        if self.closing:
+            return
+        server = self.results.get(row or self.focused_server_row())
+        if self.operator_dialog is None or not self.operator_dialog.window.winfo_exists():
+            defaults = self.operator_dialog.ssh_defaults if self.operator_dialog is not None else SSHLogin()
+            self.operator_dialog = OperatorDialog(self.root, self.history_path.with_name("operator-known-hosts"), defaults)
+        else:
+            self.operator_dialog.window.deiconify()
+            self.operator_dialog.window.lift()
+            self.operator_dialog.window.focus_set()
+        if server is not None:
+            self.operator_dialog.suggest_ssh_host(server.ip)
+
     def result_cell(self, event: tk.Event) -> str:
         if self.table.identify_region(event.x, event.y) != "cell":
             return ""
@@ -869,6 +888,7 @@ class FinderWindow:
         menu.add_command(label="Add to Minecraft…", command=lambda: self.add_to_minecraft((row,)),
                          state="normal" if os.name == "nt" else "disabled")
         menu.add_command(label="Monitoring…", command=lambda: self.monitor_result(row))
+        menu.add_command(label="Operator Panel…", command=lambda: self.open_operator_panel(row))
         menu.add_separator()
         notes_state = "normal" if self.library else "disabled"
         label = "Remove from Favorites" if self.notes[row].favorite else "Add to Favorites"
@@ -1087,6 +1107,8 @@ class FinderWindow:
     def close(self) -> None:
         self.closing = True
         self.cancel_io.set()
+        if self.operator_dialog is not None and self.operator_dialog.window.winfo_exists():
+            self.operator_dialog.close()
         self.stop()
         self.close_if_idle()
 
