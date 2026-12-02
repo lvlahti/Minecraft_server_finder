@@ -1,0 +1,297 @@
+"""Server controls and the live player's numeric attributes."""
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from math import isfinite
+import tkinter as tk
+from tkinter import ttk
+
+from .minecraft_window import when_finished
+from .operator_bridge import (
+    BridgeConnection, BridgeError, OperatorPlayer, PlayerAttribute, ServerSettings, WorldSettings,
+    get_attributes, get_server_settings, manage_player,
+)
+from .operator_ssh import SSHError
+
+TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
+
+
+class ServerSettingsWindow:
+    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection) -> None:
+        self.io, self.connection = io, connection
+        self.snapshot: ServerSettings | None = None
+        self.timer: str | None = None
+        self.reading = False
+        self.writing = False
+        self.change_count = 0
+        self.window = tk.Toplevel(parent)
+        self.window.title("Server Settings")
+        self.window.transient(parent)
+        self.window.minsize(445, 345)
+        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.status = tk.StringVar(self.window, value="Reading server settings…")
+        self.current_rate = tk.StringVar(self.window)
+        self.rate = tk.StringVar(self.window)
+        self.world = tk.StringVar(self.window)
+        self.pvp = tk.BooleanVar(self.window)
+        self.keep_inventory = tk.BooleanVar(self.window)
+        self.weather = tk.StringVar(self.window)
+        self.difficulty = tk.StringVar(self.window)
+        self.time = tk.StringVar(self.window)
+
+        panel = ttk.Frame(self.window, padding=10)
+        panel.pack(fill="both", expand=True)
+        ticks = ttk.Labelframe(panel, text="Server ticks", padding=8)
+        ticks.pack(fill="x")
+        ttk.Label(ticks, textvariable=self.current_rate).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
+        ttk.Label(ticks, text="Tick rate").grid(row=1, column=0, padx=(0, 5))
+        self.rate_entry = ttk.Entry(ticks, textvariable=self.rate, width=10)
+        self.rate_entry.grid(row=1, column=1, padx=(0, 5))
+        self.rate_entry.bind("<Return>", lambda _event: self.apply_rate())
+        self.apply_rate_button = ttk.Button(ticks, text="Apply", command=self.apply_rate)
+        self.apply_rate_button.grid(row=1, column=2, padx=(0, 10))
+        self.freeze_button = ttk.Button(ticks, text="Freeze ticks", command=self.toggle_ticks)
+        self.freeze_button.grid(row=1, column=3)
+
+        world = ttk.Labelframe(panel, text="World", padding=8)
+        world.pack(fill="x", pady=(8, 0))
+        world.columnconfigure(1, weight=1)
+        ttk.Label(world, text="World").grid(row=0, column=0, sticky="w", padx=(0, 6))
+        self.world_box = ttk.Combobox(world, textvariable=self.world, state="readonly")
+        self.world_box.grid(row=0, column=1, columnspan=2, sticky="ew")
+        self.world_box.bind("<<ComboboxSelected>>", lambda _event: self.render())
+        self.pvp_check = ttk.Checkbutton(world, text="PvP", variable=self.pvp,
+                                        command=lambda: self.change("pvp", self.pvp.get(), True))
+        self.pvp_check.grid(row=1, column=0, sticky="w", pady=(6, 4))
+        self.keep_check = ttk.Checkbutton(world, text="Keep inventory", variable=self.keep_inventory,
+                                         command=lambda: self.change("keep-inventory", self.keep_inventory.get(), True))
+        self.keep_check.grid(row=1, column=1, sticky="w", pady=(6, 4))
+        self.weather_box = self.world_choice(world, 2, "Weather", self.weather, ("Clear", "Rain", "Thunder"),
+                                             lambda: self.change("weather", self.weather.get().lower(), True))
+        self.difficulty_box = self.world_choice(world, 3, "Difficulty", self.difficulty,
+                                                ("Peaceful", "Easy", "Normal", "Hard"),
+                                                lambda: self.change("difficulty", self.difficulty.get().upper(), True))
+        self.time_box = self.world_choice(world, 4, "Set time", self.time, tuple(TIMES), self.change_time)
+        self.current_time = ttk.Label(world)
+        self.current_time.grid(row=4, column=2, padx=(6, 0), sticky="w")
+        footer = ttk.Frame(panel)
+        footer.pack(fill="x", pady=(8, 0))
+        ttk.Button(footer, text="Close", command=self.close).pack(side="right")
+        ttk.Label(footer, textvariable=self.status, wraplength=340).pack(side="left", fill="x")
+        self.render()
+        self.poll()
+
+    def world_choice(self, parent, row, label, variable, values, on_change) -> ttk.Combobox:
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", padx=(0, 6), pady=3)
+        box = ttk.Combobox(parent, textvariable=variable, values=values, state="readonly")
+        box.grid(row=row, column=1, sticky="ew", pady=3)
+        box.bind("<<ComboboxSelected>>", lambda _event: on_change())
+        return box
+
+    def selected_world(self) -> WorldSettings | None:
+        if self.snapshot is None:
+            return None
+        return next((world for world in self.snapshot.worlds if world.name == self.world.get()), None)
+
+    def render(self) -> None:
+        snapshot = self.snapshot
+        if snapshot is not None:
+            self.current_rate.set(f"{snapshot.tick_rate:g} ticks/sec · {'Frozen' if snapshot.frozen else 'Running'}")
+            self.freeze_button.configure(text="Resume ticks" if snapshot.frozen else "Freeze ticks")
+            names = tuple(world.name for world in snapshot.worlds)
+            self.world_box.configure(values=names)
+            if names and self.world.get() not in names:
+                self.world.set(names[0])
+        selected = self.selected_world()
+        if selected is not None:
+            self.pvp.set(selected.pvp)
+            self.keep_inventory.set(selected.keep_inventory)
+            self.weather.set(selected.weather.title())
+            self.difficulty.set(selected.difficulty.title())
+            self.current_time.configure(text=f"{selected.time} ticks")
+        enabled = snapshot is not None and not self.writing
+        for widget in (self.rate_entry, self.apply_rate_button, self.freeze_button):
+            widget.configure(state="normal" if enabled else "disabled")
+        for widget in (self.world_box, self.weather_box, self.difficulty_box, self.time_box):
+            widget.configure(state="readonly" if enabled and selected is not None else "disabled")
+        for widget in (self.pvp_check, self.keep_check):
+            widget.configure(state="normal" if enabled and selected is not None else "disabled")
+
+    def poll(self) -> None:
+        self.timer = None
+        if not self.writing and not self.reading:
+            self.reading = True
+            generation = self.change_count
+            task = self.io.submit(get_server_settings, self.connection)
+            when_finished(self.window, task, lambda done: self.finish_poll(generation, done))
+        self.timer = self.window.after(2200, self.poll)
+
+    def finish_poll(self, generation: int, task: Future[ServerSettings]) -> None:
+        self.reading = False
+        if generation != self.change_count or self.writing:
+            return
+        try:
+            first = self.snapshot is None
+            self.snapshot = task.result()
+            if first:
+                self.rate.set(f"{self.snapshot.tick_rate:g}")
+                self.status.set("Live server settings")
+        except (BridgeError, SSHError) as error:
+            self.status.set(str(error))
+        self.render()
+
+    def toggle_ticks(self) -> None:
+        if self.snapshot is not None:
+            self.change("freeze-ticks", not self.snapshot.frozen)
+
+    def apply_rate(self) -> None:
+        try:
+            rate = float(self.rate.get().strip())
+        except ValueError:
+            rate = 0.0
+        if not 1 <= rate <= 10_000:
+            self.status.set("Enter a tick rate from 1 to 10,000.")
+            return
+        self.change("tick-rate", rate)
+
+    def change_time(self) -> None:
+        if self.time.get() in TIMES:
+            self.change("time", TIMES[self.time.get()], True)
+
+    def change(self, setting: str, value: str | float | bool, per_world: bool = False) -> None:
+        if self.writing or self.snapshot is None:
+            return
+        payload = {"setting": setting, "value": value}
+        if per_world:
+            world = self.selected_world()
+            if world is None:
+                return
+            payload["world"] = world.uuid
+        self.writing = True
+        self.change_count += 1
+        self.status.set("Applying setting…")
+        self.render()
+        task = self.io.submit(get_server_settings, self.connection, payload)
+        when_finished(self.window, task, self.finish_change)
+
+    def finish_change(self, task: Future[ServerSettings]) -> None:
+        self.writing = False
+        try:
+            self.snapshot = task.result()
+            self.status.set("Server setting updated.")
+        except (BridgeError, SSHError) as error:
+            self.status.set(str(error))
+        self.render()
+
+    def close(self) -> None:
+        if self.timer is not None:
+            self.window.after_cancel(self.timer)
+        self.window.destroy()
+
+
+class AttributeWindow:
+    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
+                 player: OperatorPlayer) -> None:
+        self.io, self.connection, self.player = io, connection, player
+        self.rows: dict[str, PlayerAttribute] = {}
+        self.busy = False
+        self.window = tk.Toplevel(parent)
+        self.window.title(f"Attributes — {player.name}")
+        self.window.transient(parent)
+        self.window.minsize(555, 338)
+        self.status = tk.StringVar(self.window, value="Reading attributes…")
+        self.value = tk.StringVar(self.window)
+        panel = ttk.Frame(self.window, padding=10)
+        panel.pack(fill="both", expand=True)
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(0, weight=1)
+        self.table = ttk.Treeview(panel, columns=("key", "base", "effective", "default"),
+                                  show="headings", selectmode="browse", height=10)
+        for column, label, width in (("key", "Attribute", 235), ("base", "Base", 82),
+                                      ("effective", "Effective", 92), ("default", "Default", 82)):
+            self.table.heading(column, text=label)
+            self.table.column(column, width=width, minwidth=50, anchor="w" if column == "key" else "e")
+        self.table.grid(row=0, column=0, sticky="nsew")
+        bar = ttk.Scrollbar(panel, command=self.table.yview)
+        bar.grid(row=0, column=1, sticky="ns")
+        self.table.configure(yscrollcommand=bar.set)
+        self.table.bind("<<TreeviewSelect>>", self.select)
+        tools = ttk.Frame(panel)
+        tools.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        ttk.Label(tools, text="Base value").pack(side="left", padx=(0, 6))
+        self.entry = ttk.Entry(tools, textvariable=self.value, width=12)
+        self.entry.pack(side="left")
+        self.entry.bind("<Return>", lambda _event: self.apply())
+        self.apply_button = ttk.Button(tools, text="Apply", command=self.apply)
+        self.apply_button.pack(side="left", padx=5)
+        self.reset_button = ttk.Button(tools, text="Reset", command=lambda: self.apply(reset=True))
+        self.reset_button.pack(side="left")
+        self.refresh_button = ttk.Button(tools, text="Refresh", command=self.refresh)
+        self.refresh_button.pack(side="left", padx=5)
+        ttk.Button(tools, text="Close", command=self.close).pack(side="right")
+        ttk.Label(panel, textvariable=self.status, wraplength=522).grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self.refresh()
+
+    def selected(self) -> PlayerAttribute | None:
+        selected = self.table.selection()
+        return self.rows.get(selected[0]) if selected else None
+
+    def controls(self) -> None:
+        editable = not self.busy and self.selected() is not None
+        for widget in (self.entry, self.apply_button, self.reset_button):
+            widget.configure(state="normal" if editable else "disabled")
+        self.refresh_button.configure(state="disabled" if self.busy else "normal")
+
+    def select(self, _event=None) -> None:
+        row = self.selected()
+        self.value.set(f"{row.base:.12g}" if row is not None else "")
+        self.controls()
+
+    def refresh(self) -> None:
+        if not self.busy:
+            self.busy = True
+            self.controls()
+            task = self.io.submit(get_attributes, self.connection, self.player.uuid)
+            when_finished(self.window, task, self.finished)
+
+    def apply(self, reset: bool = False) -> None:
+        row = self.selected()
+        if row is None or self.busy:
+            return
+        try:
+            value = row.default if reset else float(self.value.get().strip())
+            if not isfinite(value):
+                raise ValueError
+        except ValueError:
+            self.status.set("Enter a finite number for the base value.")
+            return
+        self.busy = True
+        self.status.set(f"Updating {row.key}…")
+        self.controls()
+
+        def update():
+            manage_player(self.connection, "attribute", self.player.uuid, {"attribute": row.key, "value": value})
+            return get_attributes(self.connection, self.player.uuid)
+
+        when_finished(self.window, self.io.submit(update), self.finished)
+
+    def finished(self, task: Future[tuple[PlayerAttribute, ...]]) -> None:
+        self.busy = False
+        try:
+            rows = task.result()
+            selection = self.table.selection()
+            self.table.delete(*self.table.get_children())
+            self.rows = {row.key: row for row in rows}
+            for row in rows:
+                self.table.insert("", "end", iid=row.key, values=(row.key, f"{row.base:.12g}",
+                                  f"{row.effective:.12g}", f"{row.default:.12g}"))
+            if selection and selection[0] in self.rows:
+                self.table.selection_set(selection[0])
+                self.table.see(selection[0])
+            self.status.set(f"{len(rows):,} attributes available")
+            self.select()
+        except (BridgeError, SSHError) as error:
+            self.status.set(str(error))
+            self.controls()
+
+    def close(self) -> None:
+        self.window.destroy()

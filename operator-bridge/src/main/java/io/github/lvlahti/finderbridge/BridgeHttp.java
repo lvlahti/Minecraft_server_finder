@@ -8,8 +8,6 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -18,17 +16,18 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
-import java.util.regex.Pattern;
 
 final class BridgeHttp implements AutoCloseable {
-    private static final Pattern AUTH = Pattern.compile("Bearer ([A-Za-z0-9_-]{43})");
     private static final String INVENTORY_PATH = "/v1/inventory/";
+    private static final String ATTRIBUTE_PATH = "/v1/attributes/";
     private static final int MAX_BODY_BYTES = 4096;
 
     record Operations(Supplier<JsonObject> roster, Function<UUID, JsonObject> inventory,
                       Supplier<JsonObject> bans, Function<JsonObject, JsonObject> moderate,
                       BiFunction<UUID, JsonObject, JsonObject> move,
-                      Function<JsonObject, JsonObject> playerAction) {}
+                      Function<JsonObject, JsonObject> playerAction,
+                      Function<UUID, JsonObject> attributes,
+                      Supplier<JsonObject> serverSettings, Function<JsonObject, JsonObject> serverAction) {}
 
     static final class Failure extends RuntimeException {
         final int status;
@@ -40,16 +39,16 @@ final class BridgeHttp implements AutoCloseable {
 
     private final HttpServer server;
     private final ThreadPoolExecutor workers;
-    private final byte[] keyHash;
+    private final BridgePassword password;
     private final Operations operations;
 
-    BridgeHttp(int port, byte[] keyHash, Supplier<JsonObject> roster,
+    BridgeHttp(int port, BridgePassword password, Supplier<JsonObject> roster,
                Function<UUID, JsonObject> inventory) throws IOException {
-        this(port, keyHash, new Operations(roster, inventory, null, null, null, null));
+        this(port, password, new Operations(roster, inventory, null, null, null, null, null, null, null));
     }
 
-    BridgeHttp(int port, byte[] keyHash, Operations operations) throws IOException {
-        this.keyHash = keyHash.clone();
+    BridgeHttp(int port, BridgePassword password, Operations operations) throws IOException {
+        this.password = password;
         this.operations = operations;
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", port), 8);
         workers = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(8));
@@ -67,16 +66,7 @@ final class BridgeHttp implements AutoCloseable {
         if (values == null || values.size() != 1) {
             return false;
         }
-        var candidate = AUTH.matcher(values.getFirst());
-        return candidate.matches() && MessageDigest.isEqual(keyHash, digest(candidate.group(1)));
-    }
-
-    static byte[] digest(String key) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(key.getBytes(StandardCharsets.US_ASCII));
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new AssertionError(impossible);
-        }
+        return password.authorizes(values.getFirst());
     }
 
     private void handle(HttpExchange request) throws IOException {
@@ -118,6 +108,18 @@ final class BridgeHttp implements AutoCloseable {
             requireMethod(request, "POST");
             return allowed(operations.playerAction()).apply(body(request));
         }
+        if (path.equals("/v1/settings")) {
+            if (request.getRequestMethod().equals("GET")) {
+                return allowed(operations.serverSettings()).get();
+            }
+            requireMethod(request, "POST");
+            return allowed(operations.serverAction()).apply(body(request));
+        }
+        if (path.startsWith(ATTRIBUTE_PATH)) {
+            requireMethod(request, "GET");
+            UUID id = uuid(path.substring(ATTRIBUTE_PATH.length()), 404);
+            return allowed(operations.attributes()).apply(id);
+        }
         if (path.startsWith(INVENTORY_PATH)) {
             String target = path.substring(INVENTORY_PATH.length());
             if (target.endsWith("/move")) {
@@ -143,6 +145,36 @@ final class BridgeHttp implements AutoCloseable {
             }
         }
         throw new Failure(errorStatus);
+    }
+
+    static String text(JsonObject request, String field, int limit) {
+        var value = request.get(field);
+        if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
+            String text = value.getAsString();
+            if (text.length() <= limit && text.codePoints().noneMatch(Character::isISOControl)) {
+                return text;
+            }
+        }
+        throw new Failure(400);
+    }
+
+    static boolean flag(JsonObject request, String field) {
+        var value = request.get(field);
+        if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isBoolean()) {
+            return value.getAsBoolean();
+        }
+        throw new Failure(400);
+    }
+
+    static double number(JsonObject request, String field) {
+        var value = request.get(field);
+        if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
+            double result = value.getAsDouble();
+            if (Double.isFinite(result)) {
+                return result;
+            }
+        }
+        throw new Failure(400);
     }
 
     private static <T> T allowed(T operation) {

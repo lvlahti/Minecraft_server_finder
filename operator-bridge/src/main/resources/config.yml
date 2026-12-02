@@ -1,10 +1,9 @@
-# Copy the SHA-256 hash from Tools → Operator Panel → Copy Key Hash.
-# A blank key hash leaves the bridge turned off.
-key-sha256: ''
+# Set the password you will enter in Finder. The bridge hashes it on startup.
+operator-password: ''
 port: 8765
-inventory-read: false
-# Enable inventory moves and native profile moderation for this bridge key as needed.
-inventory-write: false
-moderation: false
+inventory-read: true
+inventory-write: true
+moderation: true
 # Allow changing game mode, teleporting, and healing online players.
-player-management: false
+player-management: true
+server-settings: true

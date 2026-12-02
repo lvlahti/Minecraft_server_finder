@@ -1,28 +1,32 @@
 from io import BytesIO
+from base64 import b64decode
 import json
 import unittest
 from unittest.mock import Mock
 
 from PIL import Image
 
-from finder.operator_bridge import BridgeConnection, BridgeError, bridge_key, fetch_inventory, fetch_roster, move_inventory, skin_head
+from finder.operator_bridge import (
+    BridgeConnection, BridgeError, fetch_inventory, fetch_roster, move_inventory, operator_password, skin_head,
+)
 
-KEY = "k" * 43
+PASSWORD = "fixture:نمونه"
 PLAYER = "5d652f5c-7dc5-4617-8874-c268b94db709"
 
 
 def bridge_fixture(payload, status=200):
     channel = Mock()
     channel.request.return_value = (status, "application/json", json.dumps(payload).encode("utf-8"))
-    return BridgeConnection(KEY, channel)
+    return BridgeConnection(PASSWORD, channel)
 
 
 class OperatorBridgeTest(unittest.TestCase):
-    def test_bridge_key_stays_out_of_connection_representation(self):
-        self.assertNotIn(KEY, repr(bridge_fixture({})))
-        self.assertEqual(bridge_key(f"  {KEY} "), KEY)
-        with self.assertRaises(BridgeError):
-            bridge_key(KEY[:-1] + " ")
+    def test_password_stays_out_of_connection_representation(self):
+        self.assertNotIn(PASSWORD, repr(bridge_fixture({})))
+        self.assertEqual(operator_password(f"  {PASSWORD} "), PASSWORD)
+        for value in ("", "x" * 129, "bad\nline"):
+            with self.subTest(value=value), self.assertRaises(BridgeError):
+                operator_password(value)
 
     def test_roster_keeps_server_uuids_and_drops_arbitrary_skin_urls(self):
         data = {
@@ -39,7 +43,9 @@ class OperatorBridgeTest(unittest.TestCase):
         self.assertEqual(roster.players[0].uuid, PLAYER)
         self.assertIsNone(roster.players[0].texture)
         method, path, headers, body, _ = connection.ssh.request.call_args.args
-        self.assertEqual((method, path, headers["Authorization"], body), ("GET", "/v1/players", f"Bearer {KEY}", b""))
+        self.assertEqual((method, path, body), ("GET", "/v1/players", b""))
+        scheme, encoded = headers["Authorization"].split(" ", 1)
+        self.assertEqual((scheme, b64decode(encoded).decode("utf-8")), ("Basic", f"finder:{PASSWORD}"))
 
     def test_authentication_key_is_never_forwarded_to_a_redirect(self):
         connection = bridge_fixture({}, status=307)

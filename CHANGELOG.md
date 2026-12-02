@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.9.0-preview.1
+
+- Bridge 1.2.0 uses an operator-chosen password over SSH. The bridge saves a salted verifier during setup. Inventory, moderation, player management, and server settings are enabled by default.
+- Added Server Settings for PvP, weather, difficulty, time, keep inventory, tick rate, and tick freeze. Added one-click moderation and player actions, including kill and movement freeze.
+- Added editing and resetting the base values of supported player attributes. Finder shows effective values after modifiers.
+- Added automatic artwork detection from Fabric and other matching local Minecraft client archives, with an explicit JAR picker.
+
 ## v1.8.0-preview.1
 
 - Choose Minecraft Server Finder or Operator Panel at startup. Operator Panel connects over SSH and keeps player, ban, and open inventory views updated.

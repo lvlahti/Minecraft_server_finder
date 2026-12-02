@@ -6,7 +6,7 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
-Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.8.0-preview.1)
+Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.9.0-preview.1)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
@@ -80,20 +80,24 @@ For **Paper or Spigot 1.21.11**, build `operator-bridge/target/Minecraft-Finder-
 mvn -f operator-bridge/pom.xml clean package
 ```
 
-1. Copy the JAR for your version to the server's `plugins/` directory. When upgrading, replace the previous bridge JAR and keep `plugins/MinecraftFinderBridge/config.yml`. Start the server to let the plugin create the config on a fresh install.
-2. For a fresh setup choose **Generate Key** and **Copy Key Hash**. Paste the hash into `key-sha256` in the server config. Use `inventory-read: true` for read-only access, `inventory-write: true` to allow inventory viewing and moves, `moderation: true` for kicks and bans, and `player-management: true` for game mode, teleport, and healing. Add the desired write settings to your existing config when upgrading to Bridge 1.1.0.
-3. Restart the server. Choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for the local Bridge service.
+1. Install the JAR for your server version in `plugins/`. Update the EXE and the Bridge together when upgrading to the password login. Preserve `plugins/MinecraftFinderBridge/config.yml`. On a fresh install, start the server once to create the config.
+2. Set `operator-password: 'your-password'` in the server config and restart. Enter the same password in Finder. Bridge hashes the password and saves the verifier on startup. Set a new value in `operator-password` and restart to rotate it.
+3. Choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for the local Bridge service.
 4. On the first SSH connection, compare the displayed server fingerprint with the fingerprint from your hosting provider or existing SSH client. Approving it saves that host key for future connections. Finder uses the authenticated SSH connection to reach Bridge on the server's loopback interface. The SSH password or key passphrase stays in memory during sign-in.
 
-The key entered in Finder authorizes the configured operations on that bridge. Finder holds it in memory during the session. Use a password manager if you want to reuse the key. To rotate it, generate a new key, replace the configured hash, and restart the bridge with the server. The bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
+The operator password authorizes the configured operations. Finder holds it in memory during the session. Bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
+
+The default configuration enables inventory viewing and moves, moderation, player management, and server settings. Any `false` values already saved in the config continue to control those permissions.
 
 Right-click a player to **Kick**, **Ban**, or **Open Inventory**. **Ban** adds a permanent ban to Minecraft's native profile ban list. Open the **Bans** tab and select a profile to **Unban**. Players and the visible ban list poll every two seconds after each response.
 
-**Game Mode** offers Survival, Creative, Adventure, and Spectator. **Teleport** sends the selected player to another online player or to X, Y, Z in a selected world. **Heal & Feed** restores health and hunger. Finder requests these actions for the selected UUID and the bridge logs actions on the server.
+**Game Mode** offers Survival, Creative, Adventure, and Spectator. **Teleport** sends the selected player to another online player or to X, Y, and Z in a selected world. **Heal & Feed**, **Kill**, **Freeze**, and **Unfreeze** take effect when selected. Player movement freeze lasts for the current login on the server. **Attributes** shows the supported base, effective, and default values and accepts a new base value through **Apply**. **Reset** restores the selected default. Bridge logs operations on the server.
+
+**Server Settings** shows the current tick rate and frozen state. Choose a world for PvP, weather, difficulty, time presets, and keep inventory. Tick controls apply to the server and the world controls apply to the chosen world. Settings use the server API's runtime state and persistence.
 
 The inventory window refreshes after each one-second interval while it is open. Drag a stack to an empty slot to move it or onto another stack to swap the two. The bridge preserves the stack data and rejects moves based on an outdated inventory or an incompatible armor slot.
 
-For the game's rendered icons, export them from your Minecraft client with [Icon Exporter](https://modrinth.com/mod/icon-exporter) and `/iconexporter export`. Finder looks for `icon-exports-x64` in the local game folder. Use **Item Icons…** in the inventory window to select a different export folder. Finder uses the matching local item texture for available flat items and shows a placeholder when artwork is unavailable. Item-specific variants use the matching base icon when available. Minecraft artwork is loaded locally at runtime.
+Finder automatically reads matching vanilla or Fabric client textures, including block textures. Use **Client JAR…** to select another installed client archive. For inventory renders, use [Icon Exporter](https://modrinth.com/mod/icon-exporter) and `/iconexporter export` in your Minecraft client. Finder looks for `icon-exports-x64` in the local game folder. **Item Icons…** selects a different export directory. Rendered icons take priority over raw textures. Slots with missing artwork show a placeholder, and variants can display the base icon.
 
 On Windows, Ctrl+C, Ctrl+V, and Ctrl+X work in editing fields with Persian and Latin keyboard layouts.
 

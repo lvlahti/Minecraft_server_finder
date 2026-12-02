@@ -3,11 +3,9 @@
 from collections.abc import Callable
 from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import replace
-from hashlib import sha256
 from pathlib import Path
-from secrets import token_urlsafe
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -17,19 +15,19 @@ from .operator_actions import GAME_MODES, TeleportDialog
 from .operator_bridge import (
     BridgeConnection,
     BridgeError,
-    KEY_PATTERN,
     OperatorBan,
     OperatorPlayer,
     OperatorRoster,
-    bridge_key,
     connect_ssh,
     fetch_bans,
     fetch_heads,
     fetch_roster,
     manage_player,
     moderate_player,
+    operator_password,
 )
 from .operator_inventory import InventoryWindow
+from .operator_settings import AttributeWindow, ServerSettingsWindow
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHLoginDialog
 from .storage import atomic_text
@@ -67,17 +65,19 @@ class OperatorDialog:
         self.visible: dict[str, OperatorPlayer] = {}
         self.bans: dict[str, OperatorBan] = {}
         self.inventory: InventoryWindow | None = None
+        self.settings: ServerSettingsWindow | None = None
+        self.attributes: AttributeWindow | None = None
         self.live_timer: str | None = None
         self.live_task: Future[OperatorRoster | tuple[OperatorBan, ...]] | None = None
         self.live_failed = False
         self.busy = False
         self.page = 0
 
-        self.key = tk.StringVar(self.window)
-        self.show_key = tk.BooleanVar(self.window)
+        self.password = tk.StringVar(self.window)
+        self.show_password = tk.BooleanVar(self.window)
         self.search = tk.StringVar(self.window)
         self.summary = tk.StringVar(self.window)
-        self.status = tk.StringVar(self.window, value="Enter your Bridge key and connect via SSH.")
+        self.status = tk.StringVar(self.window, value="Enter the operator password from your server and connect via SSH.")
         self.page_status = tk.StringVar(self.window)
         self.ban_status = tk.StringVar(self.window, value="Connect to a server to see its bans.")
 
@@ -88,17 +88,15 @@ class OperatorDialog:
         settings = ttk.Labelframe(panel, text="SSH connection", padding=8)
         settings.grid(row=0, column=0, sticky="ew")
         settings.columnconfigure(1, weight=1)
-        ttk.Label(settings, text="Bridge key").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.key_entry = ttk.Entry(settings, textvariable=self.key, show="•")
-        self.key_entry.grid(row=0, column=1, sticky="ew")
-        self.show_check = ttk.Checkbutton(settings, text="Show key", variable=self.show_key, command=self.mask_key)
+        ttk.Label(settings, text="Operator password").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.password_entry = ttk.Entry(settings, textvariable=self.password, show="•")
+        self.password_entry.grid(row=0, column=1, sticky="ew")
+        self.show_check = ttk.Checkbutton(settings, text="Show password", variable=self.show_password, command=self.mask_password)
         self.show_check.grid(row=0, column=2, padx=(6, 0))
         setup = ttk.Frame(settings)
         setup.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        self.new_key = ttk.Button(setup, text="Generate Key", command=self.generate_key)
-        self.new_key.pack(side="left")
-        self.copy_hash = ttk.Button(setup, text="Copy Key Hash", command=self.copy_key_hash)
-        self.copy_hash.pack(side="left", padx=(5, 0))
+        self.settings_button = ttk.Button(setup, text="Server Settings…", command=self.open_settings)
+        self.settings_button.pack(side="left")
         self.ssh_button = ttk.Button(setup, text="Connect via SSH…", command=self.ask_for_ssh)
         self.ssh_button.pack(side="right")
         self.disconnect_button = ttk.Button(setup, text="Disconnect", command=self.disconnect)
@@ -172,10 +170,10 @@ class OperatorDialog:
         self.table.bind("<<Copy>>", lambda _event: self.copy_uuid())
         self.table.bind("<Button-3>", self.player_menu)
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
-        self.key_entry.bind("<Return>", lambda _event: self.ask_for_ssh())
+        self.password_entry.bind("<Return>", lambda _event: self.ask_for_ssh())
         self.search.trace_add("write", self.reset_page)
         self.render()
-        self.key_entry.focus_set()
+        self.password_entry.focus_set()
 
     def create_bans_tab(self) -> None:
         self.bans_tab.columnconfigure(0, weight=1)
@@ -191,28 +189,14 @@ class OperatorDialog:
         bar = ttk.Scrollbar(self.bans_tab, command=self.ban_table.yview)
         bar.grid(row=1, column=1, sticky="ns")
         self.ban_table.configure(yscrollcommand=bar.set)
-        self.unban_button = ttk.Button(self.bans_tab, text="Unban…",
+        self.unban_button = ttk.Button(self.bans_tab, text="Unban",
                                        command=lambda: self.moderate("unban", self.selected_ban()))
         self.unban_button.grid(row=2, column=0, sticky="w", pady=(7, 0))
         self.ban_table.bind("<<TreeviewSelect>>", lambda _event: self.update_controls())
         self.ban_table.bind("<Button-3>", self.ban_menu)
 
-    def mask_key(self) -> None:
-        self.key_entry.configure(show="" if self.show_key.get() else "•")
-
-    def generate_key(self) -> None:
-        if self.key.get() and not messagebox.askyesno("Generate Key", "Replace the key in this window?", parent=self.window):
-            return
-        self.key.set(token_urlsafe(32))
-        self.status.set("Key generated. Copy Key Hash and set key-sha256 in the bridge's config.yml.")
-
-    def copy_key_hash(self) -> None:
-        key = self.key.get().strip()
-        if not KEY_PATTERN.fullmatch(key):
-            self.status.set("Enter a bridge key or choose Generate Key.")
-            return
-        self.copy_text(sha256(key.encode("ascii")).hexdigest())
-        self.status.set("Key hash copied. Paste it into key-sha256 in the bridge's config.yml.")
+    def mask_password(self) -> None:
+        self.password_entry.configure(show="" if self.show_password.get() else "•")
 
     def copy_text(self, value: str) -> None:
         self.window.clipboard_clear()
@@ -226,26 +210,26 @@ class OperatorDialog:
         if self.busy or self.connection is not None:
             return
         try:
-            key = bridge_key(self.key.get())
+            password = operator_password(self.password.get())
         except BridgeError as error:
             self.status.set(str(error))
-            self.key_entry.focus_set()
+            self.password_entry.focus_set()
             return
         login = SSHLoginDialog(self.window, self.ssh_defaults).result
         if login is not None and self.window.winfo_exists():
             self.ssh_defaults = replace(login, secret="")
-            self.show_key.set(False)
-            self.mask_key()
-            self.start_ssh(login, key)
+            self.show_password.set(False)
+            self.mask_password()
+            self.start_ssh(login, password)
 
-    def start_ssh(self, login: SSHLogin, key: str, approval: SSHHostKeyNeeded | None = None) -> None:
+    def start_ssh(self, login: SSHLogin, password: str, approval: SSHHostKeyNeeded | None = None) -> None:
         self.busy = True
         self.status.set(f"Connecting to {login.host} via SSH…")
         self.update_controls()
-        self.ssh_task = self.io.submit(connect_ssh, login, key, self.trust_file, approval)
-        when_finished(self.window, self.ssh_task, lambda task: self.finish_ssh(login, key, task))
+        self.ssh_task = self.io.submit(connect_ssh, login, password, self.trust_file, approval)
+        when_finished(self.window, self.ssh_task, lambda task: self.finish_ssh(login, password, task))
 
-    def finish_ssh(self, login: SSHLogin, key: str,
+    def finish_ssh(self, login: SSHLogin, password: str,
                    task: Future[tuple[BridgeConnection, OperatorRoster]]) -> None:
         self.ssh_task = None
         self.busy = False
@@ -258,7 +242,7 @@ class OperatorDialog:
                 "Trust this host key?"
             )
             if messagebox.askyesno("Verify SSH Host Key", verify, default=messagebox.NO, parent=self.window):
-                self.start_ssh(login, key, approval)
+                self.start_ssh(login, password, approval)
                 return
             self.status.set("SSH connection cancelled.")
             self.update_controls()
@@ -358,6 +342,10 @@ class OperatorDialog:
         if self.inventory is not None and self.inventory.window.winfo_exists():
             self.inventory.close()
         self.inventory = None
+        for window in (self.settings, self.attributes):
+            if window is not None and window.window.winfo_exists():
+                window.close()
+        self.settings = self.attributes = None
         if self.connection is not None:
             self.connection.close()
         self.connection = None
@@ -365,7 +353,7 @@ class OperatorDialog:
         self.live_failed = False
         self.avatar_future = None
         self.photos.clear()
-        self.key.set("")
+        self.password.set("")
         self.summary.set("")
         self.status.set("Disconnected.")
         self.show_bans(())
@@ -407,13 +395,14 @@ class OperatorDialog:
         editing = not connected and not self.busy
         selected = self.selected_player() is not None
         inventory_enabled = bool(self.roster and self.roster.inventory_read)
-        for widget in (self.key_entry, self.show_check, self.new_key, self.copy_hash, self.ssh_button):
+        for widget in (self.password_entry, self.show_check, self.ssh_button):
             widget.configure(state="normal" if editing else "disabled")
         for widget, enabled in (
             (self.disconnect_button, connected and not self.busy),
             (self.search_entry, connected),
             (self.copy_button, selected),
             (self.inventory_button, selected and inventory_enabled and not self.busy),
+            (self.settings_button, connected and bool(self.roster and self.roster.server_settings) and not self.busy),
             (self.unban_button, self.selected_ban() is not None and self.can_moderate()
              and not self.busy and not self.live_failed),
         ):
@@ -496,8 +485,8 @@ class OperatorDialog:
         menu.add_command(label="Copy UUID", command=self.copy_uuid)
         menu.add_separator()
         moderation_state = "normal" if self.can_moderate() and not self.busy and not self.live_failed else "disabled"
-        menu.add_command(label="Kick…", command=lambda: self.moderate("kick", player), state=moderation_state)
-        menu.add_command(label="Ban…", command=lambda: self.moderate("ban", player), state=moderation_state)
+        menu.add_command(label="Kick", command=lambda: self.moderate("kick", player), state=moderation_state)
+        menu.add_command(label="Ban", command=lambda: self.moderate("ban", player), state=moderation_state)
         management_state = "normal" if self.can_manage() else "disabled"
         self.mode_actions.delete(0, "end")
         for mode in GAME_MODES:
@@ -505,7 +494,11 @@ class OperatorDialog:
         menu.add_separator()
         menu.add_cascade(label="Game Mode", menu=self.mode_actions, state=management_state)
         menu.add_command(label="Teleport…", command=lambda: self.manage("teleport", player), state=management_state)
-        menu.add_command(label="Heal & Feed…", command=lambda: self.manage("heal", player), state=management_state)
+        menu.add_command(label="Heal & Feed", command=lambda: self.manage("heal", player), state=management_state)
+        menu.add_command(label="Kill", command=lambda: self.manage("kill", player), state=management_state)
+        menu.add_command(label="Unfreeze" if player.frozen else "Freeze", command=lambda: self.manage("freeze", player),
+                         state=management_state)
+        menu.add_command(label="Attributes…", command=lambda: self.open_attributes(player), state=management_state)
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:
@@ -519,7 +512,7 @@ class OperatorDialog:
         self.ban_table.selection_set(uuid)
         menu = self.ban_actions
         menu.delete(0, "end")
-        menu.add_command(label="Unban…", command=lambda: self.moderate("unban", entry),
+        menu.add_command(label="Unban", command=lambda: self.moderate("unban", entry),
                          state="normal" if self.can_moderate() and not self.busy and not self.live_failed else "disabled")
         try:
             menu.tk_popup(event.x_root, event.y_root)
@@ -530,21 +523,7 @@ class OperatorDialog:
         connection = self.connection
         if connection is None or player is None or not self.can_moderate() or self.busy or self.live_failed:
             return
-        if action == "unban":
-            if not messagebox.askyesno("Unban Player", f"Unban {player.name}?\n{player.uuid}",
-                                       parent=self.window, default=messagebox.NO):
-                return
-            reason = ""
-        else:
-            question = f"Permanently ban {player.name}?" if action == "ban" else f"Kick {player.name}?"
-            reason = simpledialog.askstring(f"{action.title()} Player",
-                                           f"{question}\n{player.uuid}\n\nReason (optional)",
-                                           parent=self.window)
-            if reason is None:
-                return
-        if self.connection is not connection:
-            return
-        self.submit_action(connection, action.title(), player.name, moderate_player, action, player.uuid, reason)
+        self.submit_action(connection, action.title(), player.name, moderate_player, action, player.uuid)
 
     def can_manage(self) -> bool:
         return bool(self.roster and self.roster.player_management and not self.busy and not self.live_failed)
@@ -560,17 +539,16 @@ class OperatorDialog:
             action, options = choice
             label = "Teleport"
         elif action == "gamemode":
-            if not messagebox.askyesno("Game Mode", f"Change {player.name}'s game mode to {mode}?",
-                                       parent=self.window, default=messagebox.NO):
-                return
             options = {"mode": mode.upper()}
             label = "Game Mode"
-        else:
-            if not messagebox.askyesno("Heal & Feed", f"Restore health and hunger for {player.name}?",
-                                       parent=self.window, default=messagebox.NO):
-                return
+        elif action == "freeze":
+            options = {"value": not player.frozen}
+            label = "Unfreeze" if player.frozen else "Freeze"
+        elif action in ("heal", "kill"):
             options = {}
-            label = "Heal & Feed"
+            label = "Heal & Feed" if action == "heal" else "Kill"
+        else:
+            return
         if self.connection is connection:
             self.submit_action(connection, label, player.name, manage_player, action, player.uuid, options)
 
@@ -600,6 +578,24 @@ class OperatorDialog:
                 file.write(str(path))
         except OSError:
             self.status.set("The icon folder is available for this session.")
+
+    def open_settings(self) -> None:
+        if self.connection is None or self.roster is None or not self.roster.server_settings:
+            return
+        if self.settings is not None and self.settings.window.winfo_exists():
+            self.settings.window.lift()
+            return
+        self.settings = ServerSettingsWindow(self.window, self.io, self.connection)
+
+    def open_attributes(self, player: OperatorPlayer) -> None:
+        if self.connection is None or not self.can_manage():
+            return
+        if self.attributes is not None and self.attributes.window.winfo_exists():
+            if self.attributes.player.uuid == player.uuid:
+                self.attributes.window.lift()
+                return
+            self.attributes.close()
+        self.attributes = AttributeWindow(self.window, self.io, self.connection, player)
 
     def view_inventory(self) -> None:
         player = self.selected_player()

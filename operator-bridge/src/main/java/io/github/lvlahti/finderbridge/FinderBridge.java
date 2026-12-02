@@ -1,14 +1,22 @@
 package io.github.lvlahti.finderbridge;
 
+import static io.github.lvlahti.finderbridge.BridgeHttp.flag;
+import static io.github.lvlahti.finderbridge.BridgeHttp.number;
+import static io.github.lvlahti.finderbridge.BridgeHttp.text;
+
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.net.URL;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.HexFormat;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
@@ -18,10 +26,13 @@ import java.util.regex.Pattern;
 import org.bukkit.BanList;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.NamespacedKey;
+import org.bukkit.Registry;
 import org.bukkit.ban.ProfileBanList;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
@@ -40,43 +51,76 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
+    private final Set<UUID> frozenPlayers = new HashSet<>();
     private BridgeHttp bridge;
     private boolean inventoryRead;
     private boolean inventoryWrite;
     private boolean moderation;
     private boolean playerManagement;
+    private boolean serverSettings;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
-        String keyHash = getConfig().getString("key-sha256", "").trim();
         int port = getConfig().getInt("port", 8765);
-        if (keyHash.isEmpty()) {
-            getLogger().info("Bridge is off. Set key-sha256 in config.yml and restart the server.");
+        if (port < 1 || port > 65535) {
+            getLogger().warning("Bridge is off. Check port in config.yml.");
             return;
         }
-        if (!keyHash.matches("[0-9a-fA-F]{64}") || port < 1 || port > 65535) {
-            getLogger().warning("Bridge is off. Check key-sha256 and port in config.yml.");
-            return;
-        }
-        inventoryWrite = getConfig().getBoolean("inventory-write");
-        inventoryRead = inventoryWrite || getConfig().getBoolean("inventory-read");
-        moderation = getConfig().getBoolean("moderation");
-        playerManagement = getConfig().getBoolean("player-management");
+        inventoryWrite = getConfig().getBoolean("inventory-write", true);
+        inventoryRead = inventoryWrite || getConfig().getBoolean("inventory-read", true);
+        moderation = getConfig().getBoolean("moderation", true);
+        playerManagement = getConfig().getBoolean("player-management", true);
+        serverSettings = getConfig().getBoolean("server-settings", true);
         try {
-            bridge = new BridgeHttp(port, HexFormat.of().parseHex(keyHash), new BridgeHttp.Operations(
+            BridgePassword password = loadPassword();
+            if (password == null) {
+                getLogger().info("Bridge is off. Set operator-password in config.yml and restart the server.");
+                return;
+            }
+            bridge = new BridgeHttp(port, password, new BridgeHttp.Operations(
                     () -> onServer(this::roster), inventoryRead ? uuid -> onServer(() -> inventory(uuid)) : null,
                     moderation ? () -> onServer(this::bans) : null,
                     moderation ? action -> onServer(() -> moderate(action)) : null,
                     inventoryWrite ? (id, action) -> onServer(() -> move(id, action)) : null,
-                    playerManagement ? action -> onServer(() -> playerAction(action)) : null));
-            if (inventoryWrite) {
+                    playerManagement ? action -> onServer(() -> playerAction(action)) : null,
+                    playerManagement ? uuid -> onServer(() -> attributes(uuid)) : null,
+                    serverSettings ? () -> onServer(() -> ServerControls.read(getServer())) : null,
+                    serverSettings ? action -> onServer(() -> applySettings(action)) : null));
+            if (inventoryWrite || playerManagement) {
                 getServer().getPluginManager().registerEvents(this, this);
             }
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
-        } catch (IOException error) {
-            getLogger().warning("Bridge could not listen on 127.0.0.1:" + port + ". Check whether the port is available.");
+        } catch (IOException | IllegalArgumentException error) {
+            getLogger().warning("Bridge could not start. Check operator-password, config.yml permissions, and port " + port + ".");
         }
+    }
+
+    private BridgePassword loadPassword() throws IOException {
+        var config = getConfig();
+        String newPassword = config.getString("operator-password", "").strip();
+        if (newPassword.isEmpty()) {
+            String previous = config.getString("operator-password-verifier", "");
+            return previous.isEmpty() ? null : BridgePassword.restore(previous);
+        }
+        BridgePassword password = BridgePassword.create(newPassword);
+        config.set("operator-password", "");
+        config.set("operator-password-verifier", password.stored());
+        config.set("key-sha256", null);
+        var directory = getDataFolder().toPath();
+        var target = directory.resolve("config.yml");
+        var temporary = Files.createTempFile(directory, "config-", ".tmp");
+        try {
+            config.save(temporary.toFile());
+            try {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException unsupported) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        return password;
     }
 
     @Override
@@ -85,11 +129,28 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             bridge.close();
         }
         inventories.clear();
+        frozenPlayers.clear();
     }
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         inventories.remove(event.getPlayer().getUniqueId());
+        frozenPlayers.remove(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onMove(PlayerMoveEvent event) {
+        if (!frozenPlayers.contains(event.getPlayer().getUniqueId()) || event.getTo() == null) {
+            return;
+        }
+        var from = event.getFrom();
+        var to = event.getTo();
+        if (from.getX() != to.getX() || from.getY() != to.getY() || from.getZ() != to.getZ()) {
+            Location held = from.clone();
+            held.setYaw(to.getYaw());
+            held.setPitch(to.getPitch());
+            event.setTo(held);
+        }
     }
 
     private <T> T onServer(Callable<T> action) {
@@ -125,6 +186,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("inventoryWrite", inventoryWrite);
         result.addProperty("moderation", moderation);
         result.addProperty("playerManagement", playerManagement);
+        result.addProperty("serverSettings", serverSettings);
         if (playerManagement) {
             JsonArray worlds = new JsonArray();
             for (var world : getServer().getWorlds()) {
@@ -151,6 +213,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             row.addProperty("uuid", player.getUniqueId().toString());
             row.addProperty("ping", player.getPing());
             row.addProperty("mode", player.getGameMode().name());
+            row.addProperty("frozen", frozenPlayers.contains(player.getUniqueId()));
             String texture = textureId(player.getPlayerProfile().getTextures().getSkin());
             if (texture != null) {
                 row.addProperty("texture", texture);
@@ -414,6 +477,28 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 player.setFoodLevel(20);
                 player.setSaturation(20);
             }
+            case "kill" -> player.setHealth(0);
+            case "freeze" -> {
+                if (flag(request, "value")) {
+                    frozenPlayers.add(id);
+                    player.setVelocity(new org.bukkit.util.Vector());
+                } else {
+                    frozenPlayers.remove(id);
+                }
+            }
+            case "attribute" -> {
+                NamespacedKey key = NamespacedKey.fromString(text(request, "attribute", 160));
+                var attribute = key == null ? null : Registry.ATTRIBUTE.get(key);
+                var instance = attribute == null ? null : player.getAttribute(attribute);
+                if (instance == null) {
+                    throw new BridgeHttp.Failure(404);
+                }
+                try {
+                    instance.setBaseValue(number(request, "value"));
+                } catch (IllegalArgumentException invalid) {
+                    throw new BridgeHttp.Failure(422);
+                }
+            }
             default -> throw new BridgeHttp.Failure(400);
         }
         getLogger().info("Finder Bridge " + action + " for " + id);
@@ -421,14 +506,39 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     }
 
     private static double coordinate(JsonObject request, String field) {
-        var value = request.get(field);
-        if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isNumber()) {
-            double coordinate = value.getAsDouble();
-            if (Double.isFinite(coordinate) && Math.abs(coordinate) <= 29_999_984) {
-                return coordinate;
-            }
+        double coordinate = number(request, field);
+        if (Math.abs(coordinate) <= 29_999_984) {
+            return coordinate;
         }
         throw new BridgeHttp.Failure(400);
+    }
+
+    private JsonObject attributes(UUID id) {
+        Player player = getServer().getPlayer(id);
+        if (player == null || !player.isOnline()) {
+            return null;
+        }
+        var result = acknowledgement(id);
+        JsonArray rows = new JsonArray();
+        for (var attribute : Registry.ATTRIBUTE) {
+            var instance = player.getAttribute(attribute);
+            if (instance != null) {
+                JsonObject row = new JsonObject();
+                row.addProperty("key", attribute.getKey().toString());
+                row.addProperty("base", instance.getBaseValue());
+                row.addProperty("effective", instance.getValue());
+                row.addProperty("default", instance.getDefaultValue());
+                rows.add(row);
+            }
+        }
+        result.add("attributes", rows);
+        return result;
+    }
+
+    private JsonObject applySettings(JsonObject request) {
+        ServerControls.apply(getServer(), request);
+        getLogger().info("Finder Bridge changed server setting " + text(request, "setting", 24));
+        return ServerControls.read(getServer());
     }
 
     private static JsonObject acknowledgement(UUID id) {
@@ -438,14 +548,4 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         return result;
     }
 
-    private static String text(JsonObject request, String field, int limit) {
-        var value = request.get(field);
-        if (value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()) {
-            String text = value.getAsString();
-            if (text.length() <= limit && text.codePoints().noneMatch(Character::isISOControl)) {
-                return text;
-            }
-        }
-        throw new BridgeHttp.Failure(400);
-    }
 }

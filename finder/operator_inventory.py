@@ -60,6 +60,7 @@ class InventoryWindow:
         controls = ttk.Frame(panel)
         controls.pack(fill="x", pady=(8, 0))
         ttk.Button(controls, text="Item Icons…", command=self.choose_icons).pack(side="left")
+        ttk.Button(controls, text="Client JAR…", command=self.choose_client).pack(side="left", padx=5)
         ttk.Button(controls, text="Close", command=self.close).pack(side="right")
         self.build_cells()
         self.canvas.bind("<Motion>", self.hover)
@@ -111,11 +112,19 @@ class InventoryWindow:
     def choose_icons(self) -> None:
         folder = filedialog.askdirectory(title="Choose your Minecraft item icon export", parent=self.window)
         if folder:
-            path = Path(folder)
-            self.keep_exports(path)
-            self.artwork = ItemIcons(self.game_directory, self.version, path)
-            self.icons.clear()
-            self.paint()
+            self.use_artwork(Path(folder))
+
+    def choose_client(self) -> None:
+        path = filedialog.askopenfilename(title="Choose your Minecraft client JAR", filetypes=(("Client archives", "*.jar *.zip"),),
+                                         parent=self.window)
+        if path:
+            self.use_artwork(Path(path))
+
+    def use_artwork(self, path: Path) -> None:
+        self.keep_exports(path)
+        self.artwork = ItemIcons(self.game_directory, self.version, path)
+        self.icons.clear()
+        self.paint()
 
     def load_icons(self) -> None:
         if self.icon_task is not None:

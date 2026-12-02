@@ -34,14 +34,16 @@ class DesktopAssetsTest(unittest.TestCase):
             Image.new("RGBA", (64, 64), "#b77244").save(export / "minecraft__stone__0.png")
             png = BytesIO()
             Image.new("RGBA", (16, 16), "#663030").save(png, format="PNG")
-            client = game / "versions" / "26.3" / "26.3.jar"
+            client = game / "versions" / "fabric-loader-0.20.1-26.3" / "fabric-loader-0.20.1-26.3.jar"
             client.parent.mkdir(parents=True)
             with ZipFile(client, "w") as jar:
                 jar.writestr("assets/minecraft/textures/item/apple.png", png.getvalue())
+                jar.writestr("assets/minecraft/textures/block/dirt.png", png.getvalue())
             icons = ItemIcons(game, "26.3-R0.1-SNAPSHOT")
-            rendered = icons.load(("minecraft:stone", "minecraft:apple", "minecraft:../secret", "minecraft:missing"))
+            rendered = icons.load(("minecraft:stone", "minecraft:apple", "minecraft:dirt", "minecraft:../secret", "minecraft:missing"))
             self.assertEqual(rendered["minecraft:stone"].getpixel((0, 0)), (183, 114, 68, 255))
             self.assertEqual(rendered["minecraft:apple"].size, (32, 32))
             self.assertEqual(rendered["minecraft:apple"].getpixel((0, 0)), (102, 48, 48, 255))
+            self.assertEqual(rendered["minecraft:dirt"].getpixel((0, 0)), (102, 48, 48, 255))
             self.assertIsNone(rendered["minecraft:../secret"])
             self.assertIsNone(rendered["minecraft:missing"])
