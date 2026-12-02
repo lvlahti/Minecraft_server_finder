@@ -1,4 +1,4 @@
-"""A live, Windows-style editor for a single online player's inventory."""
+"""A classic inventory viewer and live editor."""
 
 from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -10,23 +10,30 @@ from PIL import Image, ImageTk
 
 from .item_icons import ItemIcons
 from .minecraft_window import when_finished
-from .operator_bridge import BridgeConnection, BridgeError, InventorySlot, InventorySnapshot, OperatorPlayer, fetch_inventory, move_inventory
+from .operator_bridge import (
+    BridgeConnection, BridgeError, InventorySlot, InventorySnapshot, OfflinePlayer, OperatorPlayer,
+    fetch_inventory, fetch_offline_inventory, move_inventory, trash_inventory,
+)
 from .operator_ssh import SSHError
 
 CELL = 44
 GAP = 4
 STEP = CELL + GAP
 POLL_MS = 1000
+TRASH_BOUNDS = (8, 238, 175, 270)
 
 
 class InventoryWindow:
-    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection, player: OperatorPlayer,
+    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
+                 player: OperatorPlayer | OfflinePlayer,
                  *, writable: bool, game_directory: Path, version: str, exports: Path | None,
-                 keep_exports: Callable[[Path], None]) -> None:
+                 keep_exports: Callable[[Path], None], trash: bool = False) -> None:
         self.io = io
         self.connection = connection
         self.player = player
-        self.writable = writable
+        self.offline = isinstance(player, OfflinePlayer)
+        self.writable = writable and not self.offline
+        self.trash = self.writable and trash
         self.game_directory = game_directory
         self.version = version
         self.keep_exports = keep_exports
@@ -43,7 +50,8 @@ class InventoryWindow:
         self.generation = 0
 
         self.window = tk.Toplevel(parent)
-        self.window.title(f"Inventory — {player.name}")
+        name = player.name or player.uuid
+        self.window.title(f"Inventory — {name}")
         self.window.transient(parent)
         self.window.resizable(False, False)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
@@ -52,8 +60,9 @@ class InventoryWindow:
         self.status = tk.StringVar(self.window, value="Reading inventory…")
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text=player.name, style="Section.TLabel").pack(anchor="w")
-        self.canvas = tk.Canvas(panel, width=566, height=260, background="#c8cdce", highlightthickness=0)
+        ttk.Label(panel, text=name, style="Section.TLabel").pack(anchor="w")
+        self.canvas = tk.Canvas(panel, width=566, height=278 if self.trash else 260,
+                                background="#c8cdce", highlightthickness=0)
         self.canvas.pack(pady=(6, 2))
         ttk.Label(panel, textvariable=self.detail, wraplength=545, width=70).pack(fill="x")
         ttk.Label(panel, textvariable=self.status, wraplength=545, width=70).pack(fill="x", pady=(3, 0))
@@ -61,6 +70,8 @@ class InventoryWindow:
         controls.pack(fill="x", pady=(8, 0))
         ttk.Button(controls, text="Item Icons…", command=self.choose_icons).pack(side="left")
         ttk.Button(controls, text="Client JAR…", command=self.choose_client).pack(side="left", padx=5)
+        if self.offline:
+            ttk.Button(controls, text="Refresh", command=self.poll).pack(side="left")
         ttk.Button(controls, text="Close", command=self.close).pack(side="right")
         self.build_cells()
         self.canvas.bind("<Motion>", self.hover)
@@ -82,12 +93,27 @@ class InventoryWindow:
         for x, y in self.cells.values():
             self.canvas.create_rectangle(x, y, x + CELL, y + CELL, fill="#e0e5e6", outline="#7c8689")
             self.canvas.create_line(x + 1, y + CELL - 1, x + CELL - 1, y + CELL - 1, x + CELL - 1, y + 1, fill="white")
+        if self.trash:
+            left, top, right, bottom = TRASH_BOUNDS
+            self.canvas.create_rectangle(left, top, right, bottom, fill="#e2dada", outline="#7c6464", tags="trash")
+            self.canvas.create_rectangle(left + 10, top + 11, left + 21, top + 23, outline="#752d2d")
+            self.canvas.create_line(left + 8, top + 9, left + 23, top + 9, fill="#752d2d", width=2)
+            self.canvas.create_line(left + 14, top + 6, left + 18, top + 6, fill="#752d2d", width=2)
+            self.canvas.create_text(left + 30, (top + bottom) // 2, text="Trash · Delete stack",
+                                    anchor="w", fill="#752d2d")
+
+    def hit_trash(self, x: int, y: int) -> bool:
+        left, top, right, bottom = TRASH_BOUNDS
+        return self.trash and left <= x < right and top <= y < bottom
 
     def hit(self, x: int, y: int) -> int | None:
         return next((index for index, (left, top) in self.cells.items()
                      if left <= x < left + CELL and top <= y < top + CELL), None)
 
     def hover(self, event: tk.Event) -> None:
+        if self.hit_trash(event.x, event.y):
+            self.detail.set("Drop a stack here to permanently delete it.")
+            return
         slot = self.slots.get(self.hit(event.x, event.y))
         if slot is None:
             self.detail.set("")
@@ -151,7 +177,7 @@ class InventoryWindow:
         self.paint()
 
     def schedule(self) -> None:
-        if self.poll_timer is None:
+        if not self.offline and self.poll_timer is None:
             self.poll_timer = self.window.after(POLL_MS, self.poll)
 
     def poll(self) -> None:
@@ -160,7 +186,8 @@ class InventoryWindow:
             self.schedule()
             return
         generation = self.generation
-        self.poll_task = self.io.submit(fetch_inventory, self.connection, self.player.uuid)
+        fetch = fetch_offline_inventory if self.offline else fetch_inventory
+        self.poll_task = self.io.submit(fetch, self.connection, self.player.uuid)
         when_finished(self.window, self.poll_task, lambda task: self.finish_poll(generation, task))
 
     def finish_poll(self, generation: int, task: Future[InventorySnapshot]) -> None:
@@ -170,7 +197,12 @@ class InventoryWindow:
             try:
                 self.apply_snapshot(task.result())
                 if previous is None:
-                    self.status.set("Live inventory. Drag an item to move or swap it." if self.writable else "Live inventory · Read only")
+                    if self.offline:
+                        self.status.set("Saved inventory · Read only")
+                    elif self.writable:
+                        self.status.set("Live inventory. Drag an item to move or swap it.")
+                    else:
+                        self.status.set("Live inventory · Read only")
             except (BridgeError, SSHError) as error:
                 self.snapshot = None
                 self.status.set(str(error))
@@ -187,6 +219,7 @@ class InventoryWindow:
             self.paint()
 
     def begin_drag(self, event: tk.Event) -> None:
+        self.drag = None
         index = self.hit(event.x, event.y)
         if (self.writable and self.snapshot is not None and self.snapshot.revision is not None
                 and self.move_task is None and index in self.slots):
@@ -196,6 +229,8 @@ class InventoryWindow:
         if self.drag is None:
             return
         self.canvas.delete("drag")
+        if self.trash:
+            self.canvas.itemconfigure("trash", fill="#e8bcbc" if self.hit_trash(event.x, event.y) else "#e2dada")
         index, revision = self.drag
         if self.snapshot is not None and self.snapshot.revision == revision and index in self.slots:
             icon = self.icons.get(self.slots[index].item)
@@ -207,24 +242,31 @@ class InventoryWindow:
 
     def drop(self, event: tk.Event) -> None:
         self.canvas.delete("drag")
+        if self.trash:
+            self.canvas.itemconfigure("trash", fill="#e2dada")
         drag, self.drag = self.drag, None
+        trash = self.hit_trash(event.x, event.y)
         target = self.hit(event.x, event.y)
-        if drag is None or target is None or target == drag[0]:
+        if drag is None or (not trash and (target is None or target == drag[0])):
             return
         source, revision = drag
         if self.snapshot is None or self.snapshot.revision != revision:
             self.status.set("The inventory changed. Select the item again.")
             return
         self.generation += 1
-        self.status.set("Moving item…")
-        self.move_task = self.io.submit(move_inventory, self.connection, self.player.uuid, revision, source, target)
-        when_finished(self.window, self.move_task, self.finish_move)
+        if trash:
+            self.status.set("Deleting stack…")
+            self.move_task = self.io.submit(trash_inventory, self.connection, self.player.uuid, revision, source)
+        else:
+            self.status.set("Moving item…")
+            self.move_task = self.io.submit(move_inventory, self.connection, self.player.uuid, revision, source, target)
+        when_finished(self.window, self.move_task, lambda task: self.finish_move(trash, task))
 
-    def finish_move(self, task: Future[InventorySnapshot]) -> None:
+    def finish_move(self, trash: bool, task: Future[InventorySnapshot]) -> None:
         self.move_task = None
         try:
             self.apply_snapshot(task.result())
-            self.status.set("Item moved.")
+            self.status.set("Stack deleted." if trash else "Item moved.")
         except (BridgeError, SSHError) as error:
             self.snapshot = None
             self.status.set(str(error))

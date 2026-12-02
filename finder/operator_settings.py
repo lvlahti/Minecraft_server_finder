@@ -7,15 +7,15 @@ from tkinter import ttk
 
 from .minecraft_window import when_finished
 from .operator_bridge import (
-    BridgeConnection, BridgeError, OperatorPlayer, PlayerAttribute, ServerSettings, WorldSettings,
-    get_attributes, get_server_settings, manage_player,
+    BatchResult, BridgeConnection, BridgeError, OperatorPlayer, PlayerAttribute, ServerSettings, WorldSettings,
+    fetch_roster, get_attributes, get_server_settings, manage_online_players, manage_player,
 )
 from .operator_ssh import SSHError
 
 TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
 
 
-class ServerSettingsWindow:
+class ServerSettingsPanel:
     def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection) -> None:
         self.io, self.connection = io, connection
         self.snapshot: ServerSettings | None = None
@@ -23,11 +23,8 @@ class ServerSettingsWindow:
         self.reading = False
         self.writing = False
         self.change_count = 0
-        self.window = tk.Toplevel(parent)
-        self.window.title("Server Settings")
-        self.window.transient(parent)
-        self.window.minsize(445, 345)
-        self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window = ttk.Frame(parent, padding=6)
+        self.window.pack(fill="both", expand=True)
         self.status = tk.StringVar(self.window, value="Reading server settings…")
         self.current_rate = tk.StringVar(self.window)
         self.rate = tk.StringVar(self.window)
@@ -38,8 +35,7 @@ class ServerSettingsWindow:
         self.difficulty = tk.StringVar(self.window)
         self.time = tk.StringVar(self.window)
 
-        panel = ttk.Frame(self.window, padding=10)
-        panel.pack(fill="both", expand=True)
+        panel = self.window
         ticks = ttk.Labelframe(panel, text="Server ticks", padding=8)
         ticks.pack(fill="x")
         ttk.Label(ticks, textvariable=self.current_rate).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
@@ -75,9 +71,13 @@ class ServerSettingsWindow:
         self.current_time.grid(row=4, column=2, padx=(6, 0), sticky="w")
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(8, 0))
-        ttk.Button(footer, text="Close", command=self.close).pack(side="right")
         ttk.Label(footer, textvariable=self.status, wraplength=340).pack(side="left", fill="x")
         self.render()
+        self.window.bind("<Map>", self.resume)
+
+    def resume(self, _event: tk.Event) -> None:
+        if self.timer is not None:
+            self.window.after_cancel(self.timer)
         self.poll()
 
     def world_choice(self, parent, row, label, variable, values, on_change) -> ttk.Combobox:
@@ -118,6 +118,8 @@ class ServerSettingsWindow:
 
     def poll(self) -> None:
         self.timer = None
+        if not self.window.winfo_viewable():
+            return
         if not self.writing and not self.reading:
             self.reading = True
             generation = self.change_count
@@ -190,12 +192,12 @@ class ServerSettingsWindow:
 
 class AttributeWindow:
     def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
-                 player: OperatorPlayer) -> None:
+                 player: OperatorPlayer | None) -> None:
         self.io, self.connection, self.player = io, connection, player
         self.rows: dict[str, PlayerAttribute] = {}
         self.busy = False
         self.window = tk.Toplevel(parent)
-        self.window.title(f"Attributes — {player.name}")
+        self.window.title(f"Attributes — {player.name if player else 'All online players'}")
         self.window.transient(parent)
         self.window.minsize(555, 338)
         self.status = tk.StringVar(self.window, value="Reading attributes…")
@@ -204,19 +206,25 @@ class AttributeWindow:
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(0, weight=1)
+        if player is None:
+            ttk.Label(panel, text="Values shown are for a sample player. Apply and Reset affect all online players.").grid(
+                row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
+            panel.rowconfigure(0, weight=0)
+            panel.rowconfigure(1, weight=1)
+        table_row = int(player is None)
         self.table = ttk.Treeview(panel, columns=("key", "base", "effective", "default"),
                                   show="headings", selectmode="browse", height=10)
         for column, label, width in (("key", "Attribute", 235), ("base", "Base", 82),
                                       ("effective", "Effective", 92), ("default", "Default", 82)):
             self.table.heading(column, text=label)
             self.table.column(column, width=width, minwidth=50, anchor="w" if column == "key" else "e")
-        self.table.grid(row=0, column=0, sticky="nsew")
+        self.table.grid(row=table_row, column=0, sticky="nsew")
         bar = ttk.Scrollbar(panel, command=self.table.yview)
-        bar.grid(row=0, column=1, sticky="ns")
+        bar.grid(row=table_row, column=1, sticky="ns")
         self.table.configure(yscrollcommand=bar.set)
         self.table.bind("<<TreeviewSelect>>", self.select)
         tools = ttk.Frame(panel)
-        tools.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        tools.grid(row=table_row + 1, column=0, columnspan=2, sticky="ew", pady=(7, 0))
         ttk.Label(tools, text="Base value").pack(side="left", padx=(0, 6))
         self.entry = ttk.Entry(tools, textvariable=self.value, width=12)
         self.entry.pack(side="left")
@@ -228,7 +236,8 @@ class AttributeWindow:
         self.refresh_button = ttk.Button(tools, text="Refresh", command=self.refresh)
         self.refresh_button.pack(side="left", padx=5)
         ttk.Button(tools, text="Close", command=self.close).pack(side="right")
-        ttk.Label(panel, textvariable=self.status, wraplength=522).grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        ttk.Label(panel, textvariable=self.status, wraplength=522).grid(
+            row=table_row + 2, column=0, sticky="ew", pady=(6, 0))
         self.refresh()
 
     def selected(self) -> PlayerAttribute | None:
@@ -250,8 +259,14 @@ class AttributeWindow:
         if not self.busy:
             self.busy = True
             self.controls()
-            task = self.io.submit(get_attributes, self.connection, self.player.uuid)
+            task = self.io.submit(self.read_attributes)
             when_finished(self.window, task, self.finished)
+
+    def read_attributes(self) -> tuple[PlayerAttribute, ...]:
+        if self.player is not None:
+            return get_attributes(self.connection, self.player.uuid)
+        players = fetch_roster(self.connection).players
+        return get_attributes(self.connection, players[0].uuid) if players else ()
 
     def apply(self, reset: bool = False) -> None:
         row = self.selected()
@@ -267,12 +282,25 @@ class AttributeWindow:
         self.busy = True
         self.status.set(f"Updating {row.key}…")
         self.controls()
+        if self.player is None:
+            options = {"attribute": row.key, **({"reset": True} if reset else {"value": value})}
+            task = self.io.submit(manage_online_players, self.connection, "attribute", options)
+            when_finished(self.window, task, self.finish_bulk)
+            return
 
         def update():
             manage_player(self.connection, "attribute", self.player.uuid, {"attribute": row.key, "value": value})
             return get_attributes(self.connection, self.player.uuid)
 
         when_finished(self.window, self.io.submit(update), self.finished)
+
+    def finish_bulk(self, task: Future[BatchResult]) -> None:
+        self.busy = False
+        try:
+            self.status.set(task.result().summary("Attributes"))
+        except (BridgeError, SSHError) as error:
+            self.status.set(str(error))
+        self.controls()
 
     def finished(self, task: Future[tuple[PlayerAttribute, ...]]) -> None:
         self.busy = False

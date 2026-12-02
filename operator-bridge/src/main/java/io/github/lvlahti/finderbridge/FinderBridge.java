@@ -15,6 +15,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -32,6 +33,7 @@ import org.bukkit.ban.ProfileBanList;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -48,11 +50,18 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private static final EquipmentSlot[] ARMOR = {EquipmentSlot.FEET, EquipmentSlot.LEGS, EquipmentSlot.CHEST, EquipmentSlot.HEAD};
     private static final String[] ARMOR_NAMES = {"Feet", "Legs", "Chest", "Head"};
     private static final String BAN_SOURCE = "Minecraft Finder Bridge";
+    private static final int BATCH_SIZE = 8;
+    private static final Set<String> MODERATION_ACTIONS = Set.of("kick", "ban");
+    private static final Set<String> GAME_ACTIONS = Set.of(
+            "gamemode", "teleport-player", "teleport-coordinate", "heal", "kill", "freeze", "attribute");
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
     private final Set<UUID> frozenPlayers = new HashSet<>();
     private BridgeHttp bridge;
+    private PlayerDirectory directory;
+    private OpenInvAccess openInv;
+    private AuthMeAccess authMe;
     private boolean inventoryRead;
     private boolean inventoryWrite;
     private boolean moderation;
@@ -78,6 +87,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 getLogger().info("Bridge is off. Set operator-password in config.yml and restart the server.");
                 return;
             }
+            directory = new PlayerDirectory(getServer());
+            var plugins = getServer().getPluginManager();
+            openInv = inventoryRead ? OpenInvAccess.detect(plugins.getPlugin("OpenInv")) : null;
+            authMe = getConfig().getBoolean("authme-admin", false) ? AuthMeAccess.detect(plugins.getPlugin("AuthMe")) : null;
             bridge = new BridgeHttp(port, password, new BridgeHttp.Operations(
                     () -> onServer(this::roster), inventoryRead ? uuid -> onServer(() -> inventory(uuid)) : null,
                     moderation ? () -> onServer(this::bans) : null,
@@ -86,11 +99,17 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     playerManagement ? action -> onServer(() -> playerAction(action)) : null,
                     playerManagement ? uuid -> onServer(() -> attributes(uuid)) : null,
                     serverSettings ? () -> onServer(() -> ServerControls.read(getServer())) : null,
-                    serverSettings ? action -> onServer(() -> applySettings(action)) : null));
-            if (inventoryWrite || playerManagement) {
-                getServer().getPluginManager().registerEvents(this, this);
-            }
+                    serverSettings ? action -> onServer(() -> applySettings(action)) : null,
+                    query -> onServer(() -> directory.page(query)),
+                    openInv != null ? uuid -> onServer(() -> offlineInventory(uuid)) : null,
+                    inventoryWrite ? (id, action) -> onServer(() -> trash(id, action)) : null,
+                    moderation || playerManagement ? action -> onServer(() -> batch(action)) : null,
+                    authMe != null ? action -> onServer(() -> authMe.execute(getServer(), directory, action)) : null));
+            plugins.registerEvents(this, this);
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
+            if (getConfig().getBoolean("authme-admin", false) && authMe == null) {
+                getLogger().warning("AuthMe administration is unavailable. Check that AuthMeReloaded is enabled and supports the v3 API.");
+            }
         } catch (IOException | IllegalArgumentException error) {
             getLogger().warning("Bridge could not start. Check operator-password, config.yml permissions, and port " + port + ".");
         }
@@ -133,7 +152,13 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     }
 
     @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        directory.remember(event.getPlayer());
+    }
+
+    @EventHandler
     public void onQuit(PlayerQuitEvent event) {
+        directory.remember(event.getPlayer());
         inventories.remove(event.getPlayer().getUniqueId());
         frozenPlayers.remove(event.getPlayer().getUniqueId());
     }
@@ -187,6 +212,11 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("moderation", moderation);
         result.addProperty("playerManagement", playerManagement);
         result.addProperty("serverSettings", serverSettings);
+        result.addProperty("offlinePlayers", true);
+        result.addProperty("offlineInventory", openInv != null && openInv.enabled());
+        result.addProperty("inventoryTrash", inventoryWrite);
+        result.addProperty("bulkActions", moderation || playerManagement);
+        result.addProperty("authMeAdmin", authMe != null && authMe.enabled());
         if (playerManagement) {
             JsonArray worlds = new JsonArray();
             for (var world : getServer().getWorlds()) {
@@ -243,14 +273,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     }
 
     private Snapshot snapshot(Player player) {
-        PlayerInventory inventory = player.getInventory();
-        ItemStack[] contents = new ItemStack[SLOT_COUNT];
-        for (int i = 0; i < contents.length; i++) {
-            ItemStack item = inventory.getItem(i);
-            if (item != null && !item.getType().isAir() && item.getAmount() > 0) {
-                contents[i] = inventoryWrite ? item.clone() : item;
-            }
-        }
+        ItemStack[] contents = contents(player.getInventory(), inventoryWrite);
         if (!inventoryWrite) {
             return new Snapshot(null, contents);
         }
@@ -261,6 +284,32 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             inventories.put(id, current);
         }
         return current;
+    }
+
+    private static ItemStack[] contents(PlayerInventory inventory, boolean clone) {
+        ItemStack[] contents = new ItemStack[SLOT_COUNT];
+        for (int i = 0; i < contents.length; i++) {
+            ItemStack item = inventory.getItem(i);
+            if (item != null && !item.getType().isAir() && item.getAmount() > 0) {
+                contents[i] = clone ? item.clone() : item;
+            }
+        }
+        return contents;
+    }
+
+    private JsonObject offlineInventory(UUID id) {
+        var profile = directory.find(id);
+        if (profile == null) {
+            return null;
+        }
+        if (profile.isOnline()) {
+            throw new BridgeHttp.Failure(409);
+        }
+        Player loaded = openInv.load(profile);
+        if (loaded == null || !id.equals(loaded.getUniqueId())) {
+            return null;
+        }
+        return encodeInventory(id, new Snapshot(null, contents(loaded.getInventory(), false)));
     }
 
     private JsonObject encodeInventory(UUID uuid, Snapshot current) {
@@ -341,6 +390,23 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         return encodeInventory(id, snapshot(player));
     }
 
+    private JsonObject trash(UUID id, JsonObject action) {
+        int from = slot(action, "from");
+        UUID revision = BridgeHttp.uuid(text(action, "revision", 36), 400);
+        Player player = getServer().getPlayer(id);
+        if (player == null || !player.isOnline()) {
+            return null;
+        }
+        Snapshot current = snapshot(player);
+        if (!revision.equals(current.revision()) || current.items()[from] == null) {
+            throw new BridgeHttp.Failure(409);
+        }
+        player.getInventory().setItem(from, null);
+        player.updateInventory();
+        getLogger().info("Deleted inventory stack in slot " + from + " for " + id + " via Finder Bridge.");
+        return encodeInventory(id, snapshot(player));
+    }
+
     private static boolean fits(int slot, ItemStack item) {
         return item == null || slot < 36 || slot == 40 || item.getType().getEquipmentSlot() == ARMOR[slot - 36];
     }
@@ -390,17 +456,23 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             reason = "Removed by a server operator";
         }
         switch (action) {
-            case "kick", "ban" -> {
+            case "kick" -> {
                 Player player = getServer().getPlayer(id);
                 if (player == null || !player.isOnline()) {
                     return null;
                 }
-                if (action.equals("ban")) {
-                    if (player.ban(reason, (Instant) null, BAN_SOURCE, true) == null) {
-                        throw new BridgeHttp.Failure(409);
-                    }
-                } else {
-                    player.kickPlayer(reason);
+                player.kickPlayer(reason);
+            }
+            case "ban" -> {
+                var profile = directory.find(id);
+                if (profile == null) {
+                    return null;
+                }
+                var ban = profile instanceof Player player && player.isOnline()
+                        ? player.ban(reason, (Instant) null, BAN_SOURCE, true)
+                        : profile.ban(reason, (Instant) null, BAN_SOURCE);
+                if (ban == null) {
+                    throw new BridgeHttp.Failure(409);
                 }
             }
             case "unban" -> {
@@ -494,7 +566,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     throw new BridgeHttp.Failure(404);
                 }
                 try {
-                    instance.setBaseValue(number(request, "value"));
+                    double value = request.has("reset") && flag(request, "reset")
+                            ? instance.getDefaultValue() : number(request, "value");
+                    instance.setBaseValue(value);
                 } catch (IllegalArgumentException invalid) {
                     throw new BridgeHttp.Failure(422);
                 }
@@ -503,6 +577,54 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         }
         getLogger().info("Finder Bridge " + action + " for " + id);
         return acknowledgement(id);
+    }
+
+    private JsonObject batch(JsonObject request) {
+        String action = text(request, "action", 24);
+        boolean isModeration = MODERATION_ACTIONS.contains(action);
+        if (!isModeration && !GAME_ACTIONS.contains(action)) {
+            throw new BridgeHttp.Failure(400);
+        }
+        if (isModeration ? !moderation : !playerManagement) {
+            throw new BridgeHttp.Failure(403);
+        }
+        var targets = request.get("players");
+        if (targets == null || !targets.isJsonArray() || targets.getAsJsonArray().isEmpty()
+                || targets.getAsJsonArray().size() > BATCH_SIZE) {
+            throw new BridgeHttp.Failure(400);
+        }
+        Set<UUID> players = new LinkedHashSet<>();
+        for (var target : targets.getAsJsonArray()) {
+            if (!target.isJsonPrimitive() || !target.getAsJsonPrimitive().isString()
+                    || !players.add(BridgeHttp.uuid(target.getAsString(), 400))) {
+                throw new BridgeHttp.Failure(400);
+            }
+        }
+        UUID destination = action.equals("teleport-player") ? BridgeHttp.uuid(text(request, "target", 36), 400) : null;
+        var single = request.deepCopy();
+        single.remove("players");
+        int applied = 0;
+        for (UUID player : players) {
+            var current = getServer().getPlayer(player);
+            if (current == null || !current.isOnline() || player.equals(destination)) {
+                continue;
+            }
+            single.addProperty("uuid", player.toString());
+            try {
+                if ((isModeration ? moderate(single) : playerAction(single)) != null) {
+                    applied++;
+                }
+            } catch (BridgeHttp.Failure rejected) {
+                if (rejected.status != 404 && rejected.status != 409 && rejected.status != 422) {
+                    throw rejected;
+                }
+            }
+        }
+        JsonObject result = new JsonObject();
+        result.addProperty("protocol", 1);
+        result.addProperty("applied", applied);
+        result.addProperty("skipped", players.size() - applied);
+        return result;
     }
 
     private static double coordinate(JsonObject request, String field) {

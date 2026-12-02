@@ -19,6 +19,7 @@ import java.util.function.Supplier;
 
 final class BridgeHttp implements AutoCloseable {
     private static final String INVENTORY_PATH = "/v1/inventory/";
+    private static final String OFFLINE_INVENTORY_PATH = "/v1/offline-inventory/";
     private static final String ATTRIBUTE_PATH = "/v1/attributes/";
     private static final int MAX_BODY_BYTES = 4096;
 
@@ -27,7 +28,10 @@ final class BridgeHttp implements AutoCloseable {
                       BiFunction<UUID, JsonObject, JsonObject> move,
                       Function<JsonObject, JsonObject> playerAction,
                       Function<UUID, JsonObject> attributes,
-                      Supplier<JsonObject> serverSettings, Function<JsonObject, JsonObject> serverAction) {}
+                      Supplier<JsonObject> serverSettings, Function<JsonObject, JsonObject> serverAction,
+                      Function<JsonObject, JsonObject> offline, Function<UUID, JsonObject> offlineInventory,
+                      BiFunction<UUID, JsonObject, JsonObject> trash, Function<JsonObject, JsonObject> batch,
+                      Function<JsonObject, JsonObject> authMe) {}
 
     static final class Failure extends RuntimeException {
         final int status;
@@ -44,7 +48,8 @@ final class BridgeHttp implements AutoCloseable {
 
     BridgeHttp(int port, BridgePassword password, Supplier<JsonObject> roster,
                Function<UUID, JsonObject> inventory) throws IOException {
-        this(port, password, new Operations(roster, inventory, null, null, null, null, null, null, null));
+        this(port, password, new Operations(roster, inventory, null, null, null, null, null,
+                null, null, null, null, null, null, null));
     }
 
     BridgeHttp(int port, BridgePassword password, Operations operations) throws IOException {
@@ -108,6 +113,18 @@ final class BridgeHttp implements AutoCloseable {
             requireMethod(request, "POST");
             return allowed(operations.playerAction()).apply(body(request));
         }
+        if (path.equals("/v1/player-batch")) {
+            requireMethod(request, "POST");
+            return allowed(operations.batch()).apply(body(request));
+        }
+        if (path.equals("/v1/offline")) {
+            requireMethod(request, "POST");
+            return allowed(operations.offline()).apply(body(request));
+        }
+        if (path.equals("/v1/authme")) {
+            requireMethod(request, "POST");
+            return allowed(operations.authMe()).apply(body(request));
+        }
         if (path.equals("/v1/settings")) {
             if (request.getRequestMethod().equals("GET")) {
                 return allowed(operations.serverSettings()).get();
@@ -120,12 +137,19 @@ final class BridgeHttp implements AutoCloseable {
             UUID id = uuid(path.substring(ATTRIBUTE_PATH.length()), 404);
             return allowed(operations.attributes()).apply(id);
         }
+        if (path.startsWith(OFFLINE_INVENTORY_PATH)) {
+            requireMethod(request, "GET");
+            UUID id = uuid(path.substring(OFFLINE_INVENTORY_PATH.length()), 404);
+            return allowed(operations.offlineInventory()).apply(id);
+        }
         if (path.startsWith(INVENTORY_PATH)) {
             String target = path.substring(INVENTORY_PATH.length());
-            if (target.endsWith("/move")) {
+            String[] parts = target.split("/", -1);
+            if (parts.length == 2 && (parts[1].equals("move") || parts[1].equals("trash"))) {
                 requireMethod(request, "POST");
-                UUID id = uuid(target.substring(0, target.length() - "/move".length()), 404);
-                return allowed(operations.move()).apply(id, body(request));
+                UUID id = uuid(parts[0], 404);
+                var operation = parts[1].equals("move") ? operations.move() : operations.trash();
+                return allowed(operation).apply(id, body(request));
             }
             requireMethod(request, "GET");
             return allowed(operations.inventory()).apply(uuid(target, 404));

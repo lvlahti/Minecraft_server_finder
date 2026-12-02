@@ -6,7 +6,7 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
-Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.9.0-preview.1)
+Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.10.0-preview.1)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
@@ -68,7 +68,7 @@ The **History** tab stores the last 20 scan ranges, settings, and summaries on t
 
 Open **Operator Panel** at startup or under **Tools** in Finder. The panel connects through SSH to a server that runs **Minecraft Finder Bridge**. The player list refreshes automatically and shows online players, UUIDs, ping, and available portraits. OpenInv and AuthMe appear under **Detected plugins** when enabled on the server.
 
-For **Paper 26.3**, build the bridge with JDK 25 and Maven 3.9 from the repository root. Use the resulting `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar` with your Java 25 server.
+For **Paper or Purpur 26.3**, build the bridge with JDK 25 and Maven 3.9 from the repository root. Use the resulting `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar` with your Java 25 server.
 
 ```powershell
 mvn -f operator-bridge/pom.xml -Ppaper-26-3 clean package
@@ -80,22 +80,28 @@ For **Paper or Spigot 1.21.11**, build `operator-bridge/target/Minecraft-Finder-
 mvn -f operator-bridge/pom.xml clean package
 ```
 
-1. Install the JAR for your server version in `plugins/`. Update the EXE and the Bridge together when upgrading to the password login. Preserve `plugins/MinecraftFinderBridge/config.yml`. On a fresh install, start the server once to create the config.
+1. Install the JAR for your server version in `plugins/`. Update the EXE and the Bridge together for the new operator actions and keep one Bridge JAR installed. Preserve `plugins/MinecraftFinderBridge/config.yml`. On a fresh install, start the server once to create the config.
 2. Set `operator-password: 'your-password'` in the server config and restart. Enter the same password in Finder. Bridge hashes the password and saves the verifier on startup. Set a new value in `operator-password` and restart to rotate it.
 3. Choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for the local Bridge service.
 4. On the first SSH connection, compare the displayed server fingerprint with the fingerprint from your hosting provider or existing SSH client. Approving it saves that host key for future connections. Finder uses the authenticated SSH connection to reach Bridge on the server's loopback interface. The SSH password or key passphrase stays in memory during sign-in.
 
 The operator password authorizes the configured operations. Finder holds it in memory during the session. Bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
 
-The default configuration enables inventory viewing and moves, moderation, player management, and server settings. Any `false` values already saved in the config continue to control those permissions.
+The SSH form collapses after connection. Click **SSH Connection** to reopen it. The **Players** tab contains **Online**, **Offline**, and **Bans**. The **Server** tab contains the server and world settings.
 
-Right-click a player to **Kick**, **Ban**, or **Open Inventory**. **Ban** adds a permanent ban to Minecraft's native profile ban list. Open the **Bans** tab and select a profile to **Unban**. Players and the visible ban list poll every two seconds after each response.
+The default configuration enables inventory viewing and edits, moderation, player management, and server settings. Any `false` values already saved in the config continue to control those permissions.
+
+Right-click an online player to **Kick**, **Ban**, or **Open Inventory**. **Offline** lists profiles known to this server with search and pagination. Right-click an offline profile to copy its UUID, issue a ban, or view its saved inventory if a compatible OpenInv installation allows offline access. Saved inventories open read-only and can be refreshed manually. **Ban** uses Minecraft's native profile ban list. Use **Bans** to select and unban a profile.
 
 **Game Mode** offers Survival, Creative, Adventure, and Spectator. **Teleport** sends the selected player to another online player or to X, Y, and Z in a selected world. **Heal & Feed**, **Kill**, **Freeze**, and **Unfreeze** take effect when selected. Player movement freeze lasts for the current login on the server. **Attributes** shows the supported base, effective, and default values and accepts a new base value through **Apply**. **Reset** restores the selected default. Bridge logs operations on the server.
 
-**Server Settings** shows the current tick rate and frozen state. Choose a world for PvP, weather, difficulty, time presets, and keep inventory. Tick controls apply to the server and the world controls apply to the chosen world. Settings use the server API's runtime state and persistence.
+Right-click the main **Players** tab header for actions on all online players. The panel gets a fresh roster for group commands and reports applied and skipped players. Players who leave before their action are skipped. For teleport to a player, the destination is excluded. The inventory browser opens one online player's inventory at a time. Group attributes show one sample set of values and apply the selected base value or each player's default to the group.
 
-The inventory window refreshes after each one-second interval while it is open. Drag a stack to an empty slot to move it or onto another stack to swap the two. The bridge preserves the stack data and rejects moves based on an outdated inventory or an incompatible armor slot.
+**Server** shows the current tick rate and frozen state. Choose a world for PvP, weather, difficulty, time presets, and keep inventory. Tick controls apply to the server and the world controls apply to the chosen world. Settings use the server API's runtime state and persistence.
+
+The live inventory window refreshes about once a second. Drag a stack to an empty slot to move it, onto another stack to swap the two, or onto **Trash** to delete the whole stack. The bridge rejects edits based on an outdated inventory and moves to incompatible armor slots.
+
+To manage accounts on a server running **AuthMeReloaded**, add `authme-admin: true` to `plugins/MinecraftFinderBridge/config.yml` and restart. Open **AuthMe** from a specific online or offline player's context menu. The window shows registration and login status and can submit a password change, unregister the account, or log out a signed-in player. These requests use the public AuthMe v3 API and run asynchronously in AuthMe. Use **Refresh** to see the latest registration or login status. Finder clears the masked new-password field on submit and sends the password only through the authenticated SSH connection.
 
 Finder automatically reads matching vanilla or Fabric client textures, including block textures. Use **Client JAR…** to select another installed client archive. For inventory renders, use [Icon Exporter](https://modrinth.com/mod/icon-exporter) and `/iconexporter export` in your Minecraft client. Finder looks for `icon-exports-x64` in the local game folder. **Item Icons…** selects a different export directory. Rendered icons take priority over raw textures. Slots with missing artwork show a placeholder, and variants can display the base icon.
 

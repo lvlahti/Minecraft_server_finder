@@ -2,7 +2,7 @@
 
 from math import isfinite
 import tkinter as tk
-from tkinter import ttk
+from tkinter import simpledialog, ttk
 
 from .operator_bridge import OperatorPlayer, OperatorRoster
 
@@ -10,12 +10,13 @@ GAME_MODES = ("Survival", "Creative", "Adventure", "Spectator")
 
 
 class TeleportDialog:
-    def __init__(self, parent: tk.Misc, player: OperatorPlayer, roster: OperatorRoster) -> None:
+    def __init__(self, parent: tk.Misc, player: OperatorPlayer | None, roster: OperatorRoster) -> None:
         self.result: tuple[str, dict] | None = None
-        self.players = {entry.name: entry.uuid for entry in roster.players if entry.uuid != player.uuid}
+        self.players = {entry.name: entry.uuid for entry in roster.players if player is None or entry.uuid != player.uuid}
         self.worlds = {entry.name: entry.uuid for entry in roster.worlds}
         self.window = tk.Toplevel(parent)
-        self.window.title(f"Teleport — {player.name}")
+        name = player.name if player else "All online players"
+        self.window.title(f"Teleport — {name}")
         self.window.transient(parent)
         self.window.minsize(395, 230)
         self.mode = tk.StringVar(self.window, value="player" if self.players else "coordinates")
@@ -27,7 +28,7 @@ class TeleportDialog:
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(1, weight=1)
-        ttk.Label(panel, text=f"Teleport {player.name}", style="Section.TLabel").grid(row=0, column=0, sticky="w", columnspan=2)
+        ttk.Label(panel, text=f"Teleport {name}", style="Section.TLabel").grid(row=0, column=0, sticky="w", columnspan=2)
         ttk.Radiobutton(panel, text="To player", variable=self.mode, value="player",
                         command=self.update_mode, state="normal" if self.players else "disabled").grid(
             row=1, column=0, sticky="w", pady=(8, 3))
@@ -93,3 +94,29 @@ class TeleportDialog:
             x, y, z = coordinates
             self.result = "teleport-coordinate", {"world": world, "x": x, "y": y, "z": z}
         self.window.destroy()
+
+
+class InventoryPicker(simpledialog.Dialog):
+    def __init__(self, parent: tk.Misc, players: tuple[OperatorPlayer, ...]) -> None:
+        self.players = players
+        self.result: OperatorPlayer | None = None
+        super().__init__(parent, "Online Inventories")
+
+    def body(self, parent: tk.Misc) -> ttk.Combobox:
+        ttk.Label(parent, text="Choose an online player's inventory.").pack(anchor="w", pady=(0, 6))
+        self.player_box = ttk.Combobox(parent, state="readonly", values=tuple(player.name for player in self.players),
+                                       width=25)
+        self.player_box.pack(fill="x")
+        self.player_box.current(0)
+        return self.player_box
+
+    def buttonbox(self) -> None:
+        bar = ttk.Frame(self, padding=(10, 0, 10, 8))
+        bar.pack(anchor="e")
+        ttk.Button(bar, text="Open", command=self.ok).pack(side="left", padx=(0, 5))
+        ttk.Button(bar, text="Cancel", command=self.cancel).pack(side="left")
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
+
+    def apply(self) -> None:
+        self.result = self.players[self.player_box.current()]

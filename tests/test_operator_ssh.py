@@ -12,8 +12,9 @@ from uuid import uuid4
 import paramiko
 
 from finder.operator_bridge import (
-    BridgeError, connect_ssh, fetch_bans, fetch_inventory, fetch_roster, get_attributes, get_server_settings,
-    manage_player, moderate_player, move_inventory,
+    BridgeError, authme_account, connect_ssh, fetch_bans, fetch_inventory, fetch_offline, fetch_offline_inventory,
+    fetch_roster, get_attributes, get_server_settings, manage_online_players, manage_player, moderate_player,
+    move_inventory, trash_inventory,
 )
 from finder.operator_ssh import PASSWORD, SSHError, SSHHostKeyNeeded, SSHLogin
 
@@ -21,6 +22,7 @@ BRIDGE_PASSWORD = "fixture:نمونه"
 SSH_PASSWORD = "test-only-password"
 PLAYER = "5d652f5c-7dc5-4617-8874-c268b94db709"
 OTHER_PLAYER = "fe916e36-9034-4475-b769-3e42940716cf"
+OFFLINE_PLAYER = "f087fc9a-7463-4fe8-b43d-c4645dcaa3d4"
 WORLD = "55f60045-d30c-4458-8818-ea387e524b07"
 BRIDGE_PORT = 7676
 
@@ -39,6 +41,11 @@ class FixtureSSHServer(paramiko.ServerInterface):
         self.mode = "SURVIVAL"
         self.extra_player = False
         self.actions = []
+        self.group_actions = []
+        self.account_actions = []
+        self.registered = True
+        self.logged_in = True
+        self.item_present = True
         self.frozen_player = False
         self.frozen_ticks = False
         self.tick_rate = 20.0
@@ -71,6 +78,40 @@ class FixtureSSHServer(paramiko.ServerInterface):
             return
         if path == "/v1/bans":
             data = {"bans": [self.ban] if self.ban else []}
+        elif path == "/v1/offline" and method == "POST":
+            rows = [{"name": "Returning", "uuid": OFFLINE_PLAYER}]
+            if not self.online:
+                rows.insert(0, {"name": "Miner", "uuid": PLAYER})
+            query = args["query"].lower()
+            rows = [row for row in rows if query in row["name"].lower() or query in row["uuid"]]
+            data = {"total": len(rows), "offset": 0, "players": rows}
+        elif path == f"/v1/offline-inventory/{OFFLINE_PLAYER}" and method == "GET":
+            data = {"uuid": OFFLINE_PLAYER, "slots": [
+                {"section": "Hotbar", "slot": "1", "index": 0, "item": "minecraft:bread", "amount": 2}
+            ]}
+        elif path == "/v1/authme" and method == "POST":
+            player, action = args["uuid"], args["action"]
+            assert (player, args["name"]) in ((PLAYER, "Miner"), (OFFLINE_PLAYER, "Returning"))
+            data = {"uuid": player}
+            if action == "status":
+                online = player == PLAYER and self.online
+                data.update(registered=self.registered, online=online, loggedIn=online and self.logged_in)
+            else:
+                self.account_actions.append((action, player))
+                if action == "unregister":
+                    self.registered = False
+                if action == "logout":
+                    self.logged_in = False
+                if action == "set-password":
+                    assert args["password"] == "fixture-player-password"
+                data["submitted"] = True
+        elif path == "/v1/player-batch" and method == "POST":
+            self.group_actions.append(args)
+            online = {PLAYER} if self.online else set()
+            if self.extra_player:
+                online.add(OTHER_PLAYER)
+            applied = len(online.intersection(args["players"]))
+            data = {"applied": applied, "skipped": len(args["players"]) - applied}
         elif path == "/v1/settings":
             if method == "POST":
                 setting = args["setting"]
@@ -88,14 +129,15 @@ class FixtureSSHServer(paramiko.ServerInterface):
                 {"key": key, "base": value, "effective": value, "default": 1.0 if key.endswith(":scale") else 20.0}
                 for key, value in self.attributes.items()
             ]}
-        elif path == "/v1/moderation" and method == "POST" and args["uuid"] == PLAYER:
+        elif path == "/v1/moderation" and method == "POST" and args["uuid"] in (PLAYER, OFFLINE_PLAYER):
+            player = args["uuid"]
             if args["action"] == "ban":
-                self.ban = {"uuid": PLAYER, "name": "Miner", "reason": args["reason"]}
+                self.ban = {"uuid": player, "name": "Miner" if player == PLAYER else "Returning", "reason": args["reason"]}
             if args["action"] == "unban":
                 self.ban = None
-            else:
+            elif player == PLAYER:
                 self.online = False
-            data = {"uuid": PLAYER}
+            data = {"uuid": player}
         elif path == "/v1/player-action" and method == "POST" and args["uuid"] == PLAYER:
             self.actions.append(args)
             if args["action"] == "gamemode":
@@ -107,20 +149,26 @@ class FixtureSSHServer(paramiko.ServerInterface):
             data = {"uuid": PLAYER}
         elif path.startswith(f"/v1/inventory/{PLAYER}"):
             if method == "POST":
-                if args["revision"] != self.revision or args["from"] != self.index:
+                if not self.item_present or args["revision"] != self.revision or args["from"] != self.index:
                     channel.sendall(b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     return
-                self.index = args["to"]
+                if path.endswith("/trash"):
+                    self.item_present = False
+                else:
+                    self.index = args["to"]
                 self.revision = str(uuid4())
             data = {"uuid": PLAYER, "revision": self.revision, "slots": [
                 {"section": "Hotbar", "slot": str(self.index + 1), "index": self.index,
                  "item": "minecraft:bread", "amount": 4}
-            ]}
+            ] if self.item_present else []}
         else:
             data = {
                 "server": "Purpur", "minecraft": "26.3", "maxPlayers": 20, "inventoryRead": True,
-                "inventoryWrite": True, "moderation": True, "playerManagement": True, "plugins": {},
+                "inventoryWrite": True, "moderation": True, "playerManagement": True,
+                "plugins": {"OpenInv": "5.3.5", "AuthMe": "6.0.1"},
                 "serverSettings": True,
+                "offlinePlayers": True, "offlineInventory": True, "inventoryTrash": True,
+                "bulkActions": True, "authMeAdmin": True,
                 "worlds": [{"uuid": WORLD, "name": "world"}],
                 "players": [{"name": "Miner", "uuid": PLAYER, "ping": self.ping, "mode": self.mode,
                              "frozen": self.frozen_player}] if self.online else [],
@@ -174,6 +222,59 @@ def ssh_bridge_fixture():
 
 
 class OperatorSSHTest(unittest.TestCase):
+    def test_offline_and_authme_actions_target_server_profiles(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            trust = Path(directory) / "known-hosts"
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_PASSWORD, trust)
+            connection, roster = connect_ssh(login, BRIDGE_PASSWORD, trust, first.exception)
+            try:
+                self.assertTrue(roster.offline_players and roster.offline_inventory and roster.authme_admin)
+                page = fetch_offline(connection, 40, "turn")
+                self.assertEqual((page.offset, page.total), (0, 1))
+                player = page.players[0]
+                self.assertEqual(player.uuid, OFFLINE_PLAYER)
+                inventory = fetch_offline_inventory(connection, player.uuid)
+                self.assertIsNone(inventory.revision)
+                self.assertEqual(inventory.slots[0].amount, 2)
+                moderate_player(connection, "ban", player.uuid)
+                self.assertEqual(fetch_bans(connection)[0].uuid, OFFLINE_PLAYER)
+                moderate_player(connection, "unban", player.uuid)
+                self.assertTrue(authme_account(connection, "status", player).registered)
+                self.assertFalse(authme_account(connection, "status", player).online)
+                self.assertIsNone(authme_account(connection, "set-password", player, "fixture-player-password"))
+                self.assertIsNone(authme_account(connection, "unregister", player))
+                self.assertFalse(authme_account(connection, "status", player).registered)
+                self.assertEqual(stub.account_actions, [("set-password", OFFLINE_PLAYER), ("unregister", OFFLINE_PLAYER)])
+            finally:
+                connection.close()
+
+    def test_trash_checks_revision_and_batch_uses_all_online_players(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            trust = Path(directory) / "known-hosts"
+            stub.extra_player = True
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_PASSWORD, trust)
+            connection, roster = connect_ssh(login, BRIDGE_PASSWORD, trust, first.exception)
+            try:
+                self.assertTrue(roster.inventory_trash and roster.bulk_actions)
+                original = fetch_inventory(connection, PLAYER)
+                moved = move_inventory(connection, PLAYER, original.revision, 0, 1)
+                with self.assertRaisesRegex(BridgeError, "inventory changed"):
+                    trash_inventory(connection, PLAYER, original.revision, 0)
+                self.assertTrue(stub.item_present)
+                deleted = trash_inventory(connection, PLAYER, moved.revision, 1)
+                self.assertEqual(deleted.slots, ())
+                self.assertNotEqual(moved.revision, deleted.revision)
+                result = manage_online_players(connection, "heal", {})
+                self.assertEqual((result.applied, result.skipped), (2, 0))
+                self.assertEqual(stub.group_actions[-1]["players"], [PLAYER, OTHER_PLAYER])
+                result = manage_online_players(connection, "teleport-player", {"target": OTHER_PLAYER})
+                self.assertEqual((result.applied, result.skipped), (1, 0))
+                self.assertEqual(stub.group_actions[-1]["players"], [PLAYER])
+            finally:
+                connection.close()
+
     def test_verified_ssh_routes_only_to_the_local_bridge_and_reuses_host_key(self):
         with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
             trust = Path(directory) / "known-hosts"

@@ -79,6 +79,9 @@ final class BridgeHttpTest {
             assertEquals(403, request(server, "GET", "/v1/settings", SECRET).statusCode());
             assertEquals(403, request(server, "GET", "/v1/attributes/" + PLAYER, SECRET).statusCode());
             assertEquals(403, request(server, "POST", "/v1/inventory/" + PLAYER + "/move", SECRET, "{}").statusCode());
+            assertEquals(403, request(server, "POST", "/v1/inventory/" + PLAYER + "/trash", SECRET, "{}").statusCode());
+            assertEquals(403, request(server, "POST", "/v1/player-batch", SECRET, "{}").statusCode());
+            assertEquals(403, request(server, "POST", "/v1/authme", SECRET, "{}").statusCode());
             assertEquals(200, request(server, "GET", "/v1/players", SECRET).statusCode());
         }
     }
@@ -105,7 +108,7 @@ final class BridgeHttpTest {
                     assertEquals("freeze-ticks", body.get("setting").getAsString());
                     assertTrue(BridgeHttp.flag(body, "value"));
                     return roster();
-                });
+                }, null, null, null, null, null);
         try (var server = new BridgeHttp(0, PASSWORD, operations)) {
             String action = "{\"action\":\"ban\",\"uuid\":\"" + PLAYER + "\"}";
             assertEquals(401, request(server, "POST", "/v1/moderation", null, action).statusCode());
@@ -125,6 +128,46 @@ final class BridgeHttpTest {
     }
 
     @Test
+    void directoryTrashAndAccountRoutesRequireAuthenticatedExactRequests() throws Exception {
+        var writes = new AtomicInteger();
+        var operations = new BridgeHttp.Operations(BridgeHttpTest::roster, null, null, null, null, null, null,
+                null, null, body -> {
+                    assertEquals(40, BridgeHttp.number(body, "offset"));
+                    return roster();
+                }, id -> PLAYER.equals(id) ? roster() : null, (id, body) -> {
+                    assertEquals(PLAYER, id);
+                    assertEquals(2, BridgeHttp.number(body, "from"));
+                    throw new BridgeHttp.Failure(409);
+                }, body -> {
+                    assertEquals("heal", BridgeHttp.text(body, "action", 24));
+                    writes.incrementAndGet();
+                    return roster();
+                }, body -> {
+                    assertEquals("set-password", BridgeHttp.text(body, "action", 16));
+                    writes.incrementAndGet();
+                    return roster();
+                });
+        String trash = "/v1/inventory/" + PLAYER + "/trash";
+        String account = "{\"action\":\"set-password\",\"password\":\"fixture-player-secret\"}";
+        try (var server = new BridgeHttp(0, PASSWORD, operations)) {
+            assertEquals(401, request(server, "POST", "/v1/authme", null, account).statusCode());
+            assertEquals(401, request(server, "POST", "/v1/player-batch", null, "{}").statusCode());
+            assertEquals(401, request(server, "GET", "/v1/offline-inventory/" + PLAYER, null).statusCode());
+            assertEquals(0, writes.get());
+            assertEquals(405, request(server, "GET", trash, SECRET).statusCode());
+            assertEquals(404, request(server, "POST", "/v1/inventory/invalid/trash", SECRET, "{}").statusCode());
+            assertEquals(409, request(server, "POST", trash, SECRET, "{\"from\":2}").statusCode());
+            assertEquals(200, request(server, "POST", "/v1/offline", SECRET, "{\"offset\":40}").statusCode());
+            assertEquals(200, request(server, "GET", "/v1/offline-inventory/" + PLAYER, SECRET).statusCode());
+            assertEquals(200, request(server, "POST", "/v1/player-batch", SECRET, "{\"action\":\"heal\"}").statusCode());
+            var reply = request(server, "POST", "/v1/authme", SECRET, account);
+            assertEquals(200, reply.statusCode());
+            assertFalse(reply.body().contains("fixture-player-secret"));
+            assertEquals(2, writes.get());
+        }
+    }
+
+    @Test
     void restoresOnlyTheSaltedVerifierAndAcceptsTheOriginalPassword() {
         String stored = PASSWORD.stored();
         assertFalse(stored.contains(SECRET));
@@ -139,6 +182,7 @@ final class BridgeHttpTest {
         try (var input = BridgeHttpTest.class.getResourceAsStream("/config.yml")) {
             String config = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(config.contains("operator-password: ''"));
+            assertTrue(config.contains("authme-admin: false"));
             for (String permission : new String[]{"inventory-read", "inventory-write", "moderation", "player-management", "server-settings"}) {
                 assertTrue(config.contains(permission + ": true"));
             }

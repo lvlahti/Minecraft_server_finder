@@ -13,11 +13,13 @@ import aiohttp
 from PIL import Image
 
 from .images import MAX_PNG_BYTES, load_png
-from .operator_ssh import SSHBridge, SSHHostKeyNeeded, SSHLogin
+from .operator_ssh import SSHBridge, SSHError, SSHHostKeyNeeded, SSHLogin
 from .protocols import plain_text
 
 TEXTURE_PATTERN = re.compile(r"[0-9a-f]{32,64}")
 ARMOR_INDEX = {"Feet": 36, "Legs": 37, "Chest": 38, "Head": 39}
+OFFLINE_PAGE_SIZE = 40
+BATCH_SIZE = 8
 
 
 class BridgeError(ValueError):
@@ -71,6 +73,46 @@ class OperatorRoster:
     player_management: bool = False
     worlds: tuple[OperatorWorld, ...] = ()
     server_settings: bool = False
+    offline_players: bool = False
+    offline_inventory: bool = False
+    inventory_trash: bool = False
+    bulk_actions: bool = False
+    authme_admin: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class OfflinePlayer:
+    name: str
+    uuid: str
+
+
+@dataclass(frozen=True, slots=True)
+class OfflinePage:
+    offset: int
+    total: int
+    players: tuple[OfflinePlayer, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class AuthMeStatus:
+    registered: bool
+    online: bool
+    logged_in: bool
+
+
+@dataclass(frozen=True, slots=True)
+class BatchResult:
+    applied: int
+    skipped: int
+    unconfirmed: int = 0
+    unsent: int = 0
+    issue: str = ""
+
+    def summary(self, action: str) -> str:
+        counts = f"{self.applied:,} applied, {self.skipped:,} skipped"
+        if self.issue:
+            counts += f", {self.unconfirmed:,} unconfirmed, {self.unsent:,} unsent. {self.issue}"
+        return f"{action} · {counts}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,6 +189,10 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
         raise BridgeError("This operation is disabled in the server's Bridge settings.", status)
     if status == 404 and path.startswith("/v1/inventory/"):
         raise BridgeError("The selected player has left the server.", status)
+    if status == 404 and path.startswith("/v1/offline-inventory/"):
+        raise BridgeError("OpenInv could not load the selected player's saved inventory.", status)
+    if status == 404 and path == "/v1/authme":
+        raise BridgeError("The selected profile or AuthMe account is no longer available.", status)
     if status == 404 and path in ("/v1/moderation", "/v1/player-action"):
         raise BridgeError("The selected player, world, or ban is no longer available.", status)
     if status == 404 and path.startswith("/v1/attributes/"):
@@ -154,7 +200,14 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
     if status == 404 and path == "/v1/settings":
         raise BridgeError("The selected world is no longer available.", status)
     if status == 409:
-        message = "The inventory changed before your move." if path.endswith("/move") else "The server rejected that action."
+        if path.startswith("/v1/offline-inventory/"):
+            message = "This player came online. Open their inventory from the Online tab."
+        elif path.endswith(("/move", "/trash")):
+            message = "The inventory changed. Select the item again."
+        elif path == "/v1/authme":
+            message = "AuthMe could not match the account safely, or its login status changed."
+        else:
+            message = "The server rejected that action."
         raise BridgeError(message, status)
     if status == 422:
         message = "That item does not fit the destination slot." if path.endswith("/move") else "The server rejected that value."
@@ -235,9 +288,30 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("playerManagement") is True,
             tuple(OperatorWorld(str(UUID(world["uuid"])), text_field(world["name"], 80)) for world in worlds),
             data.get("serverSettings") is True,
+            data.get("offlinePlayers") is True,
+            data.get("offlineInventory") is True,
+            data.get("inventoryTrash") is True,
+            data.get("bulkActions") is True,
+            data.get("authMeAdmin") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
+
+
+def fetch_offline(connection: BridgeConnection, offset: int, query: str) -> OfflinePage:
+    data = request_json(connection, "/v1/offline", 48 * 1024, {"offset": offset, "query": plain_text(query, 100)})
+    try:
+        start, total = number_field(data["offset"]), number_field(data["total"])
+        rows = data["players"]
+        if (start > offset or start % OFFLINE_PAGE_SIZE or not isinstance(rows, list)
+                or start > total or len(rows) != min(OFFLINE_PAGE_SIZE, total - start)):
+            raise ValueError
+        players = tuple(OfflinePlayer(plain_text(row.get("name"), 32), str(UUID(row["uuid"]))) for row in rows)
+        if len({player.uuid for player in players}) != len(players):
+            raise ValueError
+        return OfflinePage(start, total, players)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise BridgeError("The bridge returned an invalid offline player list.") from None
 
 
 def inventory_snapshot(data: dict, player_id: str) -> InventorySnapshot:
@@ -276,10 +350,23 @@ def fetch_inventory(connection: BridgeConnection, uuid: str) -> InventorySnapsho
     return inventory_snapshot(data, player_id)
 
 
+def fetch_offline_inventory(connection: BridgeConnection, uuid: str) -> InventorySnapshot:
+    player_id = str(UUID(uuid))
+    data = request_json(connection, f"/v1/offline-inventory/{player_id}", 96 * 1024)
+    return inventory_snapshot(data, player_id)
+
+
 def move_inventory(connection: BridgeConnection, uuid: str, revision: str, source: int, target: int) -> InventorySnapshot:
     player_id = str(UUID(uuid))
     payload = {"revision": str(UUID(revision)), "from": source, "to": target}
     data = request_json(connection, f"/v1/inventory/{player_id}/move", 96 * 1024, payload)
+    return inventory_snapshot(data, player_id)
+
+
+def trash_inventory(connection: BridgeConnection, uuid: str, revision: str, source: int) -> InventorySnapshot:
+    player_id = str(UUID(uuid))
+    payload = {"revision": str(UUID(revision)), "from": source}
+    data = request_json(connection, f"/v1/inventory/{player_id}/trash", 96 * 1024, payload)
     return inventory_snapshot(data, player_id)
 
 
@@ -311,6 +398,47 @@ def send_player_action(connection: BridgeConnection, route: str, uuid: str, opti
     reply = request_json(connection, route, 2048, {**options, "uuid": player_id})
     if reply.get("uuid") != player_id:
         raise BridgeError("The bridge returned an invalid player action response.")
+
+
+def manage_online_players(connection: BridgeConnection, action: str, options: dict) -> BatchResult:
+    roster = fetch_roster(connection)
+    if not roster.bulk_actions:
+        raise BridgeError("Update the server's Bridge to use actions for all online players.")
+    destination = options.get("target") if action == "teleport-player" else None
+    players = [player.uuid for player in roster.players if player.uuid != destination]
+    applied = skipped = 0
+    for offset in range(0, len(players), BATCH_SIZE):
+        group = players[offset:offset + BATCH_SIZE]
+        try:
+            reply = request_json(connection, "/v1/player-batch", 2048, {**options, "action": action, "players": group})
+            try:
+                confirmed, missed = number_field(reply["applied"]), number_field(reply["skipped"])
+                if confirmed + missed != len(group):
+                    raise ValueError
+            except (KeyError, ValueError):
+                raise BridgeError("The bridge returned an invalid group action response.") from None
+        except (BridgeError, SSHError) as error:
+            return BatchResult(applied, skipped, len(group), len(players) - offset - len(group), str(error))
+        applied += confirmed
+        skipped += missed
+    return BatchResult(applied, skipped)
+
+
+def authme_account(connection: BridgeConnection, action: str, player: OperatorPlayer | OfflinePlayer,
+                   password: str | None = None) -> AuthMeStatus | None:
+    player_id = str(UUID(player.uuid))
+    body = {"action": action, "uuid": player_id, "name": player.name}
+    if password is not None:
+        body["password"] = password
+    reply = request_json(connection, "/v1/authme", 2048, body)
+    if reply.get("uuid") == player_id:
+        if action == "status":
+            flags = reply.get("registered"), reply.get("online"), reply.get("loggedIn")
+            if all(type(value) is bool for value in flags):
+                return AuthMeStatus(*flags)
+        elif reply.get("submitted") is True:
+            return None
+    raise BridgeError("The bridge returned an invalid AuthMe response.")
 
 
 def decimal_field(value: object) -> float:

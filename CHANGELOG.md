@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.10.0-preview.1
+
+- The SSH form collapses after connection. Operator Panel now has **Players** and **Server** tabs.
+- **Players** contains live online players, searchable offline profiles, and bans. Added offline profile bans and read-only saved inventories through compatible OpenInv installations.
+- Dropping a stack onto **Trash** in a live inventory deletes it. Bridge checks that the inventory revision still matches.
+- Right-click **Players** for group moderation, game modes, teleport, heal, kill, freeze, and attributes across online players.
+- Bridge 1.3.0 supports optional AuthMeReloaded account status, password changes, unregister, and logout for individual profiles. Enable `authme-admin` on the server.
+
 ## v1.9.0-preview.1
 
 - Bridge 1.2.0 uses an operator-chosen password over SSH. The bridge saves a salted verifier during setup. Inventory, moderation, player management, and server settings are enabled by default.
