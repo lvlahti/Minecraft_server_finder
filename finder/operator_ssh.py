@@ -28,12 +28,21 @@ class SSHError(ValueError):
 
 
 class SSHHostKeyNeeded(SSHError):
-    def __init__(self, host: str, key: paramiko.PKey) -> None:
-        super().__init__("Confirm the SSH server's host key before signing in.")
+    def __init__(self, host: str, key: paramiko.PKey, previous: paramiko.PKey | None = None) -> None:
+        super().__init__("The saved SSH host key has changed. Check its fingerprint." if previous is not None
+                         else "Confirm the SSH server's host key before signing in.")
         self.host = host
         self.key = key
+        self.previous = previous
+
+    @staticmethod
+    def fingerprint_for(key: paramiko.PKey) -> str:
         digest = base64.b64encode(sha256(key.asbytes()).digest()).decode("ascii").rstrip("=")
-        self.fingerprint = f"SHA256:{digest}"
+        return f"SHA256:{digest}"
+
+    @property
+    def fingerprint(self) -> str:
+        return self.fingerprint_for(self.key)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,9 +55,13 @@ class SSHLogin:
     key_file: str = ""
     secret: str = field(default="", repr=False)
 
+    @property
+    def host_key_name(self) -> str:
+        return self.host if self.port == 22 else f"[{self.host}]:{self.port}"
+
     @classmethod
     def parse(cls, host: str, port: str, username: str, bridge_port: str,
-              method: str, key_file: str, secret: str) -> "SSHLogin":
+              method: str, key_file: str, secret: str, *, require_secret: bool = True) -> "SSHLogin":
         host = host.strip()
         try:
             host = str(ip_address(host.removeprefix("[").removesuffix("]")))
@@ -58,13 +71,13 @@ class SSHLogin:
             except UnicodeError:
                 host = ""
             if len(host) > 253 or not all(DNS_LABEL.fullmatch(part) for part in host.split(".")):
-                raise SSHError("Enter the SSH hostname or IP. Use the separate field for the port.") from None
+                raise SSHError("Enter the SSH hostname or IP. Set the SSH port under Advanced.") from None
         username = username.strip()
         if not username or any(char.isspace() or not char.isprintable() for char in username):
             raise SSHError("Enter your SSH username.")
         if method not in AUTH_METHODS:
             raise SSHError("Choose an SSH authentication method.")
-        if method == PASSWORD and not secret:
+        if require_secret and method == PASSWORD and not secret:
             raise SSHError("Enter your SSH password.")
         if method == PRIVATE_KEY and not key_file.strip():
             raise SSHError("Choose your SSH private key file.")
@@ -74,30 +87,36 @@ class SSHLogin:
 
 
 class ConfirmHostKey(paramiko.MissingHostKeyPolicy):
-    def __init__(self, path: Path, approval: SSHHostKeyNeeded | None) -> None:
-        self.path = path
-        self.approval = approval
-
     def missing_host_key(self, _client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
-        if self.approval is None:
-            raise SSHHostKeyNeeded(hostname, key)
-        if self.approval.host != hostname or self.approval.key != key:
-            raise SSHError("The SSH host key changed before sign-in. Check its fingerprint.")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(self.path) + ".lock", timeout=2):
-            saved = paramiko.HostKeys()
-            previous = ""
-            if self.path.is_file():
-                saved.load(str(self.path))
-                previous = self.path.read_text(encoding="utf-8")
-            if hostname in saved:
-                if not saved.check(hostname, key):
-                    raise SSHError("The saved SSH host key has changed. Check its fingerprint.")
-                return
-            with atomic_text(self.path, "utf-8", None) as out:
-                if previous:
-                    out.write(previous.rstrip("\n") + "\n")
-                out.write(f"{hostname} {key.get_name()} {key.get_base64()}\n")
+        raise SSHHostKeyNeeded(hostname, key)
+
+
+def read_host_keys(path: Path) -> paramiko.HostKeys:
+    records = paramiko.HostKeys()
+    if path.is_file():
+        records.load(str(path))
+    return records
+
+
+def verify_saved_key(keys, approval: SSHHostKeyNeeded) -> None:
+    if keys and approval.key not in keys.values() and approval.previous not in keys.values():
+        raise SSHError("The saved SSH identity changed while you were confirming it. Reconnect and verify again.")
+
+
+def remember_host_key(path: Path, approval: SSHHostKeyNeeded) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(str(path) + ".lock", timeout=2):
+        records = read_host_keys(path)
+        verify_saved_key(records.lookup(approval.host), approval)
+        with atomic_text(path, "utf-8", None) as out:
+            for host, keys in records.items():
+                if host == approval.host or (host.startswith("|1|")
+                                             and paramiko.HostKeys.hash_host(approval.host, host) == host):
+                    continue
+                for key in keys.values():
+                    out.write(f"{host} {key.get_name()} {key.get_base64()}\n")
+            key = approval.key
+            out.write(f"{approval.host} {key.get_name()} {key.get_base64()}\n")
 
 
 class SSHBridge:
@@ -110,11 +129,21 @@ class SSHBridge:
     def open(cls, login: SSHLogin, trust_file: Path, approval: SSHHostKeyNeeded | None = None) -> "SSHBridge":
         client = paramiko.SSHClient()
         ready = False
+        hostname = login.host_key_name
         try:
-            client.load_system_host_keys()
-            if trust_file.is_file():
-                client.load_host_keys(str(trust_file))
-            client.set_missing_host_key_policy(ConfirmHostKey(trust_file, approval))
+            saved = read_host_keys(trust_file).lookup(hostname)
+            keys = client.get_host_keys()
+            if approval is not None:
+                if approval.host != hostname:
+                    raise SSHError("The SSH host or port changed. Connect again to verify that server.")
+                verify_saved_key(saved, approval)
+                keys.add(hostname, approval.key.get_name(), approval.key)
+            elif saved:
+                for key in saved.values():
+                    keys.add(hostname, key.get_name(), key)
+            else:
+                client.load_system_host_keys()
+            client.set_missing_host_key_policy(ConfirmHostKey())
             use_agent = login.method == SSH_AGENT
             client.connect(
                 login.host, port=login.port, username=login.username,
@@ -124,16 +153,22 @@ class SSHBridge:
                 look_for_keys=use_agent, allow_agent=use_agent,
                 timeout=8, banner_timeout=8, auth_timeout=12, channel_timeout=REQUEST_TIMEOUT,
             )
+            if approval is not None:
+                remember_host_key(trust_file, approval)
             ready = True
             return cls(client, login)
-        except paramiko.BadHostKeyException:
-            raise SSHError("The saved SSH host key has changed. Check its fingerprint.") from None
+        except paramiko.BadHostKeyException as error:
+            if approval is not None:
+                raise SSHError("The SSH identity changed during verification. Reconnect and verify again.") from None
+            raise SSHHostKeyNeeded(hostname, error.key, error.expected_key) from None
         except paramiko.PasswordRequiredException:
             raise SSHError("Enter the passphrase for your SSH private key.") from None
         except paramiko.AuthenticationException:
             raise SSHError("SSH sign-in failed. Check the username and authentication method.") from None
         except LockTimeout:
             raise SSHError("The SSH host key store is busy. Try again.") from None
+        except paramiko.ssh_exception.NoValidConnectionsError:
+            raise SSHError(f"Could not reach SSH at {hostname}. Check the SSH port and that the server is online.") from None
         except paramiko.SSHException:
             raise SSHError("Could not establish SSH. Check the host, port, and authentication method.") from None
         except OSError:
@@ -151,6 +186,16 @@ class SSHBridge:
             channel = transport.open_channel(
                 "direct-tcpip", ("127.0.0.1", self.bridge_port), ("127.0.0.1", 0), timeout=REQUEST_TIMEOUT,
             )
+        except paramiko.ChannelException as error:
+            if error.code == 1:
+                raise SSHError(
+                    f"SSH signed in. Allow local TCP forwarding to 127.0.0.1:{self.bridge_port} for this SSH account."
+                ) from None
+            if error.code == 2:
+                raise SSHError(
+                    f"SSH signed in. Start Minecraft Finder Bridge and check its port ({self.bridge_port}) under Advanced."
+                ) from None
+            raise SSHError(f"SSH signed in, but opening the Bridge tunnel failed (SSH code {error.code}).") from None
         except (paramiko.SSHException, OSError):
             raise SSHError(
                 f"SSH connected, but could not reach Bridge at 127.0.0.1:{self.bridge_port} on the server."

@@ -5,7 +5,7 @@ from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 from PIL import Image, ImageDraw, ImageTk
 
@@ -31,12 +31,11 @@ from .operator_bridge import (
     manage_online_players,
     manage_player,
     moderate_player,
-    operator_password,
 )
 from .operator_inventory import InventoryWindow
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
-from .operator_ssh_window import SSHLoginDialog
+from .operator_ssh_window import SSHConnectionForm
 from .storage import atomic_text
 
 PAGE_SIZE = 40
@@ -94,13 +93,11 @@ class OperatorDialog:
         self.page = 0
         self.ssh_open = True
 
-        self.password = tk.StringVar(self.window)
-        self.show_password = tk.BooleanVar(self.window)
         self.search = tk.StringVar(self.window)
         self.offline_search = tk.StringVar(self.window)
         self.offline_status = tk.StringVar(self.window, value="Connect to a server to see its offline players.")
         self.summary = tk.StringVar(self.window)
-        self.status = tk.StringVar(self.window, value="Enter the operator password from your server and connect via SSH.")
+        self.status = tk.StringVar(self.window, value="Choose a saved server or enter its SSH details.")
         self.page_status = tk.StringVar(self.window)
         self.ban_status = tk.StringVar(self.window, value="Connect to a server to see its bans.")
 
@@ -116,18 +113,10 @@ class OperatorDialog:
         self.ssh_header.grid(row=0, column=0, sticky="w")
         settings = self.ssh_form = ttk.Frame(connection_area, padding=8, relief="groove", borderwidth=2)
         settings.grid(row=1, column=0, sticky="ew", pady=(5, 0))
-        settings.columnconfigure(1, weight=1)
-        ttk.Label(settings, text="Operator password").grid(row=0, column=0, sticky="w", padx=(0, 8))
-        self.password_entry = ttk.Entry(settings, textvariable=self.password, show="•")
-        self.password_entry.grid(row=0, column=1, sticky="ew")
-        self.show_check = ttk.Checkbutton(settings, text="Show password", variable=self.show_password, command=self.mask_password)
-        self.show_check.grid(row=0, column=2, padx=(6, 0))
-        setup = ttk.Frame(settings)
-        setup.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(6, 0))
-        self.ssh_button = ttk.Button(setup, text="Connect via SSH…", command=self.ask_for_ssh)
-        self.ssh_button.pack(side="right")
-        self.disconnect_button = ttk.Button(setup, text="Disconnect", command=self.disconnect)
-        self.disconnect_button.pack(side="right", padx=(0, 5))
+        self.ssh_setup = SSHConnectionForm(
+            settings, trust_file.with_name("operator-servers.json"), ssh_defaults, self.status,
+            self.start_ssh, self.disconnect,
+        )
 
         ttk.Label(panel, textvariable=self.summary, anchor="w").grid(row=1, column=0, sticky="ew", pady=(7, 0))
         self.tabs = ttk.Notebook(panel)
@@ -211,12 +200,14 @@ class OperatorDialog:
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.player_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.tabs.bind("<Button-3>", self.group_menu)
-        self.password_entry.bind("<Return>", lambda _event: self.ask_for_ssh())
         self.search.trace_add("write", self.reset_page)
         self.offline_search.trace_add("write", self.reset_offline_page)
         self.show_offline(None)
         self.render()
-        self.password_entry.focus_set()
+        if self.ssh_setup.remember.get():
+            self.ssh_setup.connect_button.focus_set()
+        else:
+            self.ssh_setup.host_entry.focus_set()
 
     def show_ssh_form(self, opened: bool) -> None:
         self.ssh_open = opened
@@ -286,54 +277,50 @@ class OperatorDialog:
         self.ban_table.bind("<<TreeviewSelect>>", lambda _event: self.update_controls())
         self.ban_table.bind("<Button-3>", self.ban_menu)
 
-    def mask_password(self) -> None:
-        self.password_entry.configure(show="" if self.show_password.get() else "•")
-
     def copy_text(self, value: str) -> None:
         self.window.clipboard_clear()
         self.window.clipboard_append(value)
 
     def suggest_ssh_host(self, host: str) -> None:
-        if not self.busy and self.connection is None and host and host != self.ssh_defaults.host:
+        if not self.busy and self.connection is None and host and host != self.ssh_setup.host.get():
             self.ssh_defaults = SSHLogin(host=host)
+            self.ssh_setup.select_defaults(self.ssh_defaults)
 
-    def ask_for_ssh(self) -> None:
-        if self.busy or self.connection is not None:
-            return
-        try:
-            password = operator_password(self.password.get())
-        except BridgeError as error:
-            self.status.set(str(error))
-            self.password_entry.focus_set()
-            return
-        login = SSHLoginDialog(self.window, self.ssh_defaults).result
-        if login is not None and self.window.winfo_exists():
-            self.ssh_defaults = replace(login, secret="")
-            self.show_password.set(False)
-            self.mask_password()
-            self.start_ssh(login, password)
-
-    def start_ssh(self, login: SSHLogin, password: str, approval: SSHHostKeyNeeded | None = None) -> None:
+    def start_ssh(self, login: SSHLogin, password: str, remember: bool,
+                  approval: SSHHostKeyNeeded | None = None) -> None:
         self.busy = True
-        self.status.set(f"Connecting to {login.host} via SSH…")
+        self.status.set(f"Connecting to {login.host_key_name} via SSH…")
         self.update_controls()
         self.ssh_task = self.io.submit(connect_ssh, login, password, self.trust_file, approval)
-        when_finished(self.window, self.ssh_task, lambda task: self.finish_ssh(login, password, task))
+        when_finished(self.window, self.ssh_task, lambda task: self.finish_ssh(login, password, remember, task))
 
-    def finish_ssh(self, login: SSHLogin, password: str,
+    def confirm_ssh_key(self, approval: SSHHostKeyNeeded) -> bool:
+        current = f"{approval.host}\n{approval.key.get_name()} {approval.fingerprint}"
+        if approval.previous is None:
+            return messagebox.askyesno(
+                "Verify SSH Host Key",
+                f"{current}\n\nCompare this fingerprint with your hosting console or a trusted SSH client.\n"
+                "Trust this server and connect?",
+                default=messagebox.NO, parent=self.window,
+            )
+        previous = approval.fingerprint_for(approval.previous)
+        verified = simpledialog.askstring(
+            "SSH Host Key Changed",
+            f"{current}\nPreviously saved: {previous}\n\n"
+            "Enter the new SHA256 fingerprint from your hosting console or trusted SSH client to update this server.",
+            parent=self.window,
+        )
+        return verified is not None and verified.strip() == approval.fingerprint
+
+    def finish_ssh(self, login: SSHLogin, password: str, remember: bool,
                    task: Future[tuple[BridgeConnection, OperatorRoster]]) -> None:
         self.ssh_task = None
         self.busy = False
         try:
             connection, roster = task.result()
         except SSHHostKeyNeeded as approval:
-            verify = (
-                f"{approval.host}\n{approval.key.get_name()} {approval.fingerprint}\n\n"
-                "Compare this fingerprint with the one shown by your SSH client or hosting provider.\n"
-                "Trust this host key?"
-            )
-            if messagebox.askyesno("Verify SSH Host Key", verify, default=messagebox.NO, parent=self.window):
-                self.start_ssh(login, password, approval)
+            if self.confirm_ssh_key(approval):
+                self.start_ssh(login, password, remember, approval)
                 return
             self.status.set("SSH connection cancelled.")
             self.update_controls()
@@ -343,9 +330,11 @@ class OperatorDialog:
             self.update_controls()
             return
         self.connection = connection
+        self.ssh_defaults = replace(login, secret="")
+        issue = self.ssh_setup.remember_success(login, password, remember)
         self.show_roster(roster)
         self.show_ssh_form(False)
-        self.status.set("Connected via SSH · Live")
+        self.status.set(f"Connected via SSH · {issue}" if issue else "Connected via SSH · Live")
         self.schedule_live()
 
     def schedule_live(self, delay: int = LIVE_MS) -> None:
@@ -491,7 +480,7 @@ class OperatorDialog:
         self.live_failed = False
         self.avatar_future = None
         self.photos.clear()
-        self.password.set("")
+        self.ssh_setup.clear_passwords()
         self.show_ssh_form(True)
         self.summary.set("")
         self.status.set("Disconnected.")
@@ -545,13 +534,10 @@ class OperatorDialog:
 
     def update_controls(self) -> None:
         connected = self.connection is not None
-        editing = not connected and not self.busy
         selected = self.selected_player() is not None
         inventory_enabled = bool(self.roster and self.roster.inventory_read)
-        for widget in (self.password_entry, self.show_check, self.ssh_button):
-            widget.configure(state="normal" if editing else "disabled")
+        self.ssh_setup.update_state(connected, self.busy)
         for widget, enabled in (
-            (self.disconnect_button, connected and not self.busy),
             (self.search_entry, connected),
             (self.offline_entry, connected and bool(self.roster and self.roster.offline_players)),
             (self.copy_button, selected),

@@ -2,17 +2,19 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from math import isfinite
+import re
 import tkinter as tk
 from tkinter import ttk
 
 from .minecraft_window import when_finished
 from .operator_bridge import (
-    BatchResult, BridgeConnection, BridgeError, OperatorPlayer, PlayerAttribute, ServerSettings, WorldSettings,
+    BatchResult, BridgeConnection, BridgeError, OfflinePlayer, OperatorPlayer, PlayerAttribute, ServerSettings, WorldSettings,
     fetch_roster, get_attributes, get_server_settings, manage_online_players, manage_player,
 )
 from .operator_ssh import SSHError
 
 TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
+JAVA_USERNAME = re.compile(r"[A-Za-z0-9_]{1,16}")
 
 
 class ServerSettingsPanel:
@@ -34,9 +36,20 @@ class ServerSettingsPanel:
         self.weather = tk.StringVar(self.window)
         self.difficulty = tk.StringVar(self.window)
         self.time = tk.StringVar(self.window)
+        self.whitelist_enabled = tk.BooleanVar(self.window)
+        self.whitelist_name = tk.StringVar(self.window)
+        self.whitelist_note = tk.StringVar(self.window)
+        self.whitelist_rows: tuple[OfflinePlayer, ...] = ()
 
         panel = self.window
-        ticks = ttk.Labelframe(panel, text="Server ticks", padding=8)
+        columns = ttk.Frame(panel)
+        columns.pack(fill="both", expand=True)
+        columns.columnconfigure(0, weight=1)
+        columns.columnconfigure(1, weight=1)
+        columns.rowconfigure(0, weight=1)
+        general = ttk.Frame(columns)
+        general.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        ticks = ttk.Labelframe(general, text="Server ticks", padding=8)
         ticks.pack(fill="x")
         ttk.Label(ticks, textvariable=self.current_rate).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 6))
         ttk.Label(ticks, text="Tick rate").grid(row=1, column=0, padx=(0, 5))
@@ -48,7 +61,7 @@ class ServerSettingsPanel:
         self.freeze_button = ttk.Button(ticks, text="Freeze ticks", command=self.toggle_ticks)
         self.freeze_button.grid(row=1, column=3)
 
-        world = ttk.Labelframe(panel, text="World", padding=8)
+        world = ttk.Labelframe(general, text="World", padding=8)
         world.pack(fill="x", pady=(8, 0))
         world.columnconfigure(1, weight=1)
         ttk.Label(world, text="World").grid(row=0, column=0, sticky="w", padx=(0, 6))
@@ -69,11 +82,85 @@ class ServerSettingsPanel:
         self.time_box = self.world_choice(world, 4, "Set time", self.time, tuple(TIMES), self.change_time)
         self.current_time = ttk.Label(world)
         self.current_time.grid(row=4, column=2, padx=(6, 0), sticky="w")
+        self.build_whitelist(columns)
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(8, 0))
         ttk.Label(footer, textvariable=self.status, wraplength=340).pack(side="left", fill="x")
         self.render()
         self.window.bind("<Map>", self.resume)
+
+    def build_whitelist(self, parent: ttk.Frame) -> None:
+        box = ttk.Labelframe(parent, text="Whitelist", padding=8)
+        box.grid(row=0, column=1, sticky="nsew")
+        box.columnconfigure(0, weight=1)
+        box.rowconfigure(1, weight=1)
+        self.whitelist_check = ttk.Checkbutton(
+            box, text="Enable whitelist", variable=self.whitelist_enabled,
+            command=lambda: self.change("whitelist-enabled", self.whitelist_enabled.get()),
+        )
+        self.whitelist_check.grid(row=0, column=0, sticky="w", pady=(0, 5))
+        self.whitelist_table = ttk.Treeview(box, columns=("player",), show="headings", selectmode="browse", height=5)
+        self.whitelist_table.heading("player", text="Allowed players")
+        self.whitelist_table.column("player", width=225, minwidth=110)
+        self.whitelist_table.grid(row=1, column=0, sticky="nsew")
+        scrollbar = ttk.Scrollbar(box, command=self.whitelist_table.yview)
+        scrollbar.grid(row=1, column=1, sticky="ns")
+        self.whitelist_table.configure(yscrollcommand=scrollbar.set)
+        self.whitelist_table.bind("<<TreeviewSelect>>", lambda _event: self.whitelist_controls())
+        add_row = ttk.Frame(box)
+        add_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        ttk.Label(add_row, text="Java username").pack(side="left", padx=(0, 5))
+        self.whitelist_entry = ttk.Entry(add_row, textvariable=self.whitelist_name, width=16)
+        self.whitelist_entry.pack(side="left", fill="x", expand=True)
+        self.whitelist_entry.bind("<Return>", lambda _event: self.add_to_whitelist())
+        self.whitelist_add = ttk.Button(add_row, text="Add", width=7, command=self.add_to_whitelist)
+        self.whitelist_add.pack(side="left", padx=(5, 0))
+        self.whitelist_remove = ttk.Button(box, text="Remove selected", command=self.remove_from_whitelist)
+        self.whitelist_remove.grid(row=3, column=0, sticky="w", pady=(6, 0))
+        ttk.Label(box, textvariable=self.whitelist_note, wraplength=270).grid(row=4, column=0, sticky="w", pady=(5, 0))
+
+    def whitelist_controls(self) -> None:
+        enabled = bool(self.snapshot and self.snapshot.whitelist_enabled is not None and not self.writing)
+        for widget in (self.whitelist_check, self.whitelist_entry, self.whitelist_add):
+            widget.configure(state="normal" if enabled else "disabled")
+        self.whitelist_remove.configure(state="normal" if enabled and self.whitelist_table.selection() else "disabled")
+
+    def show_whitelist(self, snapshot: ServerSettings | None) -> None:
+        if snapshot is None:
+            self.whitelist_note.set("")
+            self.whitelist_controls()
+            return
+        enabled = snapshot.whitelist_enabled
+        self.whitelist_enabled.set(bool(enabled))
+        rows = snapshot.whitelisted
+        if rows != self.whitelist_rows:
+            current = {entry.uuid: entry for entry in rows}
+            removed = set(self.whitelist_table.get_children()) - current.keys()
+            if removed:
+                self.whitelist_table.delete(*removed)
+            for uuid, entry in current.items():
+                values = (entry.name or uuid,)
+                if self.whitelist_table.exists(uuid):
+                    self.whitelist_table.item(uuid, values=values)
+                else:
+                    self.whitelist_table.insert("", "end", iid=uuid, values=values)
+            self.whitelist_table.set_children("", *current)
+            self.whitelist_rows = rows
+        self.whitelist_note.set(f"{len(rows):,} allowed players" if enabled is not None
+                                else "Update Minecraft Finder Bridge to use Whitelist.")
+        self.whitelist_controls()
+
+    def add_to_whitelist(self) -> None:
+        name = self.whitelist_name.get().strip()
+        if not JAVA_USERNAME.fullmatch(name):
+            self.status.set("Enter a Java username with 1–16 letters, numbers, or underscores.")
+            return
+        self.change("whitelist-add", name)
+
+    def remove_from_whitelist(self) -> None:
+        selected = self.whitelist_table.selection()
+        if selected:
+            self.change("whitelist-remove", selected[0])
 
     def resume(self, _event: tk.Event) -> None:
         if self.timer is not None:
@@ -115,6 +202,7 @@ class ServerSettingsPanel:
             widget.configure(state="readonly" if enabled and selected is not None else "disabled")
         for widget in (self.pvp_check, self.keep_check):
             widget.configure(state="normal" if enabled and selected is not None else "disabled")
+        self.show_whitelist(snapshot)
 
     def poll(self) -> None:
         self.timer = None
@@ -162,6 +250,8 @@ class ServerSettingsPanel:
     def change(self, setting: str, value: str | float | bool, per_world: bool = False) -> None:
         if self.writing or self.snapshot is None:
             return
+        if setting.startswith("whitelist-") and self.snapshot.whitelist_enabled is None:
+            return
         payload = {"setting": setting, "value": value}
         if per_world:
             world = self.selected_world()
@@ -173,13 +263,21 @@ class ServerSettingsPanel:
         self.status.set("Applying setting…")
         self.render()
         task = self.io.submit(get_server_settings, self.connection, payload)
-        when_finished(self.window, task, self.finish_change)
+        when_finished(self.window, task, lambda done: self.finish_change(setting, done))
 
-    def finish_change(self, task: Future[ServerSettings]) -> None:
+    def finish_change(self, setting: str, task: Future[ServerSettings]) -> None:
         self.writing = False
         try:
             self.snapshot = task.result()
-            self.status.set("Server setting updated.")
+            if setting == "whitelist-add":
+                self.whitelist_name.set("")
+                self.status.set("Player added to the whitelist.")
+            elif setting == "whitelist-remove":
+                self.status.set("Player removed from the whitelist.")
+            elif setting == "whitelist-enabled":
+                self.status.set("Whitelist enabled." if self.snapshot.whitelist_enabled else "Whitelist disabled.")
+            else:
+                self.status.set("Server setting updated.")
         except (BridgeError, SSHError) as error:
             self.status.set(str(error))
         self.render()

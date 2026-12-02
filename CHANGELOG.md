@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.11.0-preview.1
+
+- Combined the SSH and operator login into one connection form with saved servers and an Advanced section.
+- Added optional Windows-protected remembered credentials and in-app verification for changed SSH host keys.
+- Added Bridge 1.4.0 and a **Whitelist** section for enabling the native whitelist and adding or removing players.
+
 ## v1.10.0-preview.1
 
 - The SSH form collapses after connection. Operator Panel now has **Players** and **Server** tabs.

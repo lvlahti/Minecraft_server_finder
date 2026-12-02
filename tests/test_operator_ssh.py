@@ -7,6 +7,7 @@ import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 import paramiko
@@ -49,6 +50,8 @@ class FixtureSSHServer(paramiko.ServerInterface):
         self.frozen_player = False
         self.frozen_ticks = False
         self.tick_rate = 20.0
+        self.whitelist_enabled = False
+        self.whitelisted = {}
         self.world_settings = {"uuid": WORLD, "name": "world", "pvp": True, "weather": "clear",
                                "difficulty": "NORMAL", "time": 1000, "keepInventory": False}
         self.attributes = {"minecraft:scale": 1.0, "minecraft:max_health": 20.0}
@@ -119,11 +122,18 @@ class FixtureSSHServer(paramiko.ServerInterface):
                     self.frozen_ticks = args["value"]
                 elif setting == "tick-rate":
                     self.tick_rate = args["value"]
+                elif setting == "whitelist-enabled":
+                    self.whitelist_enabled = args["value"]
+                elif setting == "whitelist-add":
+                    self.whitelisted[OFFLINE_PLAYER] = {"uuid": OFFLINE_PLAYER, "name": args["value"]}
+                elif setting == "whitelist-remove":
+                    self.whitelisted.pop(args["value"])
                 else:
                     assert args["world"] == WORLD
                     field = "keepInventory" if setting == "keep-inventory" else setting
                     self.world_settings[field] = args["value"]
-            data = {"tickRate": self.tick_rate, "frozen": self.frozen_ticks, "worlds": [self.world_settings]}
+            data = {"tickRate": self.tick_rate, "frozen": self.frozen_ticks, "worlds": [self.world_settings],
+                    "whitelistEnabled": self.whitelist_enabled, "whitelistedPlayers": list(self.whitelisted.values())}
         elif path == f"/v1/attributes/{PLAYER}":
             data = {"uuid": PLAYER, "attributes": [
                 {"key": key, "base": value, "effective": value, "default": 1.0 if key.endswith(":scale") else 20.0}
@@ -309,6 +319,73 @@ class OperatorSSHTest(unittest.TestCase):
             with self.assertRaisesRegex(SSHError, "key has changed"):
                 connect_ssh(login, BRIDGE_PASSWORD, trust)
             self.assertEqual(stub.auth_attempts, 0)
+
+    def test_key_rotation_updates_only_the_verified_server(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            trust = Path(directory) / "known-hosts"
+            saved = paramiko.HostKeys()
+            older = paramiko.RSAKey.generate(2048)
+            saved.add(login.host_key_name, "ssh-rsa", older)
+            saved.add("unrelated.example", "ssh-rsa", older)
+            saved.save(str(trust))
+            with self.assertRaises(SSHHostKeyNeeded) as failure:
+                connect_ssh(login, BRIDGE_PASSWORD, trust)
+            self.assertEqual(failure.exception.previous, older)
+            self.assertEqual(stub.auth_attempts, 0)
+            connection, _ = connect_ssh(login, BRIDGE_PASSWORD, trust, failure.exception)
+            connection.close()
+            updated = paramiko.HostKeys(str(trust))
+            self.assertTrue(updated.check(login.host_key_name, stub.host_key))
+            self.assertTrue(updated.check("unrelated.example", older))
+
+    def test_stale_openssh_key_can_be_replaced_in_finder_without_editing_openssh(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            store = Path(directory)
+            trust = store / "finder-known-hosts"
+            system = store / "openssh-known-hosts"
+            old = paramiko.HostKeys()
+            old.add(login.host_key_name, "ssh-rsa", paramiko.RSAKey.generate(2048))
+            old.save(str(system))
+            original = system.read_bytes()
+            load_system = paramiko.SSHClient.load_system_host_keys
+            with patch.object(paramiko.SSHClient, "load_system_host_keys", lambda client: load_system(client, str(system))):
+                with self.assertRaises(SSHHostKeyNeeded) as failure:
+                    connect_ssh(login, BRIDGE_PASSWORD, trust)
+                self.assertEqual(stub.auth_attempts, 0)
+                connection, _ = connect_ssh(login, BRIDGE_PASSWORD, trust, failure.exception)
+                connection.close()
+                connection, _ = connect_ssh(login, BRIDGE_PASSWORD, trust)
+                connection.close()
+            self.assertEqual(system.read_bytes(), original)
+            self.assertEqual(stub.auth_attempts, 2)
+
+    def test_server_cannot_receive_credentials_if_the_key_changes_after_approval(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):
+            trust = Path(directory) / "known-hosts"
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_PASSWORD, trust)
+            stub.host_key = paramiko.RSAKey.generate(2048)
+            with self.assertRaisesRegex(SSHError, "changed during verification"):
+                connect_ssh(login, BRIDGE_PASSWORD, trust, first.exception)
+            self.assertEqual(stub.auth_attempts, 0)
+            self.assertFalse(trust.exists())
+
+    def test_whitelist_switch_and_members_use_the_authenticated_channel(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, _stub):
+            trust = Path(directory) / "known-hosts"
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_PASSWORD, trust)
+            connection, _ = connect_ssh(login, BRIDGE_PASSWORD, trust, first.exception)
+            try:
+                self.assertFalse(get_server_settings(connection).whitelist_enabled)
+                added = get_server_settings(connection, {"setting": "whitelist-add", "value": "Returning"})
+                self.assertEqual((added.whitelisted[0].name, added.whitelisted[0].uuid), ("Returning", OFFLINE_PLAYER))
+                self.assertTrue(get_server_settings(connection, {"setting": "whitelist-enabled", "value": True}).whitelist_enabled)
+                removed = get_server_settings(connection, {"setting": "whitelist-remove", "value": OFFLINE_PLAYER})
+                self.assertEqual(removed.whitelisted, ())
+                self.assertFalse(get_server_settings(connection, {"setting": "whitelist-enabled", "value": False}).whitelist_enabled)
+            finally:
+                connection.close()
 
     def test_mutations_through_ssh_use_selected_uuid_and_confirm_with_reads(self):
         with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, stub):

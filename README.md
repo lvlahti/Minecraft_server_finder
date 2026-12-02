@@ -6,7 +6,7 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
-Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.10.0-preview.1)
+Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.11.0-preview.1)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
@@ -82,10 +82,12 @@ mvn -f operator-bridge/pom.xml clean package
 
 1. Install the JAR for your server version in `plugins/`. Update the EXE and the Bridge together for the new operator actions and keep one Bridge JAR installed. Preserve `plugins/MinecraftFinderBridge/config.yml`. On a fresh install, start the server once to create the config.
 2. Set `operator-password: 'your-password'` in the server config and restart. Enter the same password in Finder. Bridge hashes the password and saves the verifier on startup. Set a new value in `operator-password` and restart to rotate it.
-3. Choose **Connect via SSH** and enter your SSH username and authentication details. Opening **Operator Panel** from a server result fills the SSH host from that result. The default ports are `22` for SSH and `8765` for the local Bridge service.
-4. On the first SSH connection, compare the displayed server fingerprint with the fingerprint from your hosting provider or existing SSH client. Approving it saves that host key for future connections. Finder uses the authenticated SSH connection to reach Bridge on the server's loopback interface. The SSH password or key passphrase stays in memory during sign-in.
+3. In **SSH Connection**, enter the SSH host and user, the SSH password, and the operator password. Click **Connect**. Opening **Operator Panel** from a server result fills the SSH host. The **Advanced** section contains SSH port (default `22`), Bridge port (default `8765`), private-key authentication, and SSH agent support.
+4. For a new SSH host, compare the displayed fingerprint with one obtained through your hosting console or a trusted SSH client before approving it. If an SSH host key changes, enter the independently verified new fingerprint in the panel. Finder saves the verified key for that host and port in its own key store.
 
-The operator password authorizes the configured operations. Finder holds it in memory during the session. Bridge listens only on IPv4 loopback. Skin portraits are downloaded separately from Minecraft's texture host as needed.
+Successful connections appear under **Saved server**. Use **Remember passwords on this PC** if you want to reconnect without retyping passwords. Windows DPAPI protects the secrets under the current Windows account. **Forget Server** removes the selected saved connection and its remembered credentials.
+
+The operator password authorizes the configured operations. Finder reaches Bridge on the server's IPv4 loopback address through the SSH connection. A dedicated SSH account can be restricted to local TCP forwarding to `127.0.0.1:8765` with `MaxSessions 0`. Skin portraits are downloaded separately from Minecraft's texture host as needed.
 
 The SSH form collapses after connection. Click **SSH Connection** to reopen it. The **Players** tab contains **Online**, **Offline**, and **Bans**. The **Server** tab contains the server and world settings.
 
@@ -98,6 +100,8 @@ Right-click an online player to **Kick**, **Ban**, or **Open Inventory**. **Offl
 Right-click the main **Players** tab header for actions on all online players. The panel gets a fresh roster for group commands and reports applied and skipped players. Players who leave before their action are skipped. For teleport to a player, the destination is excluded. The inventory browser opens one online player's inventory at a time. Group attributes show one sample set of values and apply the selected base value or each player's default to the group.
 
 **Server** shows the current tick rate and frozen state. Choose a world for PvP, weather, difficulty, time presets, and keep inventory. Tick controls apply to the server and the world controls apply to the chosen world. Settings use the server API's runtime state and persistence.
+
+With Bridge 1.4.0, **Server → Whitelist** shows Minecraft's native whitelist. Use **Enable whitelist** to turn it on or off. Enter a Java username and click **Add**, or select an existing entry and click **Remove selected**. You can prepare the player list before enabling it.
 
 The live inventory window refreshes about once a second. Drag a stack to an empty slot to move it, onto another stack to swap the two, or onto **Trash** to delete the whole stack. The bridge rejects edits based on an outdated inventory and moves to incompatible armor slots.
 

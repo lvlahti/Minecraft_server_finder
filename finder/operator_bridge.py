@@ -155,6 +155,8 @@ class ServerSettings:
     tick_rate: float
     frozen: bool
     worlds: tuple[WorldSettings, ...]
+    whitelist_enabled: bool | None = None
+    whitelisted: tuple[OfflinePlayer, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +186,7 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
         headers.update({"Content-Type": "application/json", "Content-Length": str(len(request_body))})
     status, content_type, body = connection.ssh.request(method, path, headers, request_body, limit)
     if status == 401:
-        raise BridgeError("Bridge rejected the operator password. Use the password configured in Bridge 1.2 or later.", status)
+        raise BridgeError("SSH connected. Bridge rejected the operator password. Enter the password set for this server's Bridge.", status)
     if status == 403:
         raise BridgeError("This operation is disabled in the server's Bridge settings.", status)
     if status == 404 and path.startswith("/v1/inventory/"):
@@ -198,7 +200,9 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
     if status == 404 and path.startswith("/v1/attributes/"):
         raise BridgeError("The selected player has left the server.", status)
     if status == 404 and path == "/v1/settings":
-        raise BridgeError("The selected world is no longer available.", status)
+        message = ("This player is no longer on the whitelist." if payload and payload.get("setting") == "whitelist-remove"
+                   else "The selected world is no longer available.")
+        raise BridgeError(message, status)
     if status == 409:
         if path.startswith("/v1/offline-inventory/"):
             message = "This player came online. Open their inventory from the Online tab."
@@ -210,7 +214,12 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
             message = "The server rejected that action."
         raise BridgeError(message, status)
     if status == 422:
-        message = "That item does not fit the destination slot." if path.endswith("/move") else "The server rejected that value."
+        if payload and payload.get("setting") == "whitelist-add":
+            message = "Minecraft could not add that Java username. Check the spelling and try again."
+        elif path.endswith("/move"):
+            message = "That item does not fit the destination slot."
+        else:
+            message = "The server rejected that value."
         raise BridgeError(message, status)
     if status == 400:
         raise BridgeError("The bridge rejected the request. Check the selected action.", status)
@@ -448,7 +457,7 @@ def decimal_field(value: object) -> float:
 
 
 def get_server_settings(connection: BridgeConnection, change: dict | None = None) -> ServerSettings:
-    reply = request_json(connection, "/v1/settings", 256 * 1024, change)
+    reply = request_json(connection, "/v1/settings", 2 * 1024 * 1024, change)
     try:
         if not isinstance(reply["worlds"], list) or type(reply["frozen"]) is not bool:
             raise ValueError
@@ -461,7 +470,18 @@ def get_server_settings(connection: BridgeConnection, change: dict | None = None
                 text_field(row["weather"], 8), text_field(row["difficulty"], 12),
                 number_field(row["time"]), row["keepInventory"],
             ))
-        return ServerSettings(decimal_field(reply["tickRate"]), reply["frozen"], tuple(worlds))
+        whitelist_enabled = reply.get("whitelistEnabled")
+        listed = reply.get("whitelistedPlayers", [])
+        if (whitelist_enabled is not None and type(whitelist_enabled) is not bool) or not isinstance(listed, list):
+            raise ValueError
+        whitelisted = tuple(
+            OfflinePlayer(plain_text(row.get("name"), 32), str(UUID(row["uuid"]))) for row in listed
+        )
+        if len({entry.uuid for entry in whitelisted}) != len(whitelisted):
+            raise ValueError
+        whitelisted = tuple(sorted(whitelisted, key=lambda entry: (entry.name.casefold(), entry.uuid)))
+        return ServerSettings(decimal_field(reply["tickRate"]), reply["frozen"], tuple(worlds),
+                              whitelist_enabled, whitelisted)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise BridgeError("The bridge returned invalid server settings.") from None
 
