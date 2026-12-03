@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.12.0-android-preview.1
+
+- Added an Android 7.0+ preview for ARM64 and x86-64, with a touch interface for Finder and Operator Panel.
+- Reused the Java and Bedrock status scanner, result library, saved scans, CSV exports, player lists, monitoring and SSH Bridge client.
+- Added Android document picker support for Java multiplayer lists and Minecraft client artwork, and Android Keystore support for remembered operator credentials.
+
 ## v1.11.0-preview.2
 
 - Changed Teleport to handle its dialog and response without a nested Tk event loop and close the dialog on disconnect.

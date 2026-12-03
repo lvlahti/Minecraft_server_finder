@@ -6,7 +6,9 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
-Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The latest preview includes the Windows executable and server plugins together. The Operator Panel title shows the running app version. [Operator Panel preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.11.0-preview.2)
+Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The Windows preview includes the executable and server plugins together. The Operator Panel title shows the running app version. [Windows preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.11.0-preview.2)
+
+For Android 7.0 and later on ARM64 or x86-64, download `Minecraft-Server-Finder-Android.apk`. Both modes are available with touch controls. The Android Operator Panel connects to the same Bridge 1.4.0 over SSH. Java multiplayer lists and client art archives open through the Android document picker. [Android preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.12.0-android-preview.1) · [Android source and build instructions](android/README.md)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
