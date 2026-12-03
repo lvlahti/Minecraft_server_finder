@@ -1,0 +1,43 @@
+name: Test Android APK on emulator
+
+on:
+  push:
+    branches:
+      - codex/android-smoke
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 13
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: '46978624844'
+          name: minecraft-server-finder-android-unsigned
+          path: candidate
+      - name: Prepare the release build
+        run: |
+          echo '564616a866828433bf50a527e353ac2ba4bcbb80099afd1500e8dcacf4e11f40  candidate/app-release-unsigned.apk' | sha256sum -c
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging candidate/app-release-unsigned.apk | head -n 12
+          keytool -genkeypair -keystore "$RUNNER_TEMP/smoke.p12" -storepass changeit -alias ci-test -keyalg RSA -dname 'CN=CI smoke test' -validity 7
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" --ks-pass pass:changeit --out candidate/smoke.apk candidate/app-release-unsigned.apk
+      - name: Boot Android and exercise both modes
+        shell: bash
+        run: |
+          test -c /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
+          echo no | avdmanager create avd --name finder-smoke --package 'system-images;android-35;google_apis;x86_64' --force
+          "$ANDROID_HOME/emulator/emulator" -avd finder-smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-metrics >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 270 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do sleep 3; done' || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+          python3 android/tests/smoke_apk.py candidate/smoke.apk || { adb logcat -d -s AndroidRuntime python chromium; exit 1; }
