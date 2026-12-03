@@ -34,8 +34,11 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chown "$(id -un)" /dev/kvm
-          sdkmanager --install emulator 'system-images;android-35;google_apis;x86_64'
-          echo no | avdmanager create avd --name finder-smoke --package 'system-images;android-35;google_apis;x86_64' --force
+          sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          test -x "$sdkmanager_path"
+          tool_bin="$(dirname "$sdkmanager_path")"
+          "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --install emulator 'system-images;android-35;google_apis;x86_64'
+          echo no | "$tool_bin/avdmanager" create avd --name finder-smoke --package 'system-images;android-35;google_apis;x86_64' --force
           "$ANDROID_HOME/emulator/emulator" -avd finder-smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect -no-metrics >"$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
