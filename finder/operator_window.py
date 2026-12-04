@@ -46,6 +46,7 @@ from .operator_tools import (
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
+from .update_window import show_updates
 
 PAGE_SIZE = 40
 LIVE_MS = 2000
@@ -199,6 +200,9 @@ class OperatorDialog:
         footer = ttk.Frame(panel)
         footer.grid(row=3, column=0, sticky="ew", pady=(6, 0))
         ttk.Button(footer, text="Close", command=self.close).pack(side="right", padx=(5, 0))
+        if standalone:
+            ttk.Button(footer, text="Automatic Update…", command=lambda: show_updates(
+                self.window, self.close, self.update_restart_blocker)).pack(side="right", padx=(5, 0))
         ttk.Label(footer, textvariable=self.status, wraplength=560).pack(side="left", fill="x", expand=True)
         self.create_offline_tab()
         self.create_bans_tab()
@@ -531,6 +535,11 @@ class OperatorDialog:
         self.archived.set(False)
         self.offline_search.set("")
         self.search.set("")
+
+    def update_restart_blocker(self) -> str:
+        if self.busy or (self.inventory is not None and self.inventory.move_task is not None):
+            return "Wait for the current operator action to finish before updating."
+        return ""
 
     def close(self) -> None:
         if self.ssh_task is not None:

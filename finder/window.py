@@ -37,6 +37,7 @@ from .results_window import show_filters, show_notes
 from .scanner import ScanProgress, ScanSession
 from .snapshots import LoadedScan, load_scan, save_scan
 from .storage import ScanRecord, export_csv, load_records, save_record
+from .update_window import show_updates
 from .usage import format_bytes, working_set_bytes
 
 FACE = "#c8cdce"
@@ -250,6 +251,8 @@ class FinderWindow:
 
         help_menu = tk.Menu(bar, tearoff=False)
         help_menu.add_command(label="How to scan", accelerator="F1", command=self.help)
+        help_menu.add_command(label="Automatic Update…",
+                              command=lambda: show_updates(self.root, self.close, self.update_restart_blocker))
         help_menu.add_command(label="About", command=self.about)
         bar.add_cascade(label="Help", menu=help_menu, underline=0)
 
@@ -1105,6 +1108,15 @@ class FinderWindow:
     def about(self) -> None:
         messagebox.showinfo("About", f"Minecraft Server Finder {__version__}\nJava and Bedrock server discovery",
                             parent=self.root)
+
+    def update_restart_blocker(self) -> str:
+        if self.session is not None:
+            return "Stop the scan or wait for it to finish before updating."
+        if self.export_future is not None or self.open_future is not None:
+            return "Wait for the current file operation to finish before updating."
+        if self.operator_dialog is not None and self.operator_dialog.window.winfo_exists():
+            return self.operator_dialog.update_restart_blocker()
+        return ""
 
     def close(self) -> None:
         self.closing = True

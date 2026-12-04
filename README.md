@@ -13,9 +13,15 @@ The latest release contains the Windows app, Android app, and both Minecraft Fin
 | Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 | Paper or Spigot 1.21.11 (Java 21) | [Minecraft-Finder-Bridge.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge.jar) |
 
-[Windows preview v1.14.0-preview.1](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.14.0-preview.1) includes the updated Operator Panel and both Bridge 1.7.0 builds.
+[Windows preview v1.15.0-preview.1](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.15.0-preview.1) includes in-app updates and both Bridge 1.7.0 builds.
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
+
+### Update the Windows app
+
+Install the first update-capable EXE, v1.15.0-preview.1, from GitHub Releases. Open **Automatic Update** from the startup window or Operator Panel, or choose **Help → Automatic Update** in the finder. When an update is available, save any scan you want to keep and click **Update and Restart**. The app checks the download against GitHub's SHA-256, replaces the portable EXE in its current folder, and opens again. Saved settings and profiles live in the app data folder.
+
+Preview builds can receive newer previews and stable releases. Stable builds receive stable releases. The updater uses the project's published desktop asset named `Minecraft-Server-Finder.exe` and tags in the form `vX.Y.Z` or `vX.Y.Z-preview.N`. If Windows blocks writes in the EXE folder, use **GitHub Releases** for a manual download. Update a server's Bridge JAR from its matching asset when a release includes a new Bridge version.
 
 On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
 

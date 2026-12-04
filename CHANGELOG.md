@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.15.0-preview.1
+
+- Added **Automatic Update** to the Windows app. The updater finds newer Windows releases on GitHub, verifies the EXE with SHA-256, and replaces and restarts the portable app after confirmation.
+
 ## v1.14.0-preview.1
 
 - Added visual formatting to moderation reasons. Select text and choose a color swatch or style directly in the editor.
