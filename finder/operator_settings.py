@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .minecraft_window import when_finished
-from .operator_actions import GAME_MODES, point_dialog
+from .operator_actions import GAME_MODES, clock_time_dialog, point_dialog
 from .operator_bridge import (
     BatchResult, BridgeConnection, BridgeError, OfflinePlayer, OperatorPlayer, OperatorWorld,
     PlayerAttribute, ServerSettings, WorldSettings, fetch_roster, get_attributes, get_server_settings,
@@ -85,8 +85,8 @@ class ServerSettingsPanel:
                                                 ("Peaceful", "Easy", "Normal", "Hard"),
                                                 lambda: self.change("difficulty", self.difficulty.get().upper(), True))
         self.time_box = self.world_choice(world, 4, "Set time", self.time, tuple(TIMES), self.change_time)
-        self.current_time = ttk.Label(world)
-        self.current_time.grid(row=4, column=2, padx=(6, 0), sticky="w")
+        self.custom_time = ttk.Button(world, text="Custom…", command=self.edit_time)
+        self.custom_time.grid(row=4, column=2, padx=(6, 0), sticky="w")
         spawn = ttk.Frame(world)
         spawn.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(7, 0))
         ttk.Label(spawn, textvariable=self.spawn_point, wraplength=200).pack(side="left", fill="x", expand=True)
@@ -210,7 +210,6 @@ class ServerSettingsPanel:
             self.keep_inventory.set(selected.keep_inventory)
             self.weather.set(selected.weather.title())
             self.difficulty.set(selected.difficulty.title())
-            self.current_time.configure(text=f"{selected.time} ticks")
         self.spawn_point.set(f"Spawn · {point_label(selected.spawn)}" if selected and selected.spawn else "")
         enabled = snapshot is not None and not self.writing
         for widget in (self.rate_entry, self.apply_rate_button, self.freeze_button):
@@ -219,6 +218,7 @@ class ServerSettingsPanel:
             widget.configure(state="readonly" if enabled and selected is not None else "disabled")
         for widget in (self.pvp_check, self.keep_check):
             widget.configure(state="normal" if enabled and selected is not None else "disabled")
+        self.custom_time.configure(state="normal" if enabled and selected is not None else "disabled")
         self.default_mode_box.configure(state="readonly" if enabled and snapshot.default_game_mode else "disabled")
         self.spawn_button.configure(state="normal" if enabled and selected and selected.spawn else "disabled")
         self.show_whitelist(snapshot)
@@ -265,6 +265,12 @@ class ServerSettingsPanel:
     def change_time(self) -> None:
         if self.time.get() in TIMES:
             self.change("time", TIMES[self.time.get()], True)
+
+    def edit_time(self) -> None:
+        world = self.selected_world()
+        if world and not self.writing:
+            clock_time_dialog(self.window, world.name, world.time,
+                              lambda ticks: self.apply({"setting": "time", "world": world.uuid, "value": ticks}))
 
     def change_default_mode(self) -> None:
         if self.default_mode.get() in GAME_MODES:

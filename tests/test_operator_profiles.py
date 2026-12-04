@@ -14,6 +14,15 @@ from finder.operator_ssh import PASSWORD, SSH_AGENT, SSHLogin
 
 
 class OperatorProfileTest(TestCase):
+    def test_ssh_credential_identity_is_independent_of_bridge_port(self):
+        login = SSHLogin("one.example", 22, "operator", 8765, PASSWORD)
+        profile = ServerProfile(login)
+        self.assertTrue(profile.matches_ssh(replace(login, bridge_port=9000)))
+        self.assertFalse(profile.matches_ssh(replace(login, host="two.example")))
+        self.assertFalse(profile.matches_ssh(replace(login, port=2222)))
+        self.assertFalse(profile.matches_ssh(replace(login, username="other")))
+        self.assertFalse(profile.matches_ssh(replace(login, method=SSH_AGENT)))
+
     def test_remembers_separate_servers_without_passwords_and_forgets_only_one(self):
         first = SSHLogin("one.example", 22, "operator", 8765, PASSWORD, secret="ssh-test-secret")
         second = replace(first, host="two.example", port=2222)

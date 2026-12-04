@@ -31,6 +31,18 @@ final class EssentialsAccess {
     private final Method homeNames;
     private final Method homeLocation;
     private final SpawnAccess spawn;
+    private final JailAdmin jailAdmin;
+
+    private record JailAdmin(Method list, Method location, Method timeout, Method time) {
+        static JailAdmin detect(Class<?> api, Class<?> user) {
+            try {
+                return new JailAdmin(api.getMethod("getJailedPlayers"), user.getMethod("getJail"),
+                        user.getMethod("getJailTimeout"), user.getMethod("getFormattedJailTime"));
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return null;
+            }
+        }
+    }
 
     private record SpawnAccess(Plugin plugin, Method read, Method write) {
         static SpawnAccess detect(Plugin plugin) {
@@ -61,6 +73,7 @@ final class EssentialsAccess {
         warps = points(api.getMethod("getWarps"), "getWarp", "setWarp", false);
         jails = points(api.getMethod("getJails"), "getJail", "setJail", true);
         spawn = SpawnAccess.detect(spawnPlugin);
+        jailAdmin = JailAdmin.detect(api, user);
     }
 
     private static Points points(Method getter, String get, String set, boolean reload) throws ReflectiveOperationException {
@@ -91,6 +104,10 @@ final class EssentialsAccess {
 
     boolean spawnEnabled() {
         return spawn != null && spawn.plugin().isEnabled();
+    }
+
+    boolean jailAdmin() {
+        return enabled() && jailAdmin != null;
     }
 
     JsonObject locations() {
@@ -211,14 +228,59 @@ final class EssentialsAccess {
         if (Boolean.TRUE.equals(call(isJailed, selected))) {
             throw new BridgeHttp.Failure(409, "already-jailed");
         }
+        jailCommand(server, player, player.getName(), jail, minutes + "m");
+    }
+
+    JsonObject manageJail(Server server, String action, JsonObject request) {
+        if (jailAdmin == null) throw new BridgeHttp.Failure(403);
+        if (!action.equals("jailed")) {
+            UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
+            Player player = server.getPlayer(id);
+            if (player == null || !player.isOnline()) throw new BridgeHttp.Failure(404);
+            Object account = user(id);
+            String expected = text(request, "jail", 80);
+            if (!Boolean.TRUE.equals(call(isJailed, account)) || !expected.equals(call(jailAdmin.location(), account))) {
+                throw new BridgeHttp.Failure(409, "jail-changed");
+            }
+            if (action.equals("jail-release")) {
+                jailCommand(server, player, player.getName());
+                if (Boolean.TRUE.equals(call(isJailed, account))) throw new BridgeHttp.Failure(409, "jail-changed");
+            } else {
+                int minutes = BridgeHttp.integer(request, "minutes", 1, Integer.MAX_VALUE);
+                jailCommand(server, player, player.getName(), expected, minutes + "m");
+            }
+        }
+        if (!(call(jailAdmin.list(), plugin) instanceof java.util.Collection<?> players)) {
+            throw new BridgeHttp.Failure(503, "essentials-api");
+        }
+        var rows = new JsonArray();
+        for (Object entry : players) {
+            if (!(entry instanceof Player player) || !player.isOnline()) continue;
+            Object account = user(player.getUniqueId());
+            Object location = call(jailAdmin.location(), account);
+            if (!(location instanceof String jail) || jail.isEmpty()) continue;
+            var row = new JsonObject();
+            row.addProperty("name", player.getName());
+            row.addProperty("uuid", player.getUniqueId().toString());
+            row.addProperty("jail", jail);
+            long timeout = ((Number) call(jailAdmin.timeout(), account)).longValue();
+            row.addProperty("remaining", timeout > 0 ? (String) call(jailAdmin.time(), account) : "Permanent");
+            rows.add(row);
+        }
+        var response = new JsonObject();
+        response.addProperty("protocol", 1);
+        response.add("jailed", rows);
+        return response;
+    }
+
+    private void jailCommand(Server server, Player player, String... arguments) {
         // Verify Essentials' own selector before using its command with separate arguments.
         Object matched = call(matchUser, plugin, server, null, player.getName(), Boolean.TRUE, true);
         if (!matches(matched, player.getUniqueId())) {
             throw new BridgeHttp.Failure(409, "profile-changed");
         }
         var command = command("togglejail");
-        if (command == null || !command.execute(server.getConsoleSender(), "togglejail",
-                new String[]{player.getName(), jail, minutes + "m"})) {
+        if (command == null || !command.execute(server.getConsoleSender(), "togglejail", arguments)) {
             throw new BridgeHttp.Failure(503, "jail-command");
         }
     }

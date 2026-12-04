@@ -132,8 +132,18 @@ class SSHConnectionForm:
         self.show_saved_ssh()
 
     def show_saved_ssh(self) -> None:
-        profile = self.selected()
+        try:
+            profile = self.saved_ssh(self.read_login())
+        except ValueError:
+            profile = None
         self.saved_message.set("SSH credential saved" if profile and profile.protected else "")
+
+    def read_login(self) -> SSHLogin:
+        return SSHLogin.parse(self.host.get(), self.port.get(), self.username.get(), self.bridge_port.get(),
+                              self.method.get(), self.key_file.get(), self.secret.get(), require_secret=False)
+
+    def saved_ssh(self, login: SSHLogin) -> ServerProfile | None:
+        return next((profile for profile in self.profiles if profile.protected and profile.matches_ssh(login)), None)
 
     def clear_passwords(self) -> None:
         self.secret.set("")
@@ -195,14 +205,11 @@ class SSHConnectionForm:
     def submit(self) -> None:
         if self.busy or self.connected:
             return
-        profile = self.selected()
         ssh = self.secret.get()
         try:
             password = operator_password(self.password.get())
-            login = SSHLogin.parse(self.host.get(), self.port.get(), self.username.get(), self.bridge_port.get(),
-                                   self.method.get(), self.key_file.get(), ssh, require_secret=False)
-            if (not ssh and login.method != SSH_AGENT and profile and profile.protected
-                    and profile.login == replace(login, secret="")):
+            login = self.read_login()
+            if not ssh and login.method != SSH_AGENT and (profile := self.saved_ssh(login)):
                 ssh = profile.recover_ssh()
             if login.method == PASSWORD and not ssh:
                 raise ProfileError("Enter your SSH password.")

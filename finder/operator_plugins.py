@@ -10,12 +10,16 @@ from .operator_actions import ban_dialog, positive_integer
 from .operator_bridge import (
     OFFLINE_PAGE_SIZE, BridgeConnection, BridgeError, OperatorRoster, OperatorWorld, ServerSettings, get_server_settings,
 )
+from .operator_jail import JailPolicyWindow, JailWindow
+from .operator_luckperms_window import LuckPermsPanel
 from .operator_ssh import SSHError
 from .operator_tools import (
     AccountPage, AuthMeAccount, AuthMeSettings, EssentialsSettings, PluginOverview, authme_accounts, change_account,
     plugin_overview, update_plugin,
 )
 from .operator_world import EntityWindow, EssentialsLocationsWindow, add_scrollbars
+
+JAIL_DESTINATIONS = {"Previous location": "back", "Spawn": "spawn", "Stay in place": "off"}
 
 
 class PluginsPanel:
@@ -27,6 +31,9 @@ class PluginsPanel:
         self.can_time_ban = roster.extended_actions
         self.locations_window: EssentialsLocationsWindow | None = None
         self.entities_window: EntityWindow | None = None
+        self.jail_window: JailWindow | None = None
+        self.jail_policy: JailPolicyWindow | None = None
+        self.luck_panel: LuckPermsPanel | None = None
         self.window = ttk.Frame(parent, padding=5)
         self.window.pack(fill="both", expand=True)
         self.status = tk.StringVar(self.window, value="Reading plugin settings…")
@@ -51,13 +58,20 @@ class PluginsPanel:
         self.tabs.pack(fill="both", expand=True)
         self.auth_tab = ttk.Frame(self.tabs, padding=7)
         self.essentials_tab = ttk.Frame(self.tabs, padding=7)
+        self.luck_tab = ttk.Frame(self.tabs, padding=5)
         self.build_authme()
         self.build_essentials()
         self.update_roster(roster)
         self.window.bind("<Map>", self.on_map)
 
     def build_authme(self) -> None:
-        options = ttk.Labelframe(self.auth_tab, text="Registration settings", padding=6)
+        tabs = ttk.Notebook(self.auth_tab)
+        tabs.pack(fill="both", expand=True)
+        accounts_tab = ttk.Frame(tabs, padding=5)
+        settings_tab = ttk.Frame(tabs, padding=5)
+        tabs.add(accounts_tab, text="Accounts")
+        tabs.add(settings_tab, text="Settings")
+        options = ttk.Labelframe(settings_tab, text="Registration settings", padding=6)
         options.pack(fill="x")
         self.minimum, self.maximum, self.per_ip = (tk.StringVar(self.window) for _ in range(3))
         self.registration = tk.BooleanVar(self.window)
@@ -70,12 +84,22 @@ class PluginsPanel:
             self.auth_fields.append(entry)
         registration = ttk.Checkbutton(options, text="Allow registration", variable=self.registration)
         registration.grid(row=1, column=3, padx=(0, 8))
-        apply = ttk.Button(options, text="Apply", command=self.save_authme)
-        apply.grid(row=1, column=4)
+        limits = ttk.Labelframe(settings_tab, text="Login time limits", padding=6)
+        limits.pack(fill="x", pady=(6, 0))
+        self.login_timeout, self.register_timeout = tk.StringVar(self.window), tk.StringVar(self.window)
+        self.login_label = ttk.Label(limits, text="Login timeout (seconds)")
+        self.login_label.grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.login_entry = ttk.Entry(limits, textvariable=self.login_timeout, width=10)
+        self.login_entry.grid(row=0, column=1, sticky="w")
+        ttk.Label(limits, text="Registration timeout (seconds)").grid(row=1, column=0, sticky="w", pady=(5, 0))
+        self.register_entry = ttk.Entry(limits, textvariable=self.register_timeout, width=10)
+        self.register_entry.grid(row=1, column=1, sticky="w", pady=(5, 0))
+        apply = ttk.Button(settings_tab, text="Apply", command=self.save_authme)
+        apply.pack(anchor="e", pady=(6, 0))
         self.auth_fields.extend((registration, apply))
 
-        accounts = ttk.Labelframe(self.auth_tab, text="Registered accounts", padding=6)
-        accounts.pack(fill="both", expand=True, pady=(7, 0))
+        accounts = ttk.Frame(accounts_tab, padding=3)
+        accounts.pack(fill="both", expand=True)
         accounts.columnconfigure(0, weight=1)
         accounts.rowconfigure(1, weight=1)
         find = ttk.Frame(accounts)
@@ -105,19 +129,30 @@ class PluginsPanel:
         self.previous.pack(side="right")
 
     def build_essentials(self) -> None:
-        options = ttk.Labelframe(self.essentials_tab, text="EssentialsX settings", padding=8)
+        options = ttk.Labelframe(self.essentials_tab, text="Jail", padding=8)
         options.pack(fill="x")
         self.jail_time = tk.BooleanVar(self.window)
+        self.jail_release = tk.StringVar(self.window)
         self.teleport_delay = tk.StringVar(self.window)
         jail = ttk.Checkbutton(options, text="Count jail time only while the player is online", variable=self.jail_time)
         jail.pack(anchor="w")
-        bar = ttk.Frame(options)
-        bar.pack(fill="x", pady=(6, 0))
-        ttk.Label(bar, text="Teleport delay (seconds)").pack(side="left", padx=(0, 6))
-        delay = ttk.Entry(bar, textvariable=self.teleport_delay, width=10)
+        release = ttk.Frame(options)
+        release.pack(fill="x", pady=(5, 0))
+        ttk.Label(release, text="On release").pack(side="left", padx=(0, 6))
+        self.release_box = ttk.Combobox(release, textvariable=self.jail_release, values=tuple(JAIL_DESTINATIONS),
+                                        width=18, state="readonly")
+        self.release_box.pack(side="left")
+        self.jailed_button = ttk.Button(release, text="Jailed Players…", command=self.open_jailed)
+        self.jailed_button.pack(side="left", padx=(6, 0))
+        self.jail_rules_button = ttk.Button(release, text="Jail Permissions…", command=self.open_jail_rules)
+        self.jail_rules_button.pack(side="left", padx=(6, 0))
+        teleport = ttk.Labelframe(self.essentials_tab, text="Teleport", padding=8)
+        teleport.pack(fill="x", pady=(6, 0))
+        ttk.Label(teleport, text="Teleport delay (seconds)").pack(side="left", padx=(0, 6))
+        delay = ttk.Entry(teleport, textvariable=self.teleport_delay, width=10)
         delay.pack(side="left")
-        apply = ttk.Button(bar, text="Apply", command=self.save_essentials)
-        apply.pack(side="left", padx=(8, 0))
+        apply = ttk.Button(self.essentials_tab, text="Apply Settings", command=self.save_essentials)
+        apply.pack(anchor="e", pady=(6, 0))
         self.essentials_fields.extend((jail, delay, apply))
 
         tools = ttk.Labelframe(self.essentials_tab, text="World tools", padding=8)
@@ -147,7 +182,9 @@ class PluginsPanel:
             self.refresh()
 
     def refresh(self) -> None:
-        if self.roster.plugin_controls:
+        if self.luck_panel and self.overview is not None and self.tabs.select() == str(self.luck_tab):
+            self.luck_panel.refresh()
+        elif self.roster.plugin_controls:
             self.start("Reading plugin settings…", plugin_overview, self.show_overview)
         else:
             self.show_overview(PluginOverview(False, None, None))
@@ -155,11 +192,14 @@ class PluginsPanel:
     def show_tabs(self) -> None:
         auth = bool(self.overview and self.overview.authme_accounts)
         essentials = self.roster.server_settings and (self.roster.essentials or self.roster.entity_controls)
-        for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials)):
+        for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials),
+                                    (self.luck_tab, "LuckPerms", self.roster.luckperms_admin)):
             if visible and str(tab) not in self.tabs.tabs():
                 self.tabs.insert(0 if tab == self.auth_tab and self.tabs.tabs() else "end", tab, text=label)
             elif not visible and str(tab) in self.tabs.tabs():
                 self.tabs.forget(tab)
+        if self.roster.luckperms_admin and self.luck_panel is None:
+            self.luck_panel = LuckPermsPanel(self.luck_tab, self.io, self.connection)
 
     def show_overview(self, overview: PluginOverview) -> None:
         self.overview = overview
@@ -169,19 +209,44 @@ class PluginsPanel:
             self.maximum.set(str(overview.authme.maximum))
             self.per_ip.set(str(overview.authme.registrations_per_ip))
             self.registration.set(overview.authme.registration_enabled)
+            self.login_timeout.set("" if overview.authme.login_timeout is None else str(overview.authme.login_timeout))
+            self.register_timeout.set("" if overview.authme.register_timeout is None else str(overview.authme.register_timeout))
+            self.login_label.configure(text="Login and registration timeout (seconds)"
+                                       if overview.authme.login_timeout is not None and overview.authme.register_timeout is None
+                                       else "Login timeout (seconds)")
         if overview.essentials:
             self.jail_time.set(overview.essentials.jail_online_time)
             self.teleport_delay.set(f"{overview.essentials.teleport_delay:g}")
+            self.jail_release.set(next((label for label, value in JAIL_DESTINATIONS.items()
+                                        if value == overview.essentials.jail_release), ""))
         if overview.authme_accounts:
             self.status.set("Live plugin settings." if overview.authme else "AuthMe settings file unavailable.")
             self.load_accounts()
         elif overview.essentials:
             self.status.set("Live EssentialsX settings.")
+        elif self.roster.luckperms_admin:
+            self.status.set("")
         elif self.roster.entity_controls:
             self.status.set("World entity controls available.")
         else:
             self.status.set("No supported plugins available.")
         self.controls()
+
+    def open_jailed(self) -> None:
+        if not self.roster.jail_admin:
+            return
+        if self.jail_window and self.jail_window.window.winfo_exists():
+            self.jail_window.window.lift()
+        else:
+            self.jail_window = JailWindow(self.window, self.io, self.connection)
+
+    def open_jail_rules(self) -> None:
+        if not self.roster.luckperms_admin:
+            return
+        if self.jail_policy and self.jail_policy.window.winfo_exists():
+            self.jail_policy.window.lift()
+        else:
+            self.jail_policy = JailPolicyWindow(self.window, self.io, self.connection)
 
     def open_locations(self) -> None:
         if not (self.roster.essentials and self.roster.server_settings):
@@ -209,16 +274,23 @@ class PluginsPanel:
         self.entities_window = EntityWindow(self.window, self.io, self.connection, world)
 
     def save_authme(self) -> None:
+        settings = self.overview.authme if self.overview else None
+        if settings is None:
+            return
         try:
             minimum = positive_integer(self.minimum.get(), "minimum password length")
             maximum = positive_integer(self.maximum.get(), "maximum password length")
             per_ip = int(self.per_ip.get())
+            login = int(self.login_timeout.get()) if settings.login_timeout is not None else None
+            register = int(self.register_timeout.get()) if settings.register_timeout is not None else None
             if maximum < minimum or not 0 <= per_ip <= 2**31 - 1:
                 raise ValueError
+            if any(value is not None and not 0 <= value <= 2**31 - 1 for value in (login, register)):
+                raise ValueError
         except ValueError:
-            self.status.set("Enter valid password lengths and a non-negative registration limit.")
+            self.status.set("Enter valid password lengths, registration limits, and timeouts.")
             return
-        self.save(AuthMeSettings(minimum, maximum, per_ip, self.registration.get()))
+        self.save(AuthMeSettings(minimum, maximum, per_ip, self.registration.get(), login, register))
 
     def save_essentials(self) -> None:
         try:
@@ -228,7 +300,7 @@ class PluginsPanel:
         except ValueError:
             self.status.set("Enter a non-negative teleport delay.")
             return
-        self.save(EssentialsSettings(self.jail_time.get(), delay))
+        self.save(EssentialsSettings(self.jail_time.get(), delay, JAIL_DESTINATIONS.get(self.jail_release.get())))
 
     def save(self, settings: AuthMeSettings | EssentialsSettings) -> None:
         self.start("Saving settings…", update_plugin,
@@ -282,6 +354,17 @@ class PluginsPanel:
         auth = self.overview and self.overview.authme_accounts
         account = self.selected()
         enabled = not self.busy
+        auth_settings = self.overview.authme if self.overview else None
+        essential_settings = self.overview.essentials if self.overview else None
+        self.login_entry.configure(state="normal" if enabled and auth_settings
+                                   and auth_settings.login_timeout is not None else "disabled")
+        self.register_entry.configure(state="normal" if enabled and auth_settings
+                                      and auth_settings.register_timeout is not None else "disabled")
+        self.release_box.configure(state="readonly" if enabled and essential_settings
+                                   and essential_settings.jail_release is not None else "disabled")
+        self.jailed_button.configure(state="normal" if enabled and self.roster.jail_admin else "disabled")
+        self.jail_rules_button.configure(state="normal" if enabled and self.roster.luckperms_admin
+                                         and self.roster.essentials else "disabled")
         self.world_box.configure(state="readonly" if enabled and self.roster.worlds else "disabled")
         self.warps_button.configure(state="normal" if enabled and self.roster.server_settings
                                     and self.roster.essentials else "disabled")

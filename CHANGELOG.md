@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.14.0-preview.1
+
+- Added visual formatting to moderation reasons. Select text and choose a color swatch or style directly in the editor.
+- Added clock-based **Custom…** world time and revision-checked **Clear Inventory** for live inventories.
+- Added EssentialsX jail release settings, online inmate management, and LuckPerms jail permission shortcuts. AuthMe settings include login and registration timeouts supported by the installed version.
+- Added click-to-edit primary roles and a LuckPerms panel for groups, player permissions, tracks, and context settings.
+- Improved Windows SSH credential reuse when typing a saved connection and after successful SSH with a rejected operator password.
+
 ## v1.13.0-preview.2
 
 - Added Minecraft colors and styles to desktop Kick and Ban reasons, with formatting menus and a preview. This includes player, group, and AuthMe account bans.

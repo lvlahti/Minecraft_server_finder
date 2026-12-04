@@ -64,6 +64,12 @@ class ServerProfile:
         login = self.login
         return login.host, login.port, login.username, login.bridge_port
 
+    def matches_ssh(self, login: SSHLogin) -> bool:
+        saved = self.login
+        return (saved.host, saved.port, saved.username, saved.method, saved.key_file) == (
+            login.host, login.port, login.username, login.method, login.key_file,
+        )
+
     @property
     def label(self) -> str:
         login = self.login

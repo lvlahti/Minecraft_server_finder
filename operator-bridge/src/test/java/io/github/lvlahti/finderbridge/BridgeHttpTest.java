@@ -186,6 +186,9 @@ final class BridgeHttpTest {
         assertEquals("Removed by a server operator", FinderBridge.moderationReason(request));
         request.addProperty("reason", "plain & literal");
         assertEquals("plain & literal", FinderBridge.moderationReason(request));
+        request.addProperty("reason", "§cR&D");
+        request.addProperty("reasonFormat", "section");
+        assertEquals("§cR&D", FinderBridge.moderationReason(request));
     }
 
     @Test
@@ -203,9 +206,19 @@ final class BridgeHttpTest {
                 }, body -> {
                     actions.incrementAndGet();
                     return roster();
+                }, (id, body) -> {
+                    assertEquals(PLAYER, id);
+                    assertEquals(PLAYER.toString(), BridgeHttp.text(body, "revision", 36));
+                    actions.incrementAndGet();
+                    return roster();
+                }, body -> {
+                    actions.incrementAndGet();
+                    return roster();
                 });
         try (var server = new BridgeHttp(0, PASSWORD, operations)) {
-            for (String route : new String[]{"/v1/offline-archive", "/v1/essentials", "/v1/world-entities", "/v1/plugins"}) {
+            String clear = "/v1/inventory/" + PLAYER + "/clear";
+            for (String route : new String[]{"/v1/offline-archive", "/v1/essentials", "/v1/world-entities",
+                    "/v1/plugins", "/v1/luckperms", clear}) {
                 assertEquals(401, request(server, "POST", route, null, "{}").statusCode());
                 assertEquals(405, request(server, "GET", route, SECRET).statusCode());
             }
@@ -213,10 +226,11 @@ final class BridgeHttpTest {
             var conflict = request(server, "POST", "/v1/offline-archive", SECRET, "{}");
             assertEquals(409, conflict.statusCode());
             assertEquals("{\"error\":\"profile-online\"}", conflict.body());
-            for (String route : new String[]{"/v1/essentials", "/v1/world-entities", "/v1/plugins"}) {
+            for (String route : new String[]{"/v1/essentials", "/v1/world-entities", "/v1/plugins", "/v1/luckperms"}) {
                 assertEquals(200, request(server, "POST", route, SECRET, "{}").statusCode());
             }
-            assertEquals(3, actions.get());
+            assertEquals(200, request(server, "POST", clear, SECRET, "{\"revision\":\"" + PLAYER + "\"}").statusCode());
+            assertEquals(5, actions.get());
         }
     }
 
@@ -226,7 +240,8 @@ final class BridgeHttpTest {
             String config = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(config.contains("operator-password: ''"));
             for (String permission : new String[]{
-                    "inventory-read", "inventory-write", "moderation", "player-management", "server-settings", "authme-admin"}) {
+                    "inventory-read", "inventory-write", "moderation", "player-management", "server-settings",
+                    "authme-admin", "luckperms-admin"}) {
                 assertTrue(config.contains(permission + ": true"));
             }
         }

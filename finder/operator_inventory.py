@@ -12,7 +12,7 @@ from .item_icons import ItemIcons
 from .minecraft_window import when_finished
 from .operator_bridge import (
     BridgeConnection, BridgeError, InventorySlot, InventorySnapshot, OfflinePlayer, OperatorPlayer,
-    fetch_inventory, fetch_offline_inventory, move_inventory, trash_inventory,
+    clear_inventory, fetch_inventory, fetch_offline_inventory, move_inventory, trash_inventory,
 )
 from .operator_ssh import SSHError
 
@@ -27,13 +27,14 @@ class InventoryWindow:
     def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
                  player: OperatorPlayer | OfflinePlayer,
                  *, writable: bool, game_directory: Path, version: str, exports: Path | None,
-                 keep_exports: Callable[[Path], None], trash: bool = False) -> None:
+                 keep_exports: Callable[[Path], None], trash: bool = False, clear: bool = False) -> None:
         self.io = io
         self.connection = connection
         self.player = player
         self.offline = isinstance(player, OfflinePlayer)
         self.writable = writable and not self.offline
         self.trash = self.writable and trash
+        self.can_clear = self.writable and clear
         self.game_directory = game_directory
         self.version = version
         self.keep_exports = keep_exports
@@ -70,6 +71,9 @@ class InventoryWindow:
         controls.pack(fill="x", pady=(8, 0))
         ttk.Button(controls, text="Item Icons…", command=self.choose_icons).pack(side="left")
         ttk.Button(controls, text="Client JAR…", command=self.choose_client).pack(side="left", padx=5)
+        self.clear_button = ttk.Button(controls, text="Clear Inventory", command=self.clear_all, state="disabled")
+        if self.can_clear:
+            self.clear_button.pack(side="left")
         if self.offline:
             ttk.Button(controls, text="Refresh", command=self.poll).pack(side="left")
         ttk.Button(controls, text="Close", command=self.close).pack(side="right")
@@ -209,6 +213,7 @@ class InventoryWindow:
                 if isinstance(error, BridgeError) and error.status == 404:
                     self.slots.clear()
                     self.paint()
+        self.clear_controls()
         self.schedule()
 
     def apply_snapshot(self, snapshot: InventorySnapshot) -> None:
@@ -260,16 +265,35 @@ class InventoryWindow:
         else:
             self.status.set("Moving item…")
             self.move_task = self.io.submit(move_inventory, self.connection, self.player.uuid, revision, source, target)
-        when_finished(self.window, self.move_task, lambda task: self.finish_move(trash, task))
+        self.clear_controls()
+        message = "Stack deleted." if trash else "Item moved."
+        when_finished(self.window, self.move_task, lambda task: self.finish_write(message, task))
 
-    def finish_move(self, trash: bool, task: Future[InventorySnapshot]) -> None:
+    def clear_controls(self) -> None:
+        ready = self.can_clear and self.move_task is None and self.snapshot and self.snapshot.revision and self.slots
+        self.clear_button.configure(state="normal" if ready else "disabled")
+
+    def clear_all(self) -> None:
+        snapshot = self.snapshot
+        if not self.can_clear or self.move_task is not None or not snapshot or not snapshot.revision or not self.slots:
+            return
+        self.generation += 1
+        self.drag = None
+        self.canvas.delete("drag")
+        self.status.set("Clearing inventory…")
+        self.move_task = self.io.submit(clear_inventory, self.connection, self.player.uuid, snapshot.revision)
+        self.clear_controls()
+        when_finished(self.window, self.move_task, lambda task: self.finish_write("Inventory cleared.", task))
+
+    def finish_write(self, message: str, task: Future[InventorySnapshot]) -> None:
         self.move_task = None
         try:
             self.apply_snapshot(task.result())
-            self.status.set("Stack deleted." if trash else "Item moved.")
+            self.status.set(message)
         except (BridgeError, SSHError) as error:
             self.snapshot = None
             self.status.set(str(error))
+        self.clear_controls()
         self.schedule()
 
     def close(self) -> None:

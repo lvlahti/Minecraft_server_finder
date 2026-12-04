@@ -180,6 +180,12 @@ class ActionDialog:
         ttk.Button(bar, text=self.title, command=lambda: self.submit(read)).pack(side="left", padx=(0, 5))
         ttk.Button(bar, text="Cancel", command=self.window.destroy).pack(side="left")
         self.window.bind("<Return>", lambda _event: self.submit(read))
+        if isinstance(focus, tk.Text):
+            def submit_text(_event: tk.Event) -> str:
+                self.submit(read)
+                return "break"
+
+            focus.bind("<Return>", submit_text)
         self.window.bind("<Escape>", lambda _event: self.window.destroy())
         self.window.bind("<Map>", lambda event: self.activate(event, focus))
 
@@ -226,7 +232,7 @@ def ban_dialog(parent: tk.Misc, name: str, timed: bool, submit: Callable[[dict],
     reason = ReasonEditor(dialog.fields)
 
     def read() -> dict:
-        result = {"reason": reason.value.get()}
+        result = {"reason": reason.get()}
         if timed and mode.get() == "timed":
             result["minutes"] = positive_integer(minutes.get(), "minutes")
         return result
@@ -238,7 +244,7 @@ def ban_dialog(parent: tk.Misc, name: str, timed: bool, submit: Callable[[dict],
 def kick_dialog(parent: tk.Misc, name: str, submit: Callable[[dict], bool]) -> ActionDialog:
     dialog = ActionDialog(parent, "Kick", name, submit)
     reason = ReasonEditor(dialog.fields)
-    dialog.finish_layout(lambda: {"reason": reason.value.get()}, reason.entry)
+    dialog.finish_layout(lambda: {"reason": reason.get()}, reason.entry)
     return dialog
 
 
@@ -309,6 +315,40 @@ def point_dialog(parent: tk.Misc, title: str, subject: str, worlds: tuple[Operat
         return values_by_key
 
     dialog.finish_layout(read, focus or entries[0])
+    return dialog
+
+
+def clock_to_ticks(hour: int, minute: int, period: str) -> int:
+    if not 1 <= hour <= 12 or not 0 <= minute <= 59 or period not in ("AM", "PM"):
+        raise ValueError("Enter an hour from 1 to 12 and minutes from 00 to 59.")
+    hours = hour % 12 + (12 if period == "PM" else 0)
+    elapsed = (hours * 60 + minute - 360) % 1440
+    return (elapsed * 50 + 1) // 3
+
+
+def clock_time_dialog(parent: tk.Misc, world: str, ticks: int, submit: Callable[[int], bool]) -> ActionDialog:
+    dialog = ActionDialog(parent, "Set Time", world, lambda values: submit(values["ticks"]))
+    hours, minutes = divmod(((ticks % 24000 * 3 + 25) // 50 + 360) % 1440, 60)
+    hour = tk.StringVar(dialog.window, value=str(hours % 12 or 12))
+    minute = tk.StringVar(dialog.window, value=f"{minutes:02d}")
+    period = tk.StringVar(dialog.window, value="AM" if hours < 12 else "PM")
+    row = ttk.Frame(dialog.fields)
+    row.pack(anchor="w")
+    ttk.Label(row, text="Hour").pack(side="left", padx=(0, 4))
+    entry = ttk.Spinbox(row, from_=1, to=12, wrap=True, width=4, textvariable=hour)
+    entry.pack(side="left", padx=(0, 8))
+    ttk.Label(row, text="Minute").pack(side="left", padx=(0, 4))
+    ttk.Spinbox(row, from_=0, to=59, wrap=True, width=4, textvariable=minute).pack(side="left", padx=(0, 8))
+    ttk.Combobox(row, values=("AM", "PM"), state="readonly", width=5, textvariable=period).pack(side="left")
+
+    def read() -> dict:
+        try:
+            value = clock_to_ticks(int(hour.get()), int(minute.get()), period.get())
+        except ValueError:
+            raise ValueError("Enter a valid clock time, such as 5:20 PM.") from None
+        return {"ticks": value}
+
+    dialog.finish_layout(read, entry)
     return dialog
 
 

@@ -33,7 +33,8 @@ final class BridgeHttp implements AutoCloseable {
                       BiFunction<UUID, JsonObject, JsonObject> trash, Function<JsonObject, JsonObject> batch,
                       Function<JsonObject, JsonObject> authMe, Function<JsonObject, JsonObject> offlineArchive,
                       Function<JsonObject, JsonObject> essentials, Function<JsonObject, JsonObject> entities,
-                      Function<JsonObject, JsonObject> plugins) {
+                      Function<JsonObject, JsonObject> plugins, BiFunction<UUID, JsonObject, JsonObject> clearInventory,
+                      Function<JsonObject, JsonObject> luckPerms) {
         Operations(Supplier<JsonObject> roster, Function<UUID, JsonObject> inventory,
                    Supplier<JsonObject> bans, Function<JsonObject, JsonObject> moderate,
                    BiFunction<UUID, JsonObject, JsonObject> move, Function<JsonObject, JsonObject> playerAction,
@@ -42,7 +43,7 @@ final class BridgeHttp implements AutoCloseable {
                    Function<UUID, JsonObject> offlineInventory, BiFunction<UUID, JsonObject, JsonObject> trash,
                    Function<JsonObject, JsonObject> batch, Function<JsonObject, JsonObject> authMe) {
             this(roster, inventory, bans, moderate, move, playerAction, attributes, serverSettings, serverAction,
-                    offline, offlineInventory, trash, batch, authMe, null, null, null, null);
+                    offline, offlineInventory, trash, batch, authMe, null, null, null, null, null, null);
         }
     }
 
@@ -150,12 +151,13 @@ final class BridgeHttp implements AutoCloseable {
             return allowed(operations.authMe()).apply(body(request));
         }
         if (path.equals("/v1/offline-archive") || path.equals("/v1/essentials")
-                || path.equals("/v1/world-entities") || path.equals("/v1/plugins")) {
+                || path.equals("/v1/world-entities") || path.equals("/v1/plugins") || path.equals("/v1/luckperms")) {
             requireMethod(request, "POST");
             var operation = switch (path) {
                 case "/v1/offline-archive" -> operations.offlineArchive();
                 case "/v1/essentials" -> operations.essentials();
                 case "/v1/world-entities" -> operations.entities();
+                case "/v1/luckperms" -> operations.luckPerms();
                 default -> operations.plugins();
             };
             return allowed(operation).apply(body(request));
@@ -180,10 +182,14 @@ final class BridgeHttp implements AutoCloseable {
         if (path.startsWith(INVENTORY_PATH)) {
             String target = path.substring(INVENTORY_PATH.length());
             String[] parts = target.split("/", -1);
-            if (parts.length == 2 && (parts[1].equals("move") || parts[1].equals("trash"))) {
+            if (parts.length == 2 && (parts[1].equals("move") || parts[1].equals("trash") || parts[1].equals("clear"))) {
                 requireMethod(request, "POST");
                 UUID id = uuid(parts[0], 404);
-                var operation = parts[1].equals("move") ? operations.move() : operations.trash();
+                var operation = switch (parts[1]) {
+                    case "move" -> operations.move();
+                    case "clear" -> operations.clearInventory();
+                    default -> operations.trash();
+                };
                 return allowed(operation).apply(id, body(request));
             }
             requireMethod(request, "GET");

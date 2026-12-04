@@ -13,7 +13,7 @@ import aiohttp
 from PIL import Image
 
 from .images import MAX_PNG_BYTES, load_png
-from .moderation_text import normalized_reason
+from .moderation_text import FormattedReason, normalized_reason
 from .operator_ssh import SSHBridge, SSHError, SSHHostKeyNeeded, SSHLogin
 from .protocols import plain_text
 
@@ -29,6 +29,10 @@ class BridgeError(ValueError):
         self.status = status
 
 
+class BridgeLoginError(BridgeError):
+    """The Bridge login failed after successful SSH authentication."""
+
+
 ERROR_MESSAGES = {
     "already-jailed": "The selected player is already jailed.",
     "ambiguous-profile": "Multiple UUIDs use this name. Review the Offline list and remove the old profile from that list.",
@@ -40,12 +44,25 @@ ERROR_MESSAGES = {
     "essentials-spawn": "EssentialsX Spawn must be installed to change its default spawn.",
     "home-unavailable": "The selected home is unavailable or its world is unloaded.",
     "jail-command": "The EssentialsX jail command is unavailable.",
+    "jail-changed": "The jail state changed or EssentialsX rejected the action. Refresh the list.",
+    "inventory-clear": "The server could not complete the inventory clear. Refresh to see the current contents.",
     "jail-unavailable": "The selected jail is unavailable or its world is unloaded.",
     "location-exists": "That name already exists on the server.",
     "location-missing": "That warp or jail was already removed. Refresh the list.",
     "location-delete-rejected": "EssentialsX did not delete the selected warp or jail.",
     "location-delete-unavailable": "The EssentialsX delete command is unavailable.",
     "location-name": "Use 1–64 letters, numbers, underscores, or hyphens for the name.",
+    "luckperms-cycle": "That parent would create a circular group inheritance.",
+    "luckperms-default": "LuckPerms uses the default group for new players.",
+    "luckperms-exists": "A matching LuckPerms entry already exists.",
+    "luckperms-name": "Enter a name using letters, numbers, periods, underscores, or hyphens.",
+    "luckperms-node": "LuckPerms rejected the permission node or its context.",
+    "luckperms-primary-policy": "The server's primary-group policy selected another group. Check the player's groups and their weights.",
+    "luckperms-stale-node": "The selected LuckPerms node changed. Refresh before editing.",
+    "luckperms-stale-role": "The player's role changed. Refresh before assigning a role.",
+    "luckperms-storage": "LuckPerms storage did not confirm the request. Refresh to verify the current state.",
+    "luckperms-target": "That LuckPerms group or track is unavailable.",
+    "luckperms-user": "LuckPerms could not find that player.",
     "login-changed": "The player's AuthMe login status changed. Refresh and try again.",
     "plugin-config": "Bridge could not read or save the plugin configuration.",
     "plugin-reload": "The plugin could not accept its reload command.",
@@ -115,6 +132,9 @@ class OperatorRoster:
     essentials: bool = False
     entity_controls: bool = False
     plugin_controls: bool = False
+    inventory_clear: bool = False
+    luckperms_admin: bool = False
+    jail_admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,7 +289,7 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
     if status == 409:
         if path.startswith("/v1/offline-inventory/"):
             message = "This player came online. Open their inventory from the Online tab."
-        elif path.endswith(("/move", "/trash")):
+        elif path.endswith(("/move", "/trash", "/clear")):
             message = "The inventory changed. Select the item again."
         elif path == "/v1/authme":
             message = "AuthMe could not match the account safely, or its login status changed."
@@ -307,6 +327,9 @@ def connect_ssh(login: SSHLogin, password: str, trust_file: Path,
     connection = BridgeConnection(password, SSHBridge.open(login, trust_file, approval))
     try:
         return connection, fetch_roster(connection)
+    except BridgeError as error:
+        connection.close()
+        raise BridgeLoginError(str(error), error.status) from error
     except BaseException:
         connection.close()
         raise
@@ -379,6 +402,9 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("essentials") is True,
             data.get("entityControls") is True,
             data.get("pluginControls") is True,
+            data.get("inventoryClear") is True,
+            data.get("luckPermsAdmin") is True,
+            data.get("jailAdmin") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
@@ -458,6 +484,13 @@ def trash_inventory(connection: BridgeConnection, uuid: str, revision: str, sour
     return inventory_snapshot(data, player_id)
 
 
+def clear_inventory(connection: BridgeConnection, uuid: str, revision: str) -> InventorySnapshot:
+    player_id = str(UUID(uuid))
+    data = request_json(connection, f"/v1/inventory/{player_id}/clear", 96 * 1024,
+                        {"revision": str(UUID(revision))})
+    return inventory_snapshot(data, player_id)
+
+
 def fetch_bans(connection: BridgeConnection) -> tuple[OperatorBan, ...]:
     data = request_json(connection, "/v1/bans", 2 * 1024 * 1024)
     try:
@@ -473,14 +506,17 @@ def fetch_bans(connection: BridgeConnection) -> tuple[OperatorBan, ...]:
         raise BridgeError("The bridge returned an invalid ban list.") from None
 
 
-def ban_options(reason: str, minutes: int | None) -> dict:
-    options = {"reason": normalized_reason(reason)}
+def ban_options(reason: str | FormattedReason, minutes: int | None) -> dict:
+    if isinstance(reason, FormattedReason):
+        options = {"reason": normalized_reason(reason.text, interpret_ampersand=False), "reasonFormat": "section"}
+    else:
+        options = {"reason": normalized_reason(reason)}
     if minutes is not None:
         options["minutes"] = number_field(minutes, 1)
     return options
 
 
-def moderate_player(connection: BridgeConnection, action: str, uuid: str, reason: str = "",
+def moderate_player(connection: BridgeConnection, action: str, uuid: str, reason: str | FormattedReason = "",
                     minutes: int | None = None) -> None:
     send_player_action(connection, "/v1/moderation", uuid, {"action": action, **ban_options(reason, minutes)})
 

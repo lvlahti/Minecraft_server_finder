@@ -67,6 +67,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private EssentialsAccess essentials;
     private WorldEntities entities;
     private PluginControls pluginControls;
+    private LuckPermsAccess luckPerms;
+    private boolean luckPermsAdmin;
     private boolean inventoryRead;
     private boolean inventoryWrite;
     private boolean moderation;
@@ -100,8 +102,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             boolean authMeAdmin = getConfig().getBoolean("authme-admin", true);
             var authMeReader = AuthMeAccess.detect(authMePlugin);
             authMe = authMeAdmin ? authMeReader : null;
-            metadata = new PlayerMetadata(this, directory, authMeReader,
-                    LuckPermsAccess.detect(plugins.getPlugin("LuckPerms")));
+            luckPerms = LuckPermsAccess.detect(plugins.getPlugin("LuckPerms"));
+            luckPermsAdmin = getConfig().getBoolean("luckperms-admin", true) && luckPerms != null;
+            metadata = new PlayerMetadata(this, directory, authMeReader, luckPerms);
             essentials = EssentialsAccess.detect(plugins.getPlugin("Essentials"), plugins.getPlugin("EssentialsSpawn"));
             pluginControls = new PluginControls(getServer(), directory, authMe, essentials, serverSettings,
                     moderation ? this::moderate : null);
@@ -130,7 +133,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     playerManagement ? action -> onServer(() -> archive(action)) : null,
                     essentials != null ? action -> onServer(() -> essentialsAction(action)) : null,
                     entities != null ? action -> onServer(() -> entities.execute(action)) : null,
-                    action -> onServer(() -> pluginControls.execute(action))));
+                    action -> onServer(() -> pluginControls.execute(action)),
+                    inventoryWrite ? (id, action) -> onServer(() -> clearInventory(id, action)) : null,
+                    luckPermsAdmin ? this::luckPermsAction : null));
             plugins.registerEvents(this, this);
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
             if (authMeAdmin && authMePlugin != null && authMe == null) {
@@ -242,11 +247,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("offlinePlayers", true);
         result.addProperty("offlineInventory", openInv != null && openInv.enabled());
         result.addProperty("inventoryTrash", inventoryWrite);
+        result.addProperty("inventoryClear", inventoryWrite);
+        result.addProperty("luckPermsAdmin", luckPermsAdmin && luckPerms.enabled());
         result.addProperty("bulkActions", moderation || playerManagement);
         result.addProperty("authMeAdmin", authMe != null && authMe.enabled());
         result.addProperty("offlineArchive", playerManagement);
         result.addProperty("extendedActions", true);
         result.addProperty("essentials", essentials != null && essentials.enabled());
+        result.addProperty("jailAdmin", playerManagement && essentials != null && essentials.jailAdmin());
         result.addProperty("entityControls", entities != null);
         result.addProperty("pluginControls", pluginControls.available());
         if (playerManagement || serverSettings) {
@@ -437,6 +445,32 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         player.getInventory().setItem(from, null);
         player.updateInventory();
         getLogger().info("Deleted inventory stack in slot " + from + " for " + id + " via Finder Bridge.");
+        return encodeInventory(id, snapshot(player));
+    }
+
+    private JsonObject clearInventory(UUID id, JsonObject action) {
+        UUID revision = BridgeHttp.uuid(text(action, "revision", 36), 400);
+        Player player = getServer().getPlayer(id);
+        if (player == null || !player.isOnline()) {
+            return null;
+        }
+        Snapshot current = snapshot(player);
+        if (!revision.equals(current.revision())) {
+            throw new BridgeHttp.Failure(409);
+        }
+        PlayerInventory inventory = player.getInventory();
+        try {
+            inventory.setContents(new ItemStack[SLOT_COUNT]);
+        } catch (RuntimeException error) {
+            try {
+                inventory.setContents(current.items());
+            } catch (RuntimeException restoreFailed) {
+                getLogger().warning("Could not restore a failed inventory clear for " + id);
+            }
+            throw new BridgeHttp.Failure(503, "inventory-clear");
+        }
+        player.updateInventory();
+        getLogger().info("Cleared inventory for " + id + " via Finder Bridge.");
         return encodeInventory(id, snapshot(player));
     }
 
@@ -684,7 +718,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
 
     static String moderationReason(JsonObject request) {
         String raw = request.has("reason") ? text(request, "reason", 200).strip() : "";
-        String formatted = org.bukkit.ChatColor.translateAlternateColorCodes('&', raw);
+        boolean section = request.has("reasonFormat") && text(request, "reasonFormat", 16).equals("section");
+        String formatted = section ? raw : org.bukkit.ChatColor.translateAlternateColorCodes('&', raw);
         return org.bukkit.ChatColor.stripColor(formatted).isBlank() ? "Removed by a server operator" : formatted;
     }
 
@@ -692,6 +727,25 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         if (essentials == null || !essentials.enabled()) {
             throw new BridgeHttp.Failure(403, "essentials-disabled");
         }
+    }
+
+    private JsonObject luckPermsAction(JsonObject request) {
+        if (!luckPermsAdmin || !luckPerms.enabled()) throw new BridgeHttp.Failure(403);
+        String action = text(request, "action", 24);
+        if (action.equals("read-settings") || action.equals("save-settings")) {
+            return onServer(() -> {
+                var response = new JsonObject();
+                response.addProperty("protocol", 1);
+                response.add("settings", PluginPreferences.luckPerms(luckPerms.plugin(),
+                        action.equals("read-settings") ? null : request));
+                return response;
+            });
+        }
+        var result = luckPerms.execute(action, request);
+        if (!Set.of("catalog", "read-user", "read-group", "jail-policy").contains(action)) {
+            getServer().getScheduler().runTask(this, metadata::invalidate);
+        }
+        return result;
     }
 
     private JsonObject essentialsAction(JsonObject request) {
@@ -707,6 +761,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
                 if (directory.find(id) == null) throw new BridgeHttp.Failure(404);
                 yield essentials.homes(id);
+            }
+            case "jailed", "jail-release", "jail-time" -> {
+                if (!playerManagement) throw new BridgeHttp.Failure(403);
+                yield essentials.manageJail(getServer(), action, request);
             }
             case "warp-set", "jail-set", "spawn-set" -> {
                 if (!serverSettings) throw new BridgeHttp.Failure(403);

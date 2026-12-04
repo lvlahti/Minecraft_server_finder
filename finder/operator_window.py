@@ -19,6 +19,7 @@ from .operator_bridge import (
     BatchResult,
     BridgeConnection,
     BridgeError,
+    BridgeLoginError,
     OfflinePage,
     OfflinePlayer,
     OperatorBan,
@@ -36,6 +37,7 @@ from .operator_bridge import (
 )
 from .operator_inventory import InventoryWindow
 from .operator_plugins import PluginsPanel
+from .operator_role import RoleWindow
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHConnectionForm
@@ -98,6 +100,7 @@ class OperatorDialog:
         self.plugins: PluginsPanel | None = None
         self.attributes: AttributeWindow | None = None
         self.authme: AuthMeWindow | None = None
+        self.role_window: RoleWindow | None = None
         self.live_timer: str | None = None
         self.live_task: Future[LiveView] | None = None
         self.live_failed = False
@@ -214,6 +217,7 @@ class OperatorDialog:
         self.table.bind("<<TreeviewSelect>>", lambda _event: self.update_controls())
         self.table.bind("<<Copy>>", lambda _event: self.copy_uuid())
         self.table.bind("<Button-3>", self.player_menu)
+        self.table.bind("<ButtonRelease-1>", self.online_role_cell)
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.player_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.tabs.bind("<Button-3>", self.group_menu)
@@ -263,6 +267,7 @@ class OperatorDialog:
         self.offline_previous.pack(side="right")
         self.offline_table.bind("<Button-3>", self.offline_menu)
         self.offline_table.bind("<Double-1>", self.open_clicked_offline_inventory)
+        self.offline_table.bind("<ButtonRelease-1>", self.offline_role_cell)
         self.offline_table.bind("<<Copy>>", self.copy_offline_uuid)
 
     def reset_offline_page(self, *_args) -> None:
@@ -342,7 +347,8 @@ class OperatorDialog:
             self.update_controls()
             return
         except (SSHError, BridgeError) as error:
-            self.status.set(str(error))
+            issue = self.ssh_setup.remember_success(login) if isinstance(error, BridgeLoginError) else ""
+            self.status.set(f"{error} {issue}".strip())
             self.update_controls()
             return
         self.connection = connection
@@ -416,7 +422,7 @@ class OperatorDialog:
             self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection)
         elif not roster.server_settings:
             self.clear_settings("Server settings are disabled in this server's Bridge.")
-        if roster.plugin_controls or roster.entity_controls:
+        if roster.plugin_controls or roster.entity_controls or roster.luckperms_admin:
             if self.plugins is None and self.connection is not None:
                 self.plugins_hint.pack_forget()
                 self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster)
@@ -496,10 +502,11 @@ class OperatorDialog:
         if self.teleport_dialog is not None:
             self.teleport_dialog.close()
             self.teleport_dialog = None
-        for popup in (self.homes, self.action_dialog):
+        for popup in (self.homes, self.action_dialog, self.role_window):
             if popup is not None and popup.window.winfo_exists():
                 popup.window.destroy()
         self.homes = self.action_dialog = None
+        self.role_window = None
         if self.inventory is not None and self.inventory.window.winfo_exists():
             self.inventory.close()
         self.inventory = None
@@ -684,6 +691,8 @@ class OperatorDialog:
         else:
             menu.add_command(label="Open Inventory…", command=lambda: self.view_inventory(player), state=inventory_state)
             menu.add_command(label="Copy UUID", command=lambda: self.copy_player_uuid(player))
+            if self.can_edit_roles():
+                menu.add_command(label="Change Role…", command=lambda: self.open_role(player))
         menu.add_separator()
         moderation_state = "normal" if ready and allowed and self.can_moderate() else "disabled"
         for action in ("kick", "ban"):
@@ -716,8 +725,39 @@ class OperatorDialog:
 
     def open_clicked_offline_inventory(self, event: tk.Event) -> None:
         player = self.offline.get(self.offline_table.identify_row(event.y))
+        if self.can_edit_roles() and self.is_role_cell(self.offline_table, event):
+            return
         if player is not None and not self.archived.get():
             self.view_inventory(player)
+
+    @staticmethod
+    def is_role_cell(table: ttk.Treeview, event: tk.Event) -> bool:
+        if table.identify_region(event.x, event.y) != "cell":
+            return False
+        bounds = table.bbox(table.identify_row(event.y), "role")
+        return bool(bounds and bounds[0] <= event.x < bounds[0] + bounds[2])
+
+    def online_role_cell(self, event: tk.Event) -> None:
+        if self.can_edit_roles() and self.is_role_cell(self.table, event):
+            self.open_role(self.visible.get(self.table.identify_row(event.y)))
+
+    def offline_role_cell(self, event: tk.Event) -> None:
+        if self.can_edit_roles() and not self.archived.get() and self.is_role_cell(self.offline_table, event):
+            self.open_role(self.offline.get(self.offline_table.identify_row(event.y)))
+
+    def can_edit_roles(self) -> bool:
+        return bool(self.roster and self.roster.luckperms_admin and not self.busy and not self.live_failed)
+
+    def open_role(self, player: OperatorPlayer | OfflinePlayer | None) -> None:
+        if player is None or self.connection is None or not self.can_edit_roles():
+            return
+        if self.role_window and self.role_window.window.winfo_exists():
+            if self.role_window.uuid == player.uuid:
+                self.role_window.window.lift()
+                return
+            self.role_window.window.destroy()
+        self.role_window = RoleWindow(self.window, self.io, self.connection, player.uuid, player.name or player.uuid,
+                                      lambda _result: self.schedule_live(0))
 
     def offline_menu(self, event: tk.Event) -> None:
         uuid = self.offline_table.identify_row(event.y)
@@ -734,6 +774,8 @@ class OperatorDialog:
                              state="normal" if enabled else "disabled")
         menu.add_command(label="Copy UUID", command=lambda: self.copy_player_uuid(player))
         if not archived:
+            if self.can_edit_roles():
+                menu.add_command(label="Change Role…", command=lambda: self.open_role(player))
             enabled = self.can_moderate() and not self.busy and not self.live_failed
             menu.add_command(label="Ban…", command=lambda: self.moderate("ban", player),
                              state="normal" if enabled else "disabled")
@@ -1052,4 +1094,5 @@ class OperatorDialog:
             self.window, self.io, self.connection, player, writable=self.roster.inventory_write,
             game_directory=self.game_directory, version=self.roster.minecraft,
             exports=self.exports, keep_exports=self.remember_exports, trash=self.roster.inventory_trash,
+            clear=self.roster.inventory_clear,
         )

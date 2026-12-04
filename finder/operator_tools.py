@@ -4,6 +4,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from uuid import UUID
 
+from .moderation_text import FormattedReason
+from .protocols import plain_text
+
 from .operator_bridge import (
     OFFLINE_PAGE_SIZE, BridgeConnection, BridgeError, OfflinePlayer, OperatorBan, OperatorPlayer, WorldPoint,
     ban_options, decimal_field, number_field, request_json, text_field, world_point,
@@ -24,6 +27,14 @@ class EssentialsLocations:
     spawn: WorldPoint | None
     delete_warps: bool = False
     delete_jails: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class JailedPlayer:
+    name: str
+    uuid: str
+    jail: str
+    remaining: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,19 +72,30 @@ class AuthMeSettings:
     maximum: int
     registrations_per_ip: int
     registration_enabled: bool
+    login_timeout: int | None = None
+    register_timeout: int | None = None
 
     def payload(self) -> dict:
-        return {"minPassword": self.minimum, "maxPassword": self.maximum,
-                "registrationsPerIp": self.registrations_per_ip, "registrationEnabled": self.registration_enabled}
+        values = {"minPassword": self.minimum, "maxPassword": self.maximum,
+                  "registrationsPerIp": self.registrations_per_ip, "registrationEnabled": self.registration_enabled}
+        if self.login_timeout is not None:
+            values["loginTimeout"] = self.login_timeout
+        if self.register_timeout is not None:
+            values["registerTimeout"] = self.register_timeout
+        return values
 
 
 @dataclass(frozen=True, slots=True)
 class EssentialsSettings:
     jail_online_time: bool
     teleport_delay: float
+    jail_release: str | None = None
 
     def payload(self) -> dict:
-        return {"jailOnlineTime": self.jail_online_time, "teleportDelay": self.teleport_delay}
+        values = {"jailOnlineTime": self.jail_online_time, "teleportDelay": self.teleport_delay}
+        if self.jail_release is not None:
+            values["jailRelease"] = self.jail_release
+        return values
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +178,18 @@ def essentials_locations(connection: BridgeConnection, change: dict | None = Non
         raise BridgeError("The bridge returned invalid EssentialsX locations.") from None
 
 
+def jailed_players(connection: BridgeConnection, change: dict | None = None) -> tuple[JailedPlayer, ...]:
+    reply = request_json(connection, "/v1/essentials", 512 * 1024, change or {"action": "jailed"})
+    try:
+        rows = reply["jailed"]
+        if not isinstance(rows, list):
+            raise ValueError
+        return tuple(JailedPlayer(text_field(row["name"], 32), str(UUID(row["uuid"])),
+                                  text_field(row["jail"], 80), plain_text(row.get("remaining"), 80)) for row in rows)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise BridgeError("The bridge returned an invalid jailed-player list.") from None
+
+
 def player_homes(connection: BridgeConnection, player: OperatorPlayer | OfflinePlayer) -> tuple[NamedLocation, ...]:
     reply = request_json(connection, "/v1/essentials", 128 * 1024, {"action": "homes", "uuid": player.uuid})
     try:
@@ -193,14 +227,19 @@ def boolean(value: object) -> bool:
 def authme_settings(value: dict) -> AuthMeSettings:
     min_length = number_field(value["minPassword"], 1)
     return AuthMeSettings(min_length, number_field(value["maxPassword"], min_length),
-                          number_field(value["registrationsPerIp"]), boolean(value["registrationEnabled"]))
+                          number_field(value["registrationsPerIp"]), boolean(value["registrationEnabled"]),
+                          number_field(value["loginTimeout"]) if "loginTimeout" in value else None,
+                          number_field(value["registerTimeout"]) if "registerTimeout" in value else None)
 
 
 def essentials_settings(value: dict) -> EssentialsSettings:
     delay = decimal_field(value["teleportDelay"])
     if delay < 0:
         raise ValueError
-    return EssentialsSettings(boolean(value["jailOnlineTime"]), delay)
+    release = value.get("jailRelease")
+    if release not in (None, "back", "spawn", "off"):
+        raise ValueError
+    return EssentialsSettings(boolean(value["jailOnlineTime"]), delay, release)
 
 
 def plugin_overview(connection: BridgeConnection) -> PluginOverview:
@@ -241,7 +280,7 @@ def authme_accounts(connection: BridgeConnection, offset: int, query: str) -> Ac
         raise BridgeError("The bridge returned an invalid AuthMe account list.") from None
 
 
-def change_account(connection: BridgeConnection, account: AuthMeAccount, action: str, reason: str = "",
+def change_account(connection: BridgeConnection, account: AuthMeAccount, action: str, reason: str | FormattedReason = "",
                    minutes: int | None = None) -> None:
     body = {"action": action, "name": account.name}
     if action == "ban-account":

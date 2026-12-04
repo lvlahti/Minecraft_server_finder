@@ -7,14 +7,16 @@ from unittest.mock import Mock
 
 from PIL import Image
 
-from finder.moderation_text import normalized_reason, reason_runs
+from finder.moderation_text import encode_reason, normalized_reason, reason_runs
+from finder.operator_actions import clock_to_ticks
 from finder.operator_bridge import (
-    BridgeConnection, BridgeError, OfflinePlayer, OperatorBan, fetch_inventory, fetch_offline, fetch_roster,
+    BridgeConnection, BridgeError, OfflinePlayer, OperatorBan, clear_inventory, fetch_inventory, fetch_offline, fetch_roster,
     get_server_settings, moderate_player, move_inventory, operator_password, skin_head,
 )
+from finder.operator_luckperms import luck_page
 from finder.operator_tools import (
     AuthMeAccount, EntityRule, archive_profile, authme_accounts, ban_timing, change_account, essentials_locations,
-    player_details, world_entities,
+    jailed_players, player_details, world_entities,
 )
 
 PASSWORD = "fixture:نمونه"
@@ -28,6 +30,43 @@ def bridge_fixture(payload, status=200):
 
 
 class OperatorBridgeTest(unittest.TestCase):
+    def test_clock_time_maps_to_minecraft_day(self):
+        self.assertEqual(clock_to_ticks(5, 20, "PM"), 11333)
+        self.assertEqual(clock_to_ticks(6, 0, "AM"), 0)
+        self.assertEqual(clock_to_ticks(12, 0, "PM"), 6000)
+        self.assertEqual(clock_to_ticks(12, 0, "AM"), 18000)
+        with self.assertRaises(ValueError):
+            clock_to_ticks(5, 60, "PM")
+
+    def test_visual_formatting_keeps_literal_ampersands(self):
+        reason = encode_reason(iter([("شما به دلیل ", ""), ("تقلب", "cl"), (" بن شدید R&D", "")]))
+        connection = bridge_fixture({"protocol": 1, "uuid": PLAYER})
+        moderate_player(connection, "ban", PLAYER, reason)
+        body = json.loads(connection.ssh.request.call_args.args[3])
+        self.assertEqual(body["reason"], "شما به دلیل §c§lتقلب§r بن شدید R&D")
+        self.assertEqual(body["reasonFormat"], "section")
+
+    def test_clear_inventory_requires_the_observed_revision(self):
+        observed = str(PLAYER)
+        connection = bridge_fixture({"protocol": 1, "uuid": PLAYER, "revision": PLAYER, "slots": []})
+        self.assertEqual(clear_inventory(connection, PLAYER, observed).slots, ())
+        method, path, _, body, _ = connection.ssh.request.call_args.args
+        self.assertEqual((method, path, json.loads(body)), ("POST", f"/v1/inventory/{PLAYER}/clear",
+                                                          {"revision": observed}))
+        with self.assertRaisesRegex(BridgeError, "inventory changed"):
+            clear_inventory(bridge_fixture({}, 409), PLAYER, observed)
+
+    def test_ignores_luckperms_player_acknowledgement_for_another_uuid(self):
+        reply = {"protocol": 1, "offset": 0, "total": 0, "nodes": [], "primary": "member",
+                 "name": "Miner", "uuid": "f087fc9a-7463-4fe8-b43d-c4645dcaa3d4"}
+        with self.assertRaisesRegex(BridgeError, "invalid LuckPerms"):
+            luck_page(bridge_fixture(reply), "set-primary", {"uuid": PLAYER, "group": "member", "expected": "default"})
+
+    def test_reads_essentials_jailed_player(self):
+        reply = {"protocol": 1, "jailed": [{"uuid": PLAYER, "name": "Miner", "jail": "cells", "remaining": "3 minutes"}]}
+        player, = jailed_players(bridge_fixture(reply))
+        self.assertEqual((player.uuid, player.jail, player.remaining), (PLAYER, "cells", "3 minutes"))
+
     def test_password_stays_out_of_connection_representation(self):
         self.assertNotIn(PASSWORD, repr(bridge_fixture({})))
         self.assertEqual(operator_password(f"  {PASSWORD} "), PASSWORD)

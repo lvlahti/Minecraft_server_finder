@@ -9,3 +9,5 @@ player-management: true
 server-settings: true
 # Allow managing AuthMeReloaded accounts and the supported registration settings.
 authme-admin: true
+# Allow managing LuckPerms groups, player roles, and permissions.
+luckperms-admin: true
