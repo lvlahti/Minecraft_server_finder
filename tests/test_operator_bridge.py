@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 from PIL import Image
 
+from finder.moderation_text import normalized_reason, reason_runs
 from finder.operator_bridge import (
     BridgeConnection, BridgeError, OfflinePlayer, OperatorBan, fetch_inventory, fetch_offline, fetch_roster,
     get_server_settings, moderate_player, move_inventory, operator_password, skin_head,
@@ -131,6 +132,37 @@ class OperatorBridgeTest(unittest.TestCase):
         now = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
         self.assertEqual(ban_timing(OperatorBan(PLAYER, "Miner", "", "2026-12-04T13:30:00Z"), now), ("Timed", "1h 30m"))
         self.assertEqual(ban_timing(OperatorBan(PLAYER, "Miner", "", ""), now), ("Permanent", "—"))
+
+    def test_kick_and_ban_preserve_minecraft_colors_styles_and_plain_ampersands(self):
+        reason = "&A&lGreen &cRed §nUnderlined&r & plain"
+        expected = "§a§lGreen §cRed §nUnderlined§r & plain"
+        self.assertEqual(normalized_reason(reason), expected)
+        self.assertEqual(list(reason_runs(expected)), [
+            ("Green ", "al"), ("Red ", "c"), ("Underlined", "cn"), (" & plain", ""),
+        ])
+        for action in ("kick", "ban"):
+            connection = bridge_fixture({"protocol": 1, "uuid": PLAYER})
+            moderate_player(connection, action, PLAYER, reason)
+            payload = json.loads(connection.ssh.request.call_args.args[3])
+            self.assertEqual(payload["reason"], expected)
+        self.assertEqual(normalized_reason("a" * 199 + "&cRed"), "a" * 199)
+        self.assertEqual(normalized_reason("😀" * 101), "😀" * 100)
+
+    def test_delete_location_sends_the_exact_selected_essentials_name(self):
+        reply = {"protocol": 1, "warps": [], "jails": [], "deleteWarps": True, "deleteJails": True}
+        for operation in ("warp-delete", "jail-delete"):
+            connection = bridge_fixture(reply)
+            locations = essentials_locations(connection, {"action": operation, "name": "Old  Town"})
+            method, route, _, body, _ = connection.ssh.request.call_args.args
+            self.assertEqual((method, route), ("POST", "/v1/essentials"))
+            self.assertEqual(json.loads(body), {"action": operation, "name": "Old  Town"})
+            self.assertTrue(locations.delete_warps and locations.delete_jails)
+        old = essentials_locations(bridge_fixture({"protocol": 1, "warps": [{"name": "Old  Town"}], "jails": []}))
+        self.assertEqual(old.warps[0].name, "Old  Town")
+        self.assertFalse(old.delete_warps or old.delete_jails)
+        with self.assertRaisesRegex(BridgeError, "did not delete"):
+            essentials_locations(bridge_fixture({"error": "location-delete-rejected"}, 409),
+                                 {"action": "warp-delete", "name": "Old  Town"})
 
     def test_world_controls_and_essentials_keep_the_world_uuid(self):
         point = {"world": PLAYER, "worldName": "test", "x": -5.5, "y": 70, "z": 123}

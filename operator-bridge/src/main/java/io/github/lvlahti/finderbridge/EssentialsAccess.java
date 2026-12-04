@@ -98,6 +98,8 @@ final class EssentialsAccess {
         result.addProperty("protocol", 1);
         result.add("warps", points(warps));
         result.add("jails", points(jails));
+        result.addProperty("deleteWarps", command("delwarp") != null);
+        result.addProperty("deleteJails", command("deljail") != null);
         result.addProperty("spawnControl", spawnEnabled());
         if (spawnEnabled()) {
             result.add("spawn", BridgeLocations.describe(location(spawn.read(), spawn.plugin(), "default")));
@@ -130,6 +132,27 @@ final class EssentialsAccess {
                     throw new BridgeHttp.Failure(503, "essentials-api");
                 }
             }
+        }
+        return locations();
+    }
+
+    JsonObject deleteLocation(Server server, String action, JsonObject request) {
+        boolean warp = action.equals("warp-delete");
+        Points points = warp ? warps : jails;
+        String name = text(request, "name", 80);
+        Object service = call(points.getter(), plugin);
+        if (!names(points.names(), service).contains(name)) {
+            throw new BridgeHttp.Failure(404, "location-missing");
+        }
+        String label = warp ? "delwarp" : "deljail";
+        PluginCommand command = command(label);
+        if (command == null) {
+            throw new BridgeHttp.Failure(403, "location-delete-unavailable");
+        }
+        // Use the plugin's command so listeners such as WarpModifyEvent can reject a deletion.
+        if (!command.execute(server.getConsoleSender(), label, new String[]{name})
+                || names(points.names(), service).contains(name)) {
+            throw new BridgeHttp.Failure(409, "location-delete-rejected");
         }
         return locations();
     }
@@ -193,12 +216,16 @@ final class EssentialsAccess {
         if (!matches(matched, player.getUniqueId())) {
             throw new BridgeHttp.Failure(409, "profile-changed");
         }
-        var command = (PluginCommand) call(getCommand, plugin, "togglejail");
-        if (command == null || command.getPlugin() != plugin
-                || !command.execute(server.getConsoleSender(), "togglejail",
+        var command = command("togglejail");
+        if (command == null || !command.execute(server.getConsoleSender(), "togglejail",
                 new String[]{player.getName(), jail, minutes + "m"})) {
             throw new BridgeHttp.Failure(503, "jail-command");
         }
+    }
+
+    private PluginCommand command(String label) {
+        var command = (PluginCommand) call(getCommand, plugin, label);
+        return command != null && command.getPlugin() == plugin ? command : null;
     }
 
     private Object user(UUID id) {

@@ -9,25 +9,20 @@ from tkinter import ttk
 from .minecraft_window import when_finished
 from .operator_actions import GAME_MODES, point_dialog
 from .operator_bridge import (
-    BatchResult, BridgeConnection, BridgeError, OfflinePlayer, OperatorPlayer, OperatorRoster, OperatorWorld,
+    BatchResult, BridgeConnection, BridgeError, OfflinePlayer, OperatorPlayer, OperatorWorld,
     PlayerAttribute, ServerSettings, WorldSettings, fetch_roster, get_attributes, get_server_settings,
     manage_online_players, manage_player,
 )
 from .operator_ssh import SSHError
-from .operator_world import EntityWindow, EssentialsLocationsWindow, point_label
+from .operator_world import point_label
 
 TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
 JAVA_USERNAME = re.compile(r"[A-Za-z0-9_]{1,16}")
 
 
 class ServerSettingsPanel:
-    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
-                 roster: OperatorRoster | None = None) -> None:
+    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection) -> None:
         self.io, self.connection = io, connection
-        self.has_essentials = bool(roster and roster.essentials)
-        self.has_entities = bool(roster and roster.entity_controls)
-        self.locations_window: EssentialsLocationsWindow | None = None
-        self.entities_window: EntityWindow | None = None
         self.snapshot: ServerSettings | None = None
         self.timer: str | None = None
         self.reading = False
@@ -102,12 +97,6 @@ class ServerSettingsPanel:
         access.columnconfigure(1, weight=1)
         self.default_mode_box = self.world_choice(access, 0, "Default Game Mode", self.default_mode, GAME_MODES,
                                                   self.change_default_mode)
-        self.warps_button = ttk.Button(access, text="Warps & Jails…", command=self.open_locations)
-        self.entities_button = ttk.Button(access, text="Entities…", command=self.open_entities)
-        if self.has_essentials:
-            self.warps_button.grid(row=1, column=0, sticky="w", pady=(5, 0))
-        if self.has_entities:
-            self.entities_button.grid(row=1, column=1, sticky="w", pady=(5, 0))
         self.build_whitelist(columns)
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(8, 0))
@@ -231,10 +220,7 @@ class ServerSettingsPanel:
         for widget in (self.pvp_check, self.keep_check):
             widget.configure(state="normal" if enabled and selected is not None else "disabled")
         self.default_mode_box.configure(state="readonly" if enabled and snapshot.default_game_mode else "disabled")
-        for widget, available in ((self.spawn_button, selected and selected.spawn),
-                                  (self.warps_button, self.has_essentials),
-                                  (self.entities_button, self.has_entities and selected)):
-            widget.configure(state="normal" if enabled and available else "disabled")
+        self.spawn_button.configure(state="normal" if enabled and selected and selected.spawn else "disabled")
         self.show_whitelist(snapshot)
 
     def poll(self) -> None:
@@ -289,28 +275,6 @@ class ServerSettingsPanel:
         if world and world.spawn and not self.writing:
             point_dialog(self.window, "Save Spawn", world.name, (OperatorWorld(world.uuid, world.name),),
                          lambda coordinates: self.apply({"setting": "world-spawn", **coordinates}), world.spawn)
-
-    def open_locations(self) -> None:
-        if not self.snapshot or not self.has_essentials:
-            return
-        if self.locations_window and self.locations_window.window.winfo_exists():
-            self.locations_window.window.lift()
-            return
-        worlds = tuple(OperatorWorld(world.uuid, world.name) for world in self.snapshot.worlds)
-        selected = self.selected_world()
-        self.locations_window = EssentialsLocationsWindow(self.window, self.io, self.connection, worlds,
-                                                          selected.spawn if selected else None)
-
-    def open_entities(self) -> None:
-        world = self.selected_world()
-        if world is None or not self.has_entities:
-            return
-        if self.entities_window and self.entities_window.window.winfo_exists():
-            if self.entities_window.world.uuid == world.uuid:
-                self.entities_window.window.lift()
-                return
-            self.entities_window.window.destroy()
-        self.entities_window = EntityWindow(self.window, self.io, self.connection, OperatorWorld(world.uuid, world.name))
 
     def change(self, setting: str, value: str | float | bool, per_world: bool = False) -> None:
         if self.writing or self.snapshot is None:

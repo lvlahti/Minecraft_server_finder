@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageTk
 from . import __version__
 from .minecraft import default_game_directory
 from .minecraft_window import when_finished
-from .operator_actions import ActionDialog, GAME_MODES, InventoryPicker, TeleportDialog, ban_dialog, duration_dialog
+from .operator_actions import ActionDialog, GAME_MODES, InventoryPicker, TeleportDialog, ban_dialog, duration_dialog, kick_dialog
 from .operator_authme import AuthMeWindow
 from .operator_bridge import (
     OFFLINE_PAGE_SIZE,
@@ -413,13 +413,16 @@ class OperatorDialog:
             self.show_bans(())
         if self.settings is None and roster.server_settings and self.connection is not None:
             self.server_hint.pack_forget()
-            self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection, roster)
+            self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection)
         elif not roster.server_settings:
             self.clear_settings("Server settings are disabled in this server's Bridge.")
-        if self.plugins is None and roster.plugin_controls and self.connection is not None:
-            self.plugins_hint.pack_forget()
-            self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster)
-        elif not roster.plugin_controls:
+        if roster.plugin_controls or roster.entity_controls:
+            if self.plugins is None and self.connection is not None:
+                self.plugins_hint.pack_forget()
+                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster)
+            elif self.plugins is not None and changed:
+                self.plugins.update_roster(roster)
+        else:
             self.clear_plugins("No plugin controls are available on this server.")
         if not roster.offline_archive and self.archived.get():
             self.archived.set(False)
@@ -684,7 +687,7 @@ class OperatorDialog:
         menu.add_separator()
         moderation_state = "normal" if ready and allowed and self.can_moderate() else "disabled"
         for action in ("kick", "ban"):
-            label = action.title() + (" All" if group else "") + ("…" if action == "ban" else "")
+            label = action.title() + (" All" if group else "") + "…"
             menu.add_command(label=label, command=lambda selected=action: self.menu_moderate(selected, player),
                              state=moderation_state)
         management_state = "normal" if ready and allowed and self.can_manage() else "disabled"
@@ -792,23 +795,22 @@ class OperatorDialog:
     def menu_moderate(self, action: str, player: OperatorPlayer | None) -> None:
         if player is not None:
             self.moderate(action, player)
-        elif self.can_moderate():
-            if action == "ban" and self.connection is not None:
-                self.open_ban(self.connection, None)
-            else:
-                self.submit_batch(action.title(), action, {})
+        elif self.connection is not None and self.can_moderate() and not self.busy and not self.live_failed:
+            self.open_moderation(self.connection, action, None)
 
     def moderate(self, action: str, player: OperatorPlayer | OfflinePlayer | OperatorBan | None) -> None:
         connection = self.connection
         if connection is None or player is None or not self.can_moderate() or self.busy or self.live_failed:
             return
-        if action == "ban":
-            self.open_ban(connection, player)
+        if action in ("kick", "ban"):
+            self.open_moderation(connection, action, player)
             return
         self.submit_action(connection, action.title(), player.name or player.uuid, moderate_player, action, player.uuid)
 
-    def open_ban(self, connection: BridgeConnection, player: OperatorPlayer | OfflinePlayer | OperatorBan | None) -> None:
+    def open_moderation(self, connection: BridgeConnection, action: str,
+                        player: OperatorPlayer | OfflinePlayer | OperatorBan | None) -> None:
         name = (player.name or player.uuid) if player else "All online players"
+        label = action.title()
 
         def submit(values: dict) -> bool:
             if self.connection is not connection or not self.can_moderate() or self.busy or self.live_failed:
@@ -817,13 +819,16 @@ class OperatorDialog:
             if player is None:
                 if not self.roster or not self.roster.bulk_actions:
                     return False
-                self.submit_batch("Ban", "ban", ban_options(reason, minutes))
+                self.submit_batch(label, action, ban_options(reason, minutes))
             else:
-                self.submit_action(connection, "Ban", name, moderate_player, "ban", player.uuid, reason, minutes)
+                self.submit_action(connection, label, name, moderate_player, action, player.uuid, reason, minutes)
             return True
 
         self.close_action_dialog()
-        self.action_dialog = ban_dialog(self.window, name, bool(self.roster and self.roster.extended_actions), submit)
+        if action == "ban":
+            self.action_dialog = ban_dialog(self.window, name, bool(self.roster and self.roster.extended_actions), submit)
+        else:
+            self.action_dialog = kick_dialog(self.window, name, submit)
 
     def close_action_dialog(self) -> None:
         if self.action_dialog is not None and self.action_dialog.window.winfo_exists():

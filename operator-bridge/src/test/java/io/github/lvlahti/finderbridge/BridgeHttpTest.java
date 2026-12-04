@@ -178,6 +178,17 @@ final class BridgeHttpTest {
     }
 
     @Test
+    void moderationReasonsAcceptLegacyColorsAndStylesButKeepLiteralAmpersands() {
+        var request = new JsonObject();
+        request.addProperty("reason", "&A&lWarning&r &cRed §nUnderline & literal");
+        assertEquals("§a§lWarning§r §cRed §nUnderline & literal", FinderBridge.moderationReason(request));
+        request.addProperty("reason", "&a&l&r");
+        assertEquals("Removed by a server operator", FinderBridge.moderationReason(request));
+        request.addProperty("reason", "plain & literal");
+        assertEquals("plain & literal", FinderBridge.moderationReason(request));
+    }
+
+    @Test
     void newOperatorRoutesVerifyPasswordAndReturnOnlyKnownErrors() throws Exception {
         var actions = new AtomicInteger();
         var operations = new BridgeHttp.Operations(BridgeHttpTest::roster, null, null, null, null, null, null,

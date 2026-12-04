@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.13.0-preview.2
+
+- Added Minecraft colors and styles to desktop Kick and Ban reasons, with formatting menus and a preview. This includes player, group, and AuthMe account bans.
+- Moved Warps, Jails, and Entities to **Plugins → EssentialsX**.
+- Bridge 1.6.0 can delete selected warps and jails using EssentialsX's own commands.
+
 ## v1.13.0-preview.1
 
 - Added an **Archived** view and reversible removal of offline profiles by UUID. Online and offline rosters show AuthMe last login, LuckPerms primary group, and Minecraft playtime when available.

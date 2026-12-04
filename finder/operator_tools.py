@@ -22,6 +22,8 @@ class EssentialsLocations:
     jails: tuple[NamedLocation, ...]
     spawn_control: bool
     spawn: WorldPoint | None
+    delete_warps: bool = False
+    delete_jails: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,18 +135,23 @@ def archive_profile(connection: BridgeConnection, player: OfflinePlayer, archive
 def named_locations(rows: object) -> tuple[NamedLocation, ...]:
     if not isinstance(rows, list):
         raise ValueError
-    result = tuple(NamedLocation(text_field(row["name"], 80), world_point(row)) if "world" in row
-                   else NamedLocation(text_field(row["name"], 80), None) for row in rows)
+    result = []
+    for row in rows:
+        name = row["name"]
+        if not isinstance(name, str) or not name.strip() or len(name.encode("utf-16-le")) > 160:
+            raise ValueError
+        result.append(NamedLocation(name, world_point(row) if "world" in row else None))
     if len({row.name for row in result}) != len(result):
         raise ValueError
-    return result
+    return tuple(result)
 
 
 def essentials_locations(connection: BridgeConnection, change: dict | None = None) -> EssentialsLocations:
     reply = request_json(connection, "/v1/essentials", 2 * 1024 * 1024, change or {"action": "locations"})
     try:
         return EssentialsLocations(named_locations(reply["warps"]), named_locations(reply["jails"]),
-                                  reply.get("spawnControl") is True, world_point(reply.get("spawn")))
+                                  reply.get("spawnControl") is True, world_point(reply.get("spawn")),
+                                  reply.get("deleteWarps") is True, reply.get("deleteJails") is True)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise BridgeError("The bridge returned invalid EssentialsX locations.") from None
 

@@ -6,11 +6,11 @@ VSVersionInfo(
     kids=[
         StringFileInfo([StringTable('040904B0', [
             StringStruct('FileDescription', 'Minecraft Server Finder'),
-            StringStruct('FileVersion', '1.13.0-preview.1'),
+            StringStruct('FileVersion', '1.13.0-preview.2'),
             StringStruct('InternalName', 'Minecraft-Server-Finder'),
             StringStruct('OriginalFilename', 'Minecraft-Server-Finder.exe'),
             StringStruct('ProductName', 'Minecraft Server Finder'),
-            StringStruct('ProductVersion', '1.13.0-preview.1'),
+            StringStruct('ProductVersion', '1.13.0-preview.2'),
         ])]),
         VarFileInfo([VarStruct('Translation', [1033, 1200])])
     ]

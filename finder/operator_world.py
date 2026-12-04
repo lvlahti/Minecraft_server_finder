@@ -146,13 +146,20 @@ class EssentialsLocationsWindow(ServerPopup):
         tabs.pack(fill="both", expand=True)
         self.tables = {}
         self.create_buttons = []
+        self.delete_buttons = {}
         for kind in ("Warp", "Jail"):
             tab = ttk.Frame(tabs, padding=6)
             tabs.add(tab, text=f"{kind}s")
             self.tables[kind] = LocationsTable(tab)
-            button = ttk.Button(tab, text=f"Create {kind}…", command=lambda selected=kind: self.edit(selected))
-            button.grid(row=1, column=0, sticky="w", pady=(6, 0))
+            self.tables[kind].table.bind("<<TreeviewSelect>>", lambda _event: self.controls())
+            bar = ttk.Frame(tab)
+            bar.grid(row=1, column=0, sticky="w", pady=(6, 0))
+            button = ttk.Button(bar, text=f"Create {kind}…", command=lambda selected=kind: self.edit(selected))
+            button.pack(side="left")
             self.create_buttons.append(button)
+            delete = ttk.Button(bar, text=f"Delete {kind}", command=lambda selected=kind: self.delete(selected))
+            delete.pack(side="left", padx=(5, 0))
+            self.delete_buttons[kind] = delete
         bar = ttk.Frame(self.panel)
         bar.pack(fill="x", pady=(7, 0))
         self.refresh_button = ttk.Button(bar, text="Refresh", command=self.refresh)
@@ -180,6 +187,19 @@ class EssentialsLocationsWindow(ServerPopup):
         self.spawn_button.configure(state="normal" if ready and self.locations.spawn_control else "disabled")
         for button in self.create_buttons:
             button.configure(state="normal" if ready else "disabled")
+        for kind, button in self.delete_buttons.items():
+            enabled = not self.busy and self.can_delete(kind) and self.tables[kind].selected() is not None
+            button.configure(state="normal" if enabled else "disabled")
+
+    def can_delete(self, kind: str) -> bool:
+        return bool(self.locations and (self.locations.delete_warps if kind == "Warp" else self.locations.delete_jails))
+
+    def delete(self, kind: str) -> None:
+        selected = self.tables[kind].selected()
+        if selected and self.can_delete(kind):
+            self.run(f"Deleting {selected.name}…",
+                     lambda result: self.render(result, f"{kind} {selected.name} deleted."),
+                     essentials_locations, {"action": f"{kind.lower()}-delete", "name": selected.name})
 
     def edit(self, kind: str) -> None:
         if self.busy or self.locations is None:

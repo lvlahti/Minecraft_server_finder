@@ -484,10 +484,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private JsonObject moderate(JsonObject request) {
         UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
         String action = text(request, "action", 5);
-        String reason = request.has("reason") ? text(request, "reason", 200).strip() : "";
-        if (reason.isEmpty()) {
-            reason = "Removed by a server operator";
-        }
+        String reason = moderationReason(request);
         switch (action) {
             case "kick" -> {
                 Player player = getServer().getPlayer(id);
@@ -685,6 +682,12 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         return result;
     }
 
+    static String moderationReason(JsonObject request) {
+        String raw = request.has("reason") ? text(request, "reason", 200).strip() : "";
+        String formatted = org.bukkit.ChatColor.translateAlternateColorCodes('&', raw);
+        return org.bukkit.ChatColor.stripColor(formatted).isBlank() ? "Removed by a server operator" : formatted;
+    }
+
     private void requireEssentials() {
         if (essentials == null || !essentials.enabled()) {
             throw new BridgeHttp.Failure(403, "essentials-disabled");
@@ -708,6 +711,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             case "warp-set", "jail-set", "spawn-set" -> {
                 if (!serverSettings) throw new BridgeHttp.Failure(403);
                 yield essentials.setLocation(getServer(), action, request);
+            }
+            case "warp-delete", "jail-delete" -> {
+                if (!serverSettings) throw new BridgeHttp.Failure(403);
+                yield essentials.deleteLocation(getServer(), action, request);
             }
             default -> throw new BridgeHttp.Failure(400);
         };

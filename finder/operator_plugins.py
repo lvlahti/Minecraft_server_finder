@@ -7,21 +7,26 @@ from tkinter import ttk
 
 from .minecraft_window import when_finished
 from .operator_actions import ban_dialog, positive_integer
-from .operator_bridge import OFFLINE_PAGE_SIZE, BridgeConnection, BridgeError, OperatorRoster
+from .operator_bridge import (
+    OFFLINE_PAGE_SIZE, BridgeConnection, BridgeError, OperatorRoster, OperatorWorld, ServerSettings, get_server_settings,
+)
 from .operator_ssh import SSHError
 from .operator_tools import (
     AccountPage, AuthMeAccount, AuthMeSettings, EssentialsSettings, PluginOverview, authme_accounts, change_account,
     plugin_overview, update_plugin,
 )
-from .operator_world import add_scrollbars
+from .operator_world import EntityWindow, EssentialsLocationsWindow, add_scrollbars
 
 
 class PluginsPanel:
     def __init__(self, parent: ttk.Frame, io: ThreadPoolExecutor, connection: BridgeConnection,
                  roster: OperatorRoster) -> None:
         self.io, self.connection = io, connection
+        self.roster = roster
         self.can_ban = roster.moderation
         self.can_time_ban = roster.extended_actions
+        self.locations_window: EssentialsLocationsWindow | None = None
+        self.entities_window: EntityWindow | None = None
         self.window = ttk.Frame(parent, padding=5)
         self.window.pack(fill="both", expand=True)
         self.status = tk.StringVar(self.window, value="Reading plugin settings…")
@@ -48,6 +53,7 @@ class PluginsPanel:
         self.essentials_tab = ttk.Frame(self.tabs, padding=7)
         self.build_authme()
         self.build_essentials()
+        self.update_roster(roster)
         self.window.bind("<Map>", self.on_map)
 
     def build_authme(self) -> None:
@@ -114,21 +120,50 @@ class PluginsPanel:
         apply.pack(side="left", padx=(8, 0))
         self.essentials_fields.extend((jail, delay, apply))
 
+        tools = ttk.Labelframe(self.essentials_tab, text="World tools", padding=8)
+        tools.pack(fill="x", pady=(7, 0))
+        self.warps_button = ttk.Button(tools, text="Warps & Jails…", command=self.open_locations)
+        self.warps_button.pack(side="left", padx=(0, 10))
+        ttk.Label(tools, text="World").pack(side="left", padx=(0, 5))
+        self.world = tk.StringVar(self.window)
+        self.world_box = ttk.Combobox(tools, textvariable=self.world, state="readonly", width=22)
+        self.world_box.pack(side="left", fill="x", padx=(0, 5))
+        self.entities_button = ttk.Button(tools, text="Entities…", command=self.open_entities)
+        self.entities_button.pack(side="left")
+
+    def update_roster(self, roster: OperatorRoster) -> None:
+        self.roster = roster
+        self.can_ban, self.can_time_ban = roster.moderation, roster.extended_actions
+        worlds = tuple(world.name for world in roster.worlds)
+        if self.world_box.cget("values") != worlds:
+            self.world_box.configure(values=worlds)
+        if self.world.get() not in worlds:
+            self.world.set(worlds[0] if worlds else "")
+        self.show_tabs()
+        self.controls()
+
     def on_map(self, event: tk.Event) -> None:
         if event.widget is self.window and self.overview is None and not self.busy:
             self.refresh()
 
     def refresh(self) -> None:
-        self.start("Reading plugin settings…", plugin_overview, self.show_overview)
+        if self.roster.plugin_controls:
+            self.start("Reading plugin settings…", plugin_overview, self.show_overview)
+        else:
+            self.show_overview(PluginOverview(False, None, None))
+
+    def show_tabs(self) -> None:
+        auth = bool(self.overview and self.overview.authme_accounts)
+        essentials = self.roster.server_settings and (self.roster.essentials or self.roster.entity_controls)
+        for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials)):
+            if visible and str(tab) not in self.tabs.tabs():
+                self.tabs.insert(0 if tab == self.auth_tab and self.tabs.tabs() else "end", tab, text=label)
+            elif not visible and str(tab) in self.tabs.tabs():
+                self.tabs.forget(tab)
 
     def show_overview(self, overview: PluginOverview) -> None:
         self.overview = overview
-        for tab, label, visible in ((self.auth_tab, "AuthMe", overview.authme_accounts),
-                                    (self.essentials_tab, "EssentialsX", overview.essentials is not None)):
-            if visible and str(tab) not in self.tabs.tabs():
-                self.tabs.add(tab, text=label)
-            elif not visible and str(tab) in self.tabs.tabs():
-                self.tabs.forget(tab)
+        self.show_tabs()
         if overview.authme:
             self.minimum.set(str(overview.authme.minimum))
             self.maximum.set(str(overview.authme.maximum))
@@ -142,8 +177,36 @@ class PluginsPanel:
             self.load_accounts()
         elif overview.essentials:
             self.status.set("Live EssentialsX settings.")
+        elif self.roster.entity_controls:
+            self.status.set("World entity controls available.")
         else:
             self.status.set("No supported plugins available.")
+        self.controls()
+
+    def open_locations(self) -> None:
+        if not (self.roster.essentials and self.roster.server_settings):
+            return
+        if self.locations_window and self.locations_window.window.winfo_exists():
+            self.locations_window.window.lift()
+            return
+        self.start("Reading worlds…", get_server_settings, self.show_locations)
+
+    def show_locations(self, settings: ServerSettings) -> None:
+        worlds = tuple(OperatorWorld(world.uuid, world.name) for world in settings.worlds)
+        initial = next((world.spawn for world in settings.worlds if world.name == self.world.get()), None)
+        self.locations_window = EssentialsLocationsWindow(self.window, self.io, self.connection, worlds, initial)
+        self.status.set("")
+
+    def open_entities(self) -> None:
+        world = next((entry for entry in self.roster.worlds if entry.name == self.world.get()), None)
+        if not self.roster.entity_controls or world is None:
+            return
+        if self.entities_window and self.entities_window.window.winfo_exists():
+            if self.entities_window.world.uuid == world.uuid:
+                self.entities_window.window.lift()
+                return
+            self.entities_window.window.destroy()
+        self.entities_window = EntityWindow(self.window, self.io, self.connection, world)
 
     def save_authme(self) -> None:
         try:
@@ -219,6 +282,11 @@ class PluginsPanel:
         auth = self.overview and self.overview.authme_accounts
         account = self.selected()
         enabled = not self.busy
+        self.world_box.configure(state="readonly" if enabled and self.roster.worlds else "disabled")
+        self.warps_button.configure(state="normal" if enabled and self.roster.server_settings
+                                    and self.roster.essentials else "disabled")
+        self.entities_button.configure(state="normal" if enabled and self.roster.entity_controls
+                                       and self.roster.worlds else "disabled")
         for widgets, allowed in ((self.auth_fields, self.overview and self.overview.authme),
                                  (self.essentials_fields, self.overview and self.overview.essentials),
                                  ((self.refresh_button,), True), ((self.search,), auth),

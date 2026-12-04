@@ -7,6 +7,7 @@ from tkinter import simpledialog, ttk
 
 from .operator_bridge import OperatorPlayer, OperatorRoster, OperatorWorld, WorldPoint
 from .operator_tools import NamedLocation
+from .reason_editor import ReasonEditor
 
 GAME_MODES = ("Survival", "Creative", "Adventure", "Spectator")
 
@@ -213,7 +214,6 @@ def ban_dialog(parent: tk.Misc, name: str, timed: bool, submit: Callable[[dict],
     dialog = ActionDialog(parent, "Ban", name, submit)
     mode = tk.StringVar(dialog.window, value="permanent")
     minutes = tk.StringVar(dialog.window, value="60")
-    reason = tk.StringVar(dialog.window)
     choices = ttk.Frame(dialog.fields)
     choices.pack(fill="x", pady=(0, 5))
     entry = ttk.Entry(choices, textvariable=minutes, width=8, state="disabled")
@@ -223,17 +223,22 @@ def ban_dialog(parent: tk.Misc, name: str, timed: bool, submit: Callable[[dict],
                     command=lambda: entry.configure(state="normal")).pack(side="left")
     entry.pack(side="left", padx=(5, 4))
     ttk.Label(choices, text="minutes").pack(side="left")
-    ttk.Label(dialog.fields, text="Reason").pack(anchor="w")
-    reason_entry = ttk.Entry(dialog.fields, textvariable=reason, width=35)
-    reason_entry.pack(fill="x")
+    reason = ReasonEditor(dialog.fields)
 
     def read() -> dict:
-        result = {"reason": reason.get()}
+        result = {"reason": reason.value.get()}
         if timed and mode.get() == "timed":
             result["minutes"] = positive_integer(minutes.get(), "minutes")
         return result
 
-    dialog.finish_layout(read, reason_entry)
+    dialog.finish_layout(read, reason.entry)
+    return dialog
+
+
+def kick_dialog(parent: tk.Misc, name: str, submit: Callable[[dict], bool]) -> ActionDialog:
+    dialog = ActionDialog(parent, "Kick", name, submit)
+    reason = ReasonEditor(dialog.fields)
+    dialog.finish_layout(lambda: {"reason": reason.value.get()}, reason.entry)
     return dialog
 
 
@@ -258,7 +263,7 @@ def duration_dialog(parent: tk.Misc, title: str, name: str, submit: Callable[[di
 
     def read() -> dict:
         if has_jail and jail.get() not in available:
-            raise ValueError("Choose a jail. You can create one in Server → Warps & Jails.")
+            raise ValueError("Choose a jail. You can create one in Plugins → EssentialsX → Warps & Jails.")
         maximum = 2**31 - 1 if has_jail else (2**31 - 1) // 20
         options = {field: positive_integer(amount.get(), field, maximum)}
         if has_jail:

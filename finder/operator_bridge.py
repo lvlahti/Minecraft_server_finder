@@ -13,6 +13,7 @@ import aiohttp
 from PIL import Image
 
 from .images import MAX_PNG_BYTES, load_png
+from .moderation_text import normalized_reason
 from .operator_ssh import SSHBridge, SSHError, SSHHostKeyNeeded, SSHLogin
 from .protocols import plain_text
 
@@ -41,6 +42,9 @@ ERROR_MESSAGES = {
     "jail-command": "The EssentialsX jail command is unavailable.",
     "jail-unavailable": "The selected jail is unavailable or its world is unloaded.",
     "location-exists": "That name already exists on the server.",
+    "location-missing": "That warp or jail was already removed. Refresh the list.",
+    "location-delete-rejected": "EssentialsX did not delete the selected warp or jail.",
+    "location-delete-unavailable": "The EssentialsX delete command is unavailable.",
     "location-name": "Use 1–64 letters, numbers, underscores, or hyphens for the name.",
     "login-changed": "The player's AuthMe login status changed. Refresh and try again.",
     "plugin-config": "Bridge could not read or save the plugin configuration.",
@@ -470,7 +474,7 @@ def fetch_bans(connection: BridgeConnection) -> tuple[OperatorBan, ...]:
 
 
 def ban_options(reason: str, minutes: int | None) -> dict:
-    options = {"reason": plain_text(reason, 200)}
+    options = {"reason": normalized_reason(reason)}
     if minutes is not None:
         options["minutes"] = number_field(minutes, 1)
     return options
