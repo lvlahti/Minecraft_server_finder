@@ -10,6 +10,7 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 import org.bukkit.Difficulty;
 import org.bukkit.GameRule;
+import org.bukkit.GameMode;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Server;
 import org.bukkit.World;
@@ -26,6 +27,7 @@ final class ServerControls {
         result.addProperty("protocol", 1);
         result.addProperty("tickRate", ticks.getTickRate());
         result.addProperty("frozen", ticks.isFrozen());
+        result.addProperty("defaultGameMode", server.getDefaultGameMode().name());
         result.addProperty("whitelistEnabled", server.hasWhitelist());
         JsonArray allowed = new JsonArray();
         for (OfflinePlayer player : server.getWhitelistedPlayers()) {
@@ -45,6 +47,7 @@ final class ServerControls {
             row.addProperty("difficulty", world.getDifficulty().name());
             row.addProperty("time", world.getTime());
             row.addProperty("keepInventory", Boolean.TRUE.equals(world.getGameRuleValue(GameRule.KEEP_INVENTORY)));
+            row.add("spawn", BridgeLocations.describe(world.getSpawnLocation()));
             worlds.add(row);
         }
         result.add("worlds", worlds);
@@ -71,6 +74,19 @@ final class ServerControls {
             }
             case "whitelist-add" -> addWhitelisted(server, text(request, "value", 16));
             case "whitelist-remove" -> removeWhitelisted(server, BridgeHttp.uuid(text(request, "value", 36), 400));
+            case "default-game-mode" -> {
+                try {
+                    server.setDefaultGameMode(GameMode.valueOf(text(request, "value", 12)));
+                } catch (IllegalArgumentException invalid) {
+                    throw new BridgeHttp.Failure(400);
+                }
+            }
+            case "world-spawn" -> {
+                var location = BridgeLocations.read(server, request);
+                if (!location.getWorld().setSpawnLocation(location)) {
+                    throw new BridgeHttp.Failure(409);
+                }
+            }
             case "pvp", "weather", "difficulty", "time", "keep-inventory" -> worldSetting(server, setting, request);
             default -> throw new BridgeHttp.Failure(400);
         }

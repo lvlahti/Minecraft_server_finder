@@ -1,0 +1,279 @@
+"""Plugin settings and registered AuthMe accounts in the Operator Panel."""
+
+from concurrent.futures import Future, ThreadPoolExecutor
+from math import isfinite
+import tkinter as tk
+from tkinter import ttk
+
+from .minecraft_window import when_finished
+from .operator_actions import ban_dialog, positive_integer
+from .operator_bridge import OFFLINE_PAGE_SIZE, BridgeConnection, BridgeError, OperatorRoster
+from .operator_ssh import SSHError
+from .operator_tools import (
+    AccountPage, AuthMeAccount, AuthMeSettings, EssentialsSettings, PluginOverview, authme_accounts, change_account,
+    plugin_overview, update_plugin,
+)
+from .operator_world import add_scrollbars
+
+
+class PluginsPanel:
+    def __init__(self, parent: ttk.Frame, io: ThreadPoolExecutor, connection: BridgeConnection,
+                 roster: OperatorRoster) -> None:
+        self.io, self.connection = io, connection
+        self.can_ban = roster.moderation
+        self.can_time_ban = roster.extended_actions
+        self.window = ttk.Frame(parent, padding=5)
+        self.window.pack(fill="both", expand=True)
+        self.status = tk.StringVar(self.window, value="Reading plugin settings…")
+        self.query = tk.StringVar(self.window)
+        self.page = tk.StringVar(self.window)
+        self.offset = 0
+        self.accounts: tuple[AuthMeAccount, ...] = ()
+        self.account_total = 0
+        self.busy = False
+        self.search_timer: str | None = None
+        self.account_timer: str | None = None
+        self.overview: PluginOverview | None = None
+        self.auth_fields: list[ttk.Widget] = []
+        self.essentials_fields: list[ttk.Widget] = []
+
+        bar = ttk.Frame(self.window)
+        bar.pack(side="bottom", fill="x", pady=(6, 0))
+        self.refresh_button = ttk.Button(bar, text="Refresh Plugins", command=self.refresh)
+        self.refresh_button.pack(side="right")
+        ttk.Label(bar, textvariable=self.status, wraplength=480).pack(side="left", fill="x", expand=True)
+        self.tabs = ttk.Notebook(self.window)
+        self.tabs.pack(fill="both", expand=True)
+        self.auth_tab = ttk.Frame(self.tabs, padding=7)
+        self.essentials_tab = ttk.Frame(self.tabs, padding=7)
+        self.build_authme()
+        self.build_essentials()
+        self.window.bind("<Map>", self.on_map)
+
+    def build_authme(self) -> None:
+        options = ttk.Labelframe(self.auth_tab, text="Registration settings", padding=6)
+        options.pack(fill="x")
+        self.minimum, self.maximum, self.per_ip = (tk.StringVar(self.window) for _ in range(3))
+        self.registration = tk.BooleanVar(self.window)
+        for column, (label, value) in enumerate((("Min. password length", self.minimum),
+                                                 ("Max. password length", self.maximum),
+                                                 ("Registrations per IP", self.per_ip))):
+            ttk.Label(options, text=label).grid(row=0, column=column, sticky="w", padx=(0, 8))
+            entry = ttk.Entry(options, textvariable=value, width=10)
+            entry.grid(row=1, column=column, sticky="w", pady=(3, 0), padx=(0, 8))
+            self.auth_fields.append(entry)
+        registration = ttk.Checkbutton(options, text="Allow registration", variable=self.registration)
+        registration.grid(row=1, column=3, padx=(0, 8))
+        apply = ttk.Button(options, text="Apply", command=self.save_authme)
+        apply.grid(row=1, column=4)
+        self.auth_fields.extend((registration, apply))
+
+        accounts = ttk.Labelframe(self.auth_tab, text="Registered accounts", padding=6)
+        accounts.pack(fill="both", expand=True, pady=(7, 0))
+        accounts.columnconfigure(0, weight=1)
+        accounts.rowconfigure(1, weight=1)
+        find = ttk.Frame(accounts)
+        find.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
+        ttk.Label(find, text="Search").pack(side="left", padx=(0, 5))
+        self.search = ttk.Entry(find, textvariable=self.query)
+        self.search.pack(side="left", fill="x", expand=True)
+        self.query.trace_add("write", self.search_changed)
+        self.table = ttk.Treeview(accounts, columns=("name", "uuid"), show="headings", selectmode="browse", height=6)
+        self.table.heading("name", text="Username")
+        self.table.heading("uuid", text="Player UUID")
+        self.table.column("name", width=160, minwidth=90)
+        self.table.column("uuid", width=270, minwidth=150)
+        self.table.grid(row=1, column=0, sticky="nsew")
+        add_scrollbars(accounts, self.table, 1)
+        self.table.bind("<<TreeviewSelect>>", lambda _event: self.controls())
+        buttons = ttk.Frame(accounts)
+        buttons.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        self.unregister = ttk.Button(buttons, text="Unregister", command=self.unregister_selected)
+        self.unregister.pack(side="left")
+        self.ban = ttk.Button(buttons, text="Ban…", command=self.ban_selected)
+        self.ban.pack(side="left", padx=(5, 0))
+        self.next = ttk.Button(buttons, text="Next", command=lambda: self.move_page(1))
+        self.next.pack(side="right")
+        ttk.Label(buttons, textvariable=self.page, padding=(6, 0)).pack(side="right")
+        self.previous = ttk.Button(buttons, text="Prev", command=lambda: self.move_page(-1))
+        self.previous.pack(side="right")
+
+    def build_essentials(self) -> None:
+        options = ttk.Labelframe(self.essentials_tab, text="EssentialsX settings", padding=8)
+        options.pack(fill="x")
+        self.jail_time = tk.BooleanVar(self.window)
+        self.teleport_delay = tk.StringVar(self.window)
+        jail = ttk.Checkbutton(options, text="Count jail time only while the player is online", variable=self.jail_time)
+        jail.pack(anchor="w")
+        bar = ttk.Frame(options)
+        bar.pack(fill="x", pady=(6, 0))
+        ttk.Label(bar, text="Teleport delay (seconds)").pack(side="left", padx=(0, 6))
+        delay = ttk.Entry(bar, textvariable=self.teleport_delay, width=10)
+        delay.pack(side="left")
+        apply = ttk.Button(bar, text="Apply", command=self.save_essentials)
+        apply.pack(side="left", padx=(8, 0))
+        self.essentials_fields.extend((jail, delay, apply))
+
+    def on_map(self, event: tk.Event) -> None:
+        if event.widget is self.window and self.overview is None and not self.busy:
+            self.refresh()
+
+    def refresh(self) -> None:
+        self.start("Reading plugin settings…", plugin_overview, self.show_overview)
+
+    def show_overview(self, overview: PluginOverview) -> None:
+        self.overview = overview
+        for tab, label, visible in ((self.auth_tab, "AuthMe", overview.authme_accounts),
+                                    (self.essentials_tab, "EssentialsX", overview.essentials is not None)):
+            if visible and str(tab) not in self.tabs.tabs():
+                self.tabs.add(tab, text=label)
+            elif not visible and str(tab) in self.tabs.tabs():
+                self.tabs.forget(tab)
+        if overview.authme:
+            self.minimum.set(str(overview.authme.minimum))
+            self.maximum.set(str(overview.authme.maximum))
+            self.per_ip.set(str(overview.authme.registrations_per_ip))
+            self.registration.set(overview.authme.registration_enabled)
+        if overview.essentials:
+            self.jail_time.set(overview.essentials.jail_online_time)
+            self.teleport_delay.set(f"{overview.essentials.teleport_delay:g}")
+        if overview.authme_accounts:
+            self.status.set("Live plugin settings." if overview.authme else "AuthMe settings file unavailable.")
+            self.load_accounts()
+        elif overview.essentials:
+            self.status.set("Live EssentialsX settings.")
+        else:
+            self.status.set("No supported plugins available.")
+
+    def save_authme(self) -> None:
+        try:
+            minimum = positive_integer(self.minimum.get(), "minimum password length")
+            maximum = positive_integer(self.maximum.get(), "maximum password length")
+            per_ip = int(self.per_ip.get())
+            if maximum < minimum or not 0 <= per_ip <= 2**31 - 1:
+                raise ValueError
+        except ValueError:
+            self.status.set("Enter valid password lengths and a non-negative registration limit.")
+            return
+        self.save(AuthMeSettings(minimum, maximum, per_ip, self.registration.get()))
+
+    def save_essentials(self) -> None:
+        try:
+            delay = float(self.teleport_delay.get())
+            if not isfinite(delay) or not 0 <= delay <= 2**31 - 1:
+                raise ValueError
+        except ValueError:
+            self.status.set("Enter a non-negative teleport delay.")
+            return
+        self.save(EssentialsSettings(self.jail_time.get(), delay))
+
+    def save(self, settings: AuthMeSettings | EssentialsSettings) -> None:
+        self.start("Saving settings…", update_plugin,
+                   lambda _result: self.status.set("Configuration saved. Plugin reload requested."), settings)
+
+    def search_changed(self, *_args) -> None:
+        self.offset = 0
+        self.show_accounts(AccountPage(0, 0, ()))
+        if self.search_timer is not None:
+            self.window.after_cancel(self.search_timer)
+        self.search_timer = self.window.after(300, self.search_ready)
+
+    def search_ready(self) -> None:
+        self.search_timer = None
+        if self.busy:
+            self.search_timer = self.window.after(300, self.search_ready)
+        else:
+            self.load_accounts()
+
+    def load_accounts(self, *, preserve_status: bool = False) -> None:
+        if self.overview and self.overview.authme_accounts:
+            query = self.query.get()
+            self.start(None if preserve_status else "Reading registered accounts…", authme_accounts,
+                       lambda result: self.finish_accounts(query, result, preserve_status), self.offset, query)
+
+    def finish_accounts(self, query: str, result: AccountPage, preserve_status: bool) -> None:
+        if query == self.query.get():
+            self.show_accounts(result)
+            if not preserve_status:
+                self.status.set("Live plugin settings." if self.overview and self.overview.authme
+                                else "AuthMe settings file unavailable.")
+
+    def show_accounts(self, result: AccountPage) -> None:
+        self.offset, self.account_total, self.accounts = result.offset, result.total, result.accounts
+        self.table.delete(*self.table.get_children())
+        for index, row in enumerate(result.accounts):
+            self.table.insert("", "end", iid=str(index), values=(row.name, row.uuid or "No unique player UUID"))
+        self.page.set(f"{result.offset + 1:,}–{result.offset + len(result.accounts):,} / {result.total:,}"
+                      if result.total else "0 accounts")
+        self.controls()
+
+    def move_page(self, delta: int) -> None:
+        self.offset += delta * OFFLINE_PAGE_SIZE
+        self.load_accounts()
+
+    def selected(self) -> AuthMeAccount | None:
+        selected = self.table.selection()
+        return self.accounts[int(selected[0])] if selected else None
+
+    def controls(self) -> None:
+        auth = self.overview and self.overview.authme_accounts
+        account = self.selected()
+        enabled = not self.busy
+        for widgets, allowed in ((self.auth_fields, self.overview and self.overview.authme),
+                                 (self.essentials_fields, self.overview and self.overview.essentials),
+                                 ((self.refresh_button,), True), ((self.search,), auth),
+                                 ((self.unregister,), auth and account),
+                                 ((self.ban,), auth and account and account.uuid and self.can_ban),
+                                 ((self.previous,), auth and self.offset > 0),
+                                 ((self.next,), auth and self.offset + OFFLINE_PAGE_SIZE < self.account_total)):
+            for widget in widgets:
+                widget.configure(state="normal" if enabled and allowed else "disabled")
+
+    def unregister_selected(self) -> None:
+        if account := self.selected():
+            self.start("Sending unregister request…", change_account,
+                       lambda _result: self.account_changed("Unregister submitted."), account, "unregister-account")
+
+    def ban_selected(self) -> None:
+        account = self.selected()
+        if account and account.uuid and self.can_ban and not self.busy:
+            ban_dialog(self.window, account.name, self.can_time_ban,
+                       lambda options: self.start("Sending ban…", change_account,
+                                                  lambda _result: self.account_changed("Ban confirmed."),
+                                                  account, "ban-account", options.get("reason", ""),
+                                                  options.get("minutes")))
+
+    def account_changed(self, message: str) -> None:
+        self.status.set(message)
+        if self.account_timer is not None:
+            self.window.after_cancel(self.account_timer)
+        self.account_timer = self.window.after(500, self.refresh_after_action)
+
+    def refresh_after_action(self) -> None:
+        self.account_timer = None
+        self.load_accounts(preserve_status=True)
+
+    def start(self, label, operation, receive, *args) -> bool:
+        if self.busy:
+            return False
+        self.busy = True
+        if label is not None:
+            self.status.set(label)
+        self.controls()
+        task = self.io.submit(operation, self.connection, *args)
+        when_finished(self.window, task, lambda done: self.finish(done, receive))
+        return True
+
+    def finish(self, task: Future, receive) -> None:
+        self.busy = False
+        try:
+            receive(task.result())
+        except (BridgeError, SSHError) as error:
+            self.status.set(str(error))
+        self.controls()
+
+    def close(self) -> None:
+        for timer in (self.search_timer, self.account_timer):
+            if timer is not None:
+                self.window.after_cancel(timer)
+        self.window.destroy()

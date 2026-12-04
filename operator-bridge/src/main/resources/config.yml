@@ -7,5 +7,5 @@ moderation: true
 # Allow changing game mode, teleporting, and healing online players.
 player-management: true
 server-settings: true
-# Allow managing individual AuthMeReloaded accounts from an authenticated Operator Panel.
-authme-admin: false
+# Allow managing AuthMeReloaded accounts and the supported registration settings.
+authme-admin: true

@@ -1,0 +1,248 @@
+package io.github.lvlahti.finderbridge;
+
+import static io.github.lvlahti.finderbridge.BridgeHttp.text;
+
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import java.lang.reflect.Method;
+import java.util.Comparator;
+import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.bukkit.Location;
+import org.bukkit.Server;
+import org.bukkit.command.PluginCommand;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
+
+/** An optional integration with the server's own EssentialsX data and commands. */
+final class EssentialsAccess {
+    private static final Pattern POINT_NAME = Pattern.compile("[\\p{L}\\p{N}_-]{1,64}");
+    private record Points(Method getter, Method names, Method location, Method save, boolean reload) {}
+
+    private final Plugin plugin;
+    private final Points warps;
+    private final Points jails;
+    private final Method userById;
+    private final Method matchUser;
+    private final Method getCommand;
+    private final Method userBase;
+    private final Method isJailed;
+    private final Method homeNames;
+    private final Method homeLocation;
+    private final SpawnAccess spawn;
+
+    private record SpawnAccess(Plugin plugin, Method read, Method write) {
+        static SpawnAccess detect(Plugin plugin) {
+            if (plugin == null || !plugin.isEnabled()) {
+                return null;
+            }
+            try {
+                var type = plugin.getClass();
+                return new SpawnAccess(plugin, type.getMethod("getSpawn", String.class),
+                        type.getMethod("setSpawn", Location.class, String.class));
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return null;
+            }
+        }
+    }
+
+    private EssentialsAccess(Plugin plugin, Plugin spawnPlugin) throws ReflectiveOperationException {
+        this.plugin = plugin;
+        Class<?> api = plugin.getClass().getClassLoader().loadClass("com.earth2me.essentials.IEssentials");
+        userById = api.getMethod("getUser", UUID.class);
+        Class<?> user = userById.getReturnType();
+        matchUser = api.getMethod("matchUser", Server.class, user, String.class, Boolean.class, boolean.class);
+        getCommand = api.getMethod("getPluginCommand", String.class);
+        userBase = user.getMethod("getBase");
+        isJailed = user.getMethod("isJailed");
+        homeNames = user.getMethod("getHomes");
+        homeLocation = user.getMethod("getHome", String.class);
+        warps = points(api.getMethod("getWarps"), "getWarp", "setWarp", false);
+        jails = points(api.getMethod("getJails"), "getJail", "setJail", true);
+        spawn = SpawnAccess.detect(spawnPlugin);
+    }
+
+    private static Points points(Method getter, String get, String set, boolean reload) throws ReflectiveOperationException {
+        Class<?> service = getter.getReturnType();
+        return new Points(getter, service.getMethod("getList"), service.getMethod(get, String.class),
+                service.getMethod(set, String.class, Location.class),
+                reload);
+    }
+
+    static EssentialsAccess detect(Plugin plugin, Plugin spawnPlugin) {
+        if (plugin == null || !plugin.isEnabled()) {
+            return null;
+        }
+        try {
+            return new EssentialsAccess(plugin, spawnPlugin);
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            return null;
+        }
+    }
+
+    boolean enabled() {
+        return plugin.isEnabled();
+    }
+
+    Plugin plugin() {
+        return plugin;
+    }
+
+    boolean spawnEnabled() {
+        return spawn != null && spawn.plugin().isEnabled();
+    }
+
+    JsonObject locations() {
+        JsonObject result = new JsonObject();
+        result.addProperty("protocol", 1);
+        result.add("warps", points(warps));
+        result.add("jails", points(jails));
+        result.addProperty("spawnControl", spawnEnabled());
+        if (spawnEnabled()) {
+            result.add("spawn", BridgeLocations.describe(location(spawn.read(), spawn.plugin(), "default")));
+        }
+        return result;
+    }
+
+    JsonObject setLocation(Server server, String action, JsonObject request) {
+        Location point = BridgeLocations.read(server, request);
+        if (action.equals("spawn-set")) {
+            if (!spawnEnabled()) {
+                throw new BridgeHttp.Failure(403, "essentials-spawn");
+            }
+            call(spawn.write(), spawn.plugin(), point, "default");
+        } else {
+            String name = text(request, "name", 64).strip();
+            if (!POINT_NAME.matcher(name).matches()) {
+                throw new BridgeHttp.Failure(400, "location-name");
+            }
+            Points points = action.equals("warp-set") ? warps : jails;
+            Object service = call(points.getter(), plugin);
+            if (names(points.names(), service).stream().anyMatch(name::equalsIgnoreCase)) {
+                throw new BridgeHttp.Failure(409, "location-exists");
+            }
+            call(points.save(), service, name, point);
+            if (points.reload()) {
+                try {
+                    call(service.getClass().getMethod("reloadConfig"), service);
+                } catch (NoSuchMethodException unavailable) {
+                    throw new BridgeHttp.Failure(503, "essentials-api");
+                }
+            }
+        }
+        return locations();
+    }
+
+    private JsonArray points(Points points) {
+        Object service = call(points.getter(), plugin);
+        return list(names(points.names(), service), points.location(), service);
+    }
+
+    private static JsonArray list(List<String> names, Method read, Object target) {
+        var rows = new JsonArray();
+        for (String name : names.stream().sorted(String.CASE_INSENSITIVE_ORDER).toList()) {
+            var row = BridgeLocations.describe(location(read, target, name));
+            row.addProperty("name", name);
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    JsonObject homes(UUID id) {
+        Object user = user(id);
+        var reply = new JsonObject();
+        reply.addProperty("protocol", 1);
+        reply.addProperty("uuid", id.toString());
+        reply.add("homes", list(names(homeNames, user), homeLocation, user));
+        return reply;
+    }
+
+    Location warp(String name) {
+        return requiredLocation(warps.location(), call(warps.getter(), plugin), name, "warp-unavailable");
+    }
+
+    Location home(UUID id, String selected) {
+        Object user = user(id);
+        List<String> homes = names(homeNames, user);
+        if (selected.isEmpty()) {
+            selected = homes.stream().filter("home"::equalsIgnoreCase).findFirst()
+                    .orElseGet(() -> homes.stream().min(Comparator.naturalOrder()).orElse(""));
+        }
+        String match = null;
+        for (String name : homes) {
+            if (name.equalsIgnoreCase(selected)) {
+                match = name;
+                break;
+            }
+        }
+        if (match == null) {
+            throw new BridgeHttp.Failure(404, "home-unavailable");
+        }
+        return requiredLocation(homeLocation, user, match, "home-unavailable");
+    }
+
+    void jail(Server server, Player player, String jail, int minutes) {
+        requiredLocation(jails.location(), call(jails.getter(), plugin), jail, "jail-unavailable");
+        Object selected = user(player.getUniqueId());
+        if (Boolean.TRUE.equals(call(isJailed, selected))) {
+            throw new BridgeHttp.Failure(409, "already-jailed");
+        }
+        // Verify Essentials' own selector before using its command with separate arguments.
+        Object matched = call(matchUser, plugin, server, null, player.getName(), Boolean.TRUE, true);
+        if (!matches(matched, player.getUniqueId())) {
+            throw new BridgeHttp.Failure(409, "profile-changed");
+        }
+        var command = (PluginCommand) call(getCommand, plugin, "togglejail");
+        if (command == null || command.getPlugin() != plugin
+                || !command.execute(server.getConsoleSender(), "togglejail",
+                new String[]{player.getName(), jail, minutes + "m"})) {
+            throw new BridgeHttp.Failure(503, "jail-command");
+        }
+    }
+
+    private Object user(UUID id) {
+        Object user = call(userById, plugin, id);
+        if (!matches(user, id)) {
+            throw new BridgeHttp.Failure(404, "essentials-profile");
+        }
+        return user;
+    }
+
+    private boolean matches(Object user, UUID id) {
+        return user != null && call(userBase, user) instanceof Player base && id.equals(base.getUniqueId());
+    }
+
+    private static List<String> names(Method method, Object target) {
+        if (!(call(method, target) instanceof java.util.Collection<?> entries)) {
+            throw new BridgeHttp.Failure(503, "essentials-api");
+        }
+        return entries.stream().filter(String.class::isInstance).map(String.class::cast).toList();
+    }
+
+    private static Location requiredLocation(Method method, Object target, String name, String error) {
+        Location point = location(method, target, name);
+        if (point == null || !point.isWorldLoaded() || point.getWorld() == null) {
+            throw new BridgeHttp.Failure(404, error);
+        }
+        return point;
+    }
+
+    private static Location location(Method method, Object target, String name) {
+        try {
+            return (Location) method.invoke(target, name);
+        } catch (java.lang.reflect.InvocationTargetException unavailablePoint) {
+            return null;
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            throw new BridgeHttp.Failure(503, "essentials-api");
+        }
+    }
+
+    private static Object call(Method method, Object target, Object... args) {
+        try {
+            return method.invoke(target, args);
+        } catch (ReflectiveOperationException | LinkageError unavailable) {
+            throw new BridgeHttp.Failure(503, "essentials-api");
+        }
+    }
+}

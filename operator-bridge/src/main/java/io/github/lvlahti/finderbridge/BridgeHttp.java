@@ -31,13 +31,32 @@ final class BridgeHttp implements AutoCloseable {
                       Supplier<JsonObject> serverSettings, Function<JsonObject, JsonObject> serverAction,
                       Function<JsonObject, JsonObject> offline, Function<UUID, JsonObject> offlineInventory,
                       BiFunction<UUID, JsonObject, JsonObject> trash, Function<JsonObject, JsonObject> batch,
-                      Function<JsonObject, JsonObject> authMe) {}
+                      Function<JsonObject, JsonObject> authMe, Function<JsonObject, JsonObject> offlineArchive,
+                      Function<JsonObject, JsonObject> essentials, Function<JsonObject, JsonObject> entities,
+                      Function<JsonObject, JsonObject> plugins) {
+        Operations(Supplier<JsonObject> roster, Function<UUID, JsonObject> inventory,
+                   Supplier<JsonObject> bans, Function<JsonObject, JsonObject> moderate,
+                   BiFunction<UUID, JsonObject, JsonObject> move, Function<JsonObject, JsonObject> playerAction,
+                   Function<UUID, JsonObject> attributes, Supplier<JsonObject> serverSettings,
+                   Function<JsonObject, JsonObject> serverAction, Function<JsonObject, JsonObject> offline,
+                   Function<UUID, JsonObject> offlineInventory, BiFunction<UUID, JsonObject, JsonObject> trash,
+                   Function<JsonObject, JsonObject> batch, Function<JsonObject, JsonObject> authMe) {
+            this(roster, inventory, bans, moderate, move, playerAction, attributes, serverSettings, serverAction,
+                    offline, offlineInventory, trash, batch, authMe, null, null, null, null);
+        }
+    }
 
     static final class Failure extends RuntimeException {
         final int status;
+        final String code;
 
         Failure(int status) {
+            this(status, null);
+        }
+
+        Failure(int status, String code) {
             this.status = status;
+            this.code = code;
         }
     }
 
@@ -84,7 +103,12 @@ final class BridgeHttp implements AutoCloseable {
                 JsonObject response = route(request);
                 respond(request, response == null ? 404 : 200, response);
             } catch (Failure failure) {
-                respond(request, failure.status, null);
+                JsonObject detail = null;
+                if (failure.code != null) {
+                    detail = new JsonObject();
+                    detail.addProperty("error", failure.code);
+                }
+                respond(request, failure.status, detail);
             } catch (IllegalStateException serverUnavailable) {
                 respond(request, 503, null);
             }
@@ -124,6 +148,17 @@ final class BridgeHttp implements AutoCloseable {
         if (path.equals("/v1/authme")) {
             requireMethod(request, "POST");
             return allowed(operations.authMe()).apply(body(request));
+        }
+        if (path.equals("/v1/offline-archive") || path.equals("/v1/essentials")
+                || path.equals("/v1/world-entities") || path.equals("/v1/plugins")) {
+            requireMethod(request, "POST");
+            var operation = switch (path) {
+                case "/v1/offline-archive" -> operations.offlineArchive();
+                case "/v1/essentials" -> operations.essentials();
+                case "/v1/world-entities" -> operations.entities();
+                default -> operations.plugins();
+            };
+            return allowed(operation).apply(body(request));
         }
         if (path.equals("/v1/settings")) {
             if (request.getRequestMethod().equals("GET")) {
@@ -199,6 +234,14 @@ final class BridgeHttp implements AutoCloseable {
             }
         }
         throw new Failure(400);
+    }
+
+    static int integer(JsonObject request, String field, int minimum, int maximum) {
+        double value = number(request, field);
+        if (value < minimum || value > maximum || value != (int) value) {
+            throw new Failure(400);
+        }
+        return (int) value;
     }
 
     private static <T> T allowed(T operation) {

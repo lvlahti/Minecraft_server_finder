@@ -53,7 +53,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private static final int BATCH_SIZE = 8;
     private static final Set<String> MODERATION_ACTIONS = Set.of("kick", "ban");
     private static final Set<String> GAME_ACTIONS = Set.of(
-            "gamemode", "teleport-player", "teleport-coordinate", "heal", "kill", "freeze", "attribute");
+            "gamemode", "teleport-player", "teleport-coordinate", "teleport-warp", "teleport-home",
+            "heal", "kill", "freeze", "attribute", "jail", "burn");
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
@@ -62,6 +63,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private PlayerDirectory directory;
     private OpenInvAccess openInv;
     private AuthMeAccess authMe;
+    private PlayerMetadata metadata;
+    private EssentialsAccess essentials;
+    private WorldEntities entities;
+    private PluginControls pluginControls;
     private boolean inventoryRead;
     private boolean inventoryWrite;
     private boolean moderation;
@@ -87,10 +92,27 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 getLogger().info("Bridge is off. Set operator-password in config.yml and restart the server.");
                 return;
             }
-            directory = new PlayerDirectory(getServer());
+            var base = getDataFolder().toPath();
+            directory = new PlayerDirectory(getServer(), base.resolve("offline-archives.json"));
             var plugins = getServer().getPluginManager();
             openInv = inventoryRead ? OpenInvAccess.detect(plugins.getPlugin("OpenInv")) : null;
-            authMe = getConfig().getBoolean("authme-admin", false) ? AuthMeAccess.detect(plugins.getPlugin("AuthMe")) : null;
+            var authMePlugin = plugins.getPlugin("AuthMe");
+            boolean authMeAdmin = getConfig().getBoolean("authme-admin", true);
+            var authMeReader = AuthMeAccess.detect(authMePlugin);
+            authMe = authMeAdmin ? authMeReader : null;
+            metadata = new PlayerMetadata(this, directory, authMeReader,
+                    LuckPermsAccess.detect(plugins.getPlugin("LuckPerms")));
+            essentials = EssentialsAccess.detect(plugins.getPlugin("Essentials"), plugins.getPlugin("EssentialsSpawn"));
+            pluginControls = new PluginControls(getServer(), directory, authMe, essentials, serverSettings,
+                    moderation ? this::moderate : null);
+            if (serverSettings) {
+                try {
+                    entities = new WorldEntities(this, base.resolve("saved-entities.json"));
+                    plugins.registerEvents(entities, this);
+                } catch (IOException invalid) {
+                    getLogger().warning("Could not read the saved entity snapshots. Entity controls are unavailable.");
+                }
+            }
             bridge = new BridgeHttp(port, password, new BridgeHttp.Operations(
                     () -> onServer(this::roster), inventoryRead ? uuid -> onServer(() -> inventory(uuid)) : null,
                     moderation ? () -> onServer(this::bans) : null,
@@ -100,14 +122,18 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     playerManagement ? uuid -> onServer(() -> attributes(uuid)) : null,
                     serverSettings ? () -> onServer(() -> ServerControls.read(getServer())) : null,
                     serverSettings ? action -> onServer(() -> applySettings(action)) : null,
-                    query -> onServer(() -> directory.page(query)),
+                    query -> onServer(() -> directory.page(query, metadata::add)),
                     openInv != null ? uuid -> onServer(() -> offlineInventory(uuid)) : null,
                     inventoryWrite ? (id, action) -> onServer(() -> trash(id, action)) : null,
                     moderation || playerManagement ? action -> onServer(() -> batch(action)) : null,
-                    authMe != null ? action -> onServer(() -> authMe.execute(getServer(), directory, action)) : null));
+                    authMe != null ? action -> onServer(() -> authMe.execute(getServer(), directory, action)) : null,
+                    playerManagement ? action -> onServer(() -> archive(action)) : null,
+                    essentials != null ? action -> onServer(() -> essentialsAction(action)) : null,
+                    entities != null ? action -> onServer(() -> entities.execute(action)) : null,
+                    action -> onServer(() -> pluginControls.execute(action))));
             plugins.registerEvents(this, this);
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
-            if (getConfig().getBoolean("authme-admin", false) && authMe == null) {
+            if (authMeAdmin && authMePlugin != null && authMe == null) {
                 getLogger().warning("AuthMe administration is unavailable. Check that AuthMeReloaded is enabled and supports the v3 API.");
             }
         } catch (IOException | IllegalArgumentException error) {
@@ -153,7 +179,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent event) {
-        directory.remember(event.getPlayer());
+        directory.joined(event.getPlayer());
+        metadata.invalidate();
     }
 
     @EventHandler
@@ -217,7 +244,12 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("inventoryTrash", inventoryWrite);
         result.addProperty("bulkActions", moderation || playerManagement);
         result.addProperty("authMeAdmin", authMe != null && authMe.enabled());
-        if (playerManagement) {
+        result.addProperty("offlineArchive", playerManagement);
+        result.addProperty("extendedActions", true);
+        result.addProperty("essentials", essentials != null && essentials.enabled());
+        result.addProperty("entityControls", entities != null);
+        result.addProperty("pluginControls", pluginControls.available());
+        if (playerManagement || serverSettings) {
             JsonArray worlds = new JsonArray();
             for (var world : getServer().getWorlds()) {
                 JsonObject entry = new JsonObject();
@@ -228,7 +260,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             result.add("worlds", worlds);
         }
         JsonObject plugins = new JsonObject();
-        for (String name : new String[]{"OpenInv", "AuthMe"}) {
+        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn"}) {
             Plugin plugin = getServer().getPluginManager().getPlugin(name);
             if (plugin != null && plugin.isEnabled()) {
                 plugins.addProperty(name, plugin.getDescription().getVersion());
@@ -244,6 +276,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             row.addProperty("ping", player.getPing());
             row.addProperty("mode", player.getGameMode().name());
             row.addProperty("frozen", frozenPlayers.contains(player.getUniqueId()));
+            metadata.add(row, player);
             String texture = textureId(player.getPlayerProfile().getTextures().getSkin());
             if (texture != null) {
                 row.addProperty("texture", texture);
@@ -468,9 +501,11 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 if (profile == null) {
                     return null;
                 }
+                Instant expires = request.has("minutes") ? Instant.now().plusSeconds(60L *
+                        BridgeHttp.integer(request, "minutes", 1, Integer.MAX_VALUE)) : null;
                 var ban = profile instanceof Player player && player.isOnline()
-                        ? player.ban(reason, (Instant) null, BAN_SOURCE, true)
-                        : profile.ban(reason, (Instant) null, BAN_SOURCE);
+                        ? player.ban(reason, expires, BAN_SOURCE, true)
+                        : profile.ban(reason, expires, BAN_SOURCE);
                 if (ban == null) {
                     throw new BridgeHttp.Failure(409);
                 }
@@ -535,12 +570,27 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     return null;
                 }
                 Location position = player.getLocation();
-                Location destination = new Location(world, coordinate(request, "x"), coordinate(request, "y"),
-                        coordinate(request, "z"), position.getYaw(), position.getPitch());
+                Location destination = new Location(world, BridgeLocations.coordinate(request, "x"),
+                        BridgeLocations.coordinate(request, "y"), BridgeLocations.coordinate(request, "z"),
+                        position.getYaw(), position.getPitch());
                 if (!player.teleport(destination)) {
                     throw new BridgeHttp.Failure(409);
                 }
             }
+            case "teleport-warp", "teleport-home" -> {
+                requireEssentials();
+                Location destination = action.equals("teleport-warp") ? essentials.warp(text(request, "warp", 80))
+                        : essentials.home(id, request.has("home") ? text(request, "home", 80) : "");
+                if (!player.teleport(destination)) {
+                    throw new BridgeHttp.Failure(409);
+                }
+            }
+            case "jail" -> {
+                requireEssentials();
+                essentials.jail(getServer(), player, text(request, "jail", 80),
+                        BridgeHttp.integer(request, "minutes", 1, Integer.MAX_VALUE));
+            }
+            case "burn" -> player.setFireTicks(20 * BridgeHttp.integer(request, "seconds", 1, Integer.MAX_VALUE / 20));
             case "heal" -> {
                 if (player.isDead()) {
                     throw new BridgeHttp.Failure(409);
@@ -627,12 +677,40 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         return result;
     }
 
-    private static double coordinate(JsonObject request, String field) {
-        double coordinate = number(request, field);
-        if (Math.abs(coordinate) <= 29_999_984) {
-            return coordinate;
+    private JsonObject archive(JsonObject request) {
+        var result = directory.changeArchive(request);
+        metadata.invalidate();
+        getLogger().info("Finder Bridge offline profile " + text(request, "action", 10)
+                + " for " + result.get("uuid").getAsString());
+        return result;
+    }
+
+    private void requireEssentials() {
+        if (essentials == null || !essentials.enabled()) {
+            throw new BridgeHttp.Failure(403, "essentials-disabled");
         }
-        throw new BridgeHttp.Failure(400);
+    }
+
+    private JsonObject essentialsAction(JsonObject request) {
+        requireEssentials();
+        String action = text(request, "action", 16);
+        return switch (action) {
+            case "locations" -> {
+                if (!serverSettings && !playerManagement) throw new BridgeHttp.Failure(403);
+                yield essentials.locations();
+            }
+            case "homes" -> {
+                if (!playerManagement) throw new BridgeHttp.Failure(403);
+                UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
+                if (directory.find(id) == null) throw new BridgeHttp.Failure(404);
+                yield essentials.homes(id);
+            }
+            case "warp-set", "jail-set", "spawn-set" -> {
+                if (!serverSettings) throw new BridgeHttp.Failure(403);
+                yield essentials.setLocation(getServer(), action, request);
+            }
+            default -> throw new BridgeHttp.Failure(400);
+        };
     }
 
     private JsonObject attributes(UUID id) {

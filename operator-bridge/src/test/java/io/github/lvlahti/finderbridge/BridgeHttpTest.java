@@ -178,12 +178,44 @@ final class BridgeHttpTest {
     }
 
     @Test
+    void newOperatorRoutesVerifyPasswordAndReturnOnlyKnownErrors() throws Exception {
+        var actions = new AtomicInteger();
+        var operations = new BridgeHttp.Operations(BridgeHttpTest::roster, null, null, null, null, null, null,
+                null, null, null, null, null, null, null, body -> {
+                    throw new BridgeHttp.Failure(409, "profile-online");
+                }, body -> {
+                    actions.incrementAndGet();
+                    return roster();
+                }, body -> {
+                    actions.incrementAndGet();
+                    return roster();
+                }, body -> {
+                    actions.incrementAndGet();
+                    return roster();
+                });
+        try (var server = new BridgeHttp(0, PASSWORD, operations)) {
+            for (String route : new String[]{"/v1/offline-archive", "/v1/essentials", "/v1/world-entities", "/v1/plugins"}) {
+                assertEquals(401, request(server, "POST", route, null, "{}").statusCode());
+                assertEquals(405, request(server, "GET", route, SECRET).statusCode());
+            }
+            assertEquals(0, actions.get());
+            var conflict = request(server, "POST", "/v1/offline-archive", SECRET, "{}");
+            assertEquals(409, conflict.statusCode());
+            assertEquals("{\"error\":\"profile-online\"}", conflict.body());
+            for (String route : new String[]{"/v1/essentials", "/v1/world-entities", "/v1/plugins"}) {
+                assertEquals(200, request(server, "POST", route, SECRET, "{}").statusCode());
+            }
+            assertEquals(3, actions.get());
+        }
+    }
+
+    @Test
     void packagedConfigEnablesControlsAndRequiresAnOperatorPassword() throws Exception {
         try (var input = BridgeHttpTest.class.getResourceAsStream("/config.yml")) {
             String config = new String(input.readAllBytes(), StandardCharsets.UTF_8);
             assertTrue(config.contains("operator-password: ''"));
-            assertTrue(config.contains("authme-admin: false"));
-            for (String permission : new String[]{"inventory-read", "inventory-write", "moderation", "player-management", "server-settings"}) {
+            for (String permission : new String[]{
+                    "inventory-read", "inventory-write", "moderation", "player-management", "server-settings", "authme-admin"}) {
                 assertTrue(config.contains(permission + ": true"));
             }
         }

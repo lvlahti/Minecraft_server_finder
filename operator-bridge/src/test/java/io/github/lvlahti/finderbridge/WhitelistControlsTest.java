@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiFunction;
+import org.bukkit.GameMode;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Server;
 import org.bukkit.ServerTickManager;
@@ -28,9 +29,15 @@ final class WhitelistControlsTest {
         default -> throw new AssertionError(method);
     });
     private boolean enabled;
+    private GameMode gameMode = GameMode.SURVIVAL;
     private int commands;
     private final Server server = fake(Server.class, (method, args) -> switch (method) {
         case "getServerTickManager" -> ticks;
+        case "getDefaultGameMode" -> gameMode;
+        case "setDefaultGameMode" -> {
+            gameMode = (GameMode) args[0];
+            yield null;
+        }
         case "getWorlds" -> List.of();
         case "hasWhitelist" -> enabled;
         case "setWhitelist" -> {
@@ -78,6 +85,15 @@ final class WhitelistControlsTest {
         assertEquals(422, missing.status);
         var absent = assertThrows(BridgeHttp.Failure.class, () -> apply("whitelist-remove", new JsonPrimitive(miner.toString())));
         assertEquals(404, absent.status);
+    }
+
+    @Test
+    void operatorCanReadAndChangeDefaultGameMode() {
+        assertEquals("SURVIVAL", ServerControls.read(server).get("defaultGameMode").getAsString());
+        apply("default-game-mode", new JsonPrimitive("ADVENTURE"));
+        assertEquals("ADVENTURE", ServerControls.read(server).get("defaultGameMode").getAsString());
+        assertEquals(400, assertThrows(BridgeHttp.Failure.class,
+                () -> apply("default-game-mode", new JsonPrimitive("invalid"))).status);
     }
 
     private void apply(String setting, JsonPrimitive value) {

@@ -1,4 +1,4 @@
-"""Remember server addresses and optionally protect credentials with Windows DPAPI."""
+"""Remember server addresses and protect SSH credentials with Windows DPAPI."""
 
 from base64 import b64decode, b64encode
 import ctypes
@@ -17,6 +17,9 @@ from .storage import atomic_text
 
 class ProfileError(ValueError):
     pass
+
+
+SSH_CREDENTIAL = "ssh:"
 
 
 class DataBlob(ctypes.Structure):
@@ -72,15 +75,31 @@ class ServerProfile:
         context = json.dumps((*self.address, login.method, login.key_file), ensure_ascii=False).encode("utf-8")
         return sha256(b"Minecraft Server Finder operator profile\0" + context).digest()
 
-    def recover(self) -> tuple[str, str]:
+    def recover_ssh(self) -> str:
         try:
-            data = windows_protect(b64decode(self.protected, validate=True), self.entropy(), encrypt=False)
-            operator, ssh = json.loads(data)
-            if not isinstance(operator, str) or not isinstance(ssh, str):
+            current = self.protected.startswith(SSH_CREDENTIAL)
+            encoded = self.protected.removeprefix(SSH_CREDENTIAL)
+            data = windows_protect(b64decode(encoded, validate=True), self.entropy(), encrypt=False)
+            saved = json.loads(data)
+            if not current:
+                if not isinstance(saved, list) or len(saved) != 2:
+                    raise ValueError
+                saved = saved[1]
+            if not isinstance(saved, str):
                 raise ValueError
-            return operator, ssh
+            return saved
         except (ValueError, OSError, TypeError):
-            raise ProfileError("Windows couldn't unlock the saved passwords. Enter them again.") from None
+            raise ProfileError("Windows couldn't unlock the saved SSH credential. Enter it again.") from None
+
+    def protect_ssh(self, secret: str) -> "ServerProfile":
+        if not secret:
+            return replace(self, protected="")
+        try:
+            data = json.dumps(secret, ensure_ascii=False).encode("utf-8")
+            protected = windows_protect(data, self.entropy(), encrypt=True)
+        except (ValueError, OSError):
+            raise ProfileError("Windows couldn't protect the SSH credential.") from None
+        return replace(self, protected=SSH_CREDENTIAL + b64encode(protected).decode("ascii"))
 
     def fields(self) -> dict:
         login = self.login
@@ -113,27 +132,47 @@ def load_profiles(path: Path) -> tuple[ServerProfile, ...]:
         raise ProfileError("Saved server settings are invalid.") from None
 
 
+def write_profiles(path: Path, entries: tuple[ServerProfile, ...]) -> None:
+    with atomic_text(path, "utf-8", None) as file:
+        json.dump([entry.fields() for entry in entries], file, ensure_ascii=False, indent=2)
+        file.write("\n")
+
+
+def migrate_profiles(path: Path) -> tuple[ServerProfile, ...]:
+    entries = load_profiles(path)
+    if sys.platform != "win32" or all(not p.protected or p.protected.startswith(SSH_CREDENTIAL) for p in entries):
+        return entries
+    try:
+        with FileLock(str(path) + ".lock", timeout=1):
+            migrated = []
+            for profile in load_profiles(path):
+                if profile.protected and not profile.protected.startswith(SSH_CREDENTIAL):
+                    try:
+                        profile = profile.protect_ssh(profile.recover_ssh())
+                    except ProfileError:
+                        profile = replace(profile, protected="")
+                migrated.append(profile)
+            entries = tuple(migrated)
+            write_profiles(path, entries)
+            return entries
+    except (OSError, LockTimeout):
+        raise ProfileError("Saved credentials couldn't be migrated. Close other Finder windows and retry.") from None
+
+
 def update_profiles(path: Path, profile: ServerProfile, *, forget: bool = False) -> tuple[ServerProfile, ...]:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(path) + ".lock", timeout=1):
             remaining = tuple(entry for entry in load_profiles(path) if entry.address != profile.address)
             entries = remaining if forget else (profile, *remaining)
-            with atomic_text(path, "utf-8", None) as file:
-                json.dump([entry.fields() for entry in entries], file, ensure_ascii=False, indent=2)
-                file.write("\n")
+            write_profiles(path, entries)
             return entries
     except (OSError, LockTimeout):
         raise ProfileError("Saved servers couldn't be updated.") from None
 
 
-def save_profile(path: Path, login: SSHLogin, password: str, remember: bool) -> tuple[ServerProfile, ...]:
+def save_profile(path: Path, login: SSHLogin) -> tuple[ServerProfile, ...]:
     profile = ServerProfile(replace(login, secret=""))
-    if remember:
-        try:
-            data = json.dumps((password, login.secret), ensure_ascii=False).encode("utf-8")
-            protected = windows_protect(data, profile.entropy(), encrypt=True)
-            profile = replace(profile, protected=b64encode(protected).decode("ascii"))
-        except (ValueError, OSError):
-            raise ProfileError("Windows couldn't protect the passwords.") from None
+    if sys.platform == "win32":
+        profile = profile.protect_ssh(login.secret)
     return update_profiles(path, profile)

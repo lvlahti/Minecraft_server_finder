@@ -5,6 +5,8 @@ import static io.github.lvlahti.finderbridge.BridgeHttp.text;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -13,6 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiConsumer;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.Server;
 
@@ -22,14 +25,34 @@ final class PlayerDirectory {
     private record Profile(UUID id, String name) {}
 
     private final Server server;
+    private final Path archiveFile;
+    private Set<UUID> archived = Set.of();
+    private final Map<String, Set<UUID>> names = new HashMap<>();
     private Map<UUID, Profile> known;
     private List<Profile> sorted;
     private List<Profile> matches;
     private Set<UUID> lastOnline = Set.of();
     private String lastQuery = "";
+    private boolean lastArchived;
 
     PlayerDirectory(Server server) {
         this.server = server;
+        archiveFile = null;
+    }
+
+    PlayerDirectory(Server server, Path archiveFile) throws IOException {
+        this.server = server;
+        this.archiveFile = archiveFile;
+        try {
+            var saved = BridgeData.read(archiveFile, new JsonArray()).getAsJsonArray();
+            var records = new HashSet<UUID>();
+            for (var id : saved) {
+                records.add(UUID.fromString(id.getAsString()));
+            }
+            archived = Set.copyOf(records);
+        } catch (IllegalArgumentException | IllegalStateException invalid) {
+            throw new IOException("Invalid archived profiles file", invalid);
+        }
     }
 
     private void load() {
@@ -46,11 +69,81 @@ final class PlayerDirectory {
         if (known != null) {
             String name = player.getName();
             var profile = new Profile(player.getUniqueId(), name == null ? "" : name);
-            if (!profile.equals(known.put(profile.id(), profile))) {
+            Profile previous = known.put(profile.id(), profile);
+            if (!profile.equals(previous)) {
+                if (previous != null) {
+                    String key = previous.name().toLowerCase(Locale.ROOT);
+                    var ids = names.get(key);
+                    ids.remove(previous.id());
+                    if (ids.isEmpty()) names.remove(key);
+                }
+                names.computeIfAbsent(profile.name().toLowerCase(Locale.ROOT), key -> new HashSet<>()).add(profile.id());
                 sorted = null;
                 matches = null;
             }
         }
+    }
+
+    void joined(OfflinePlayer player) {
+        remember(player);
+        if (archived.contains(player.getUniqueId())) {
+            try {
+                setArchived(player.getUniqueId(), false);
+            } catch (BridgeHttp.Failure error) {
+                server.getLogger().warning("Could not restore a rejoined profile to Finder's offline directory.");
+            }
+        }
+    }
+
+    private boolean isArchived(UUID id) {
+        if (!archived.contains(id)) {
+            return false;
+        }
+        var active = server.getPlayer(id);
+        return active == null || !active.isOnline();
+    }
+
+    JsonObject changeArchive(JsonObject request) {
+        UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
+        String action = text(request, "action", 10);
+        boolean hide = switch (action) {
+            case "archive" -> true;
+            case "restore" -> false;
+            default -> throw new BridgeHttp.Failure(400);
+        };
+        load();
+        var profile = known.get(id);
+        if (profile == null || !profile.name().equals(text(request, "name", 32))) {
+            throw new BridgeHttp.Failure(404);
+        }
+        var online = server.getPlayer(id);
+        if (hide && online != null && online.isOnline()) {
+            throw new BridgeHttp.Failure(409, "profile-online");
+        }
+        setArchived(id, hide);
+        var result = new JsonObject();
+        result.addProperty("protocol", 1);
+        result.addProperty("uuid", id.toString());
+        result.addProperty("archived", hide);
+        return result;
+    }
+
+    private void setArchived(UUID id, boolean hide) {
+        var next = new HashSet<>(archived);
+        if (!(hide ? next.add(id) : next.remove(id))) {
+            return;
+        }
+        if (archiveFile != null) {
+            var ids = new JsonArray();
+            next.stream().sorted().forEach(entry -> ids.add(entry.toString()));
+            try {
+                BridgeData.write(archiveFile, ids);
+            } catch (IOException error) {
+                throw new BridgeHttp.Failure(503, "profile-save");
+            }
+        }
+        archived = Set.copyOf(next);
+        matches = null;
     }
 
     OfflinePlayer find(UUID id) {
@@ -59,29 +152,46 @@ final class PlayerDirectory {
             return online;
         }
         load();
-        return known.containsKey(id) ? server.getOfflinePlayer(id) : null;
+        return known.containsKey(id) && !isArchived(id) ? server.getOfflinePlayer(id) : null;
     }
 
     String uniqueName(UUID id) {
         load();
         var profile = known.get(id);
-        if (profile == null || profile.name().isEmpty()) {
+        if (profile == null || profile.name().isEmpty() || isArchived(id)) {
             throw new BridgeHttp.Failure(404);
         }
-        for (var other : known.values()) {
-            if (!id.equals(other.id()) && profile.name().equalsIgnoreCase(other.name())) {
-                throw new BridgeHttp.Failure(409);
-            }
+        if (!id.equals(uniqueId(profile.name()))) {
+            throw new BridgeHttp.Failure(409, "ambiguous-profile");
         }
         return profile.name();
     }
 
+    UUID uniqueId(String name) {
+        load();
+        UUID match = null;
+        for (UUID id : names.getOrDefault(name.toLowerCase(Locale.ROOT), Set.of())) {
+            if (!isArchived(id)) {
+                if (match != null) {
+                    return null;
+                }
+                match = id;
+            }
+        }
+        return match;
+    }
+
     JsonObject page(JsonObject request) {
+        return page(request, (row, id) -> {});
+    }
+
+    JsonObject page(JsonObject request, BiConsumer<JsonObject, UUID> addMetadata) {
         double requestedOffset = number(request, "offset");
         if (requestedOffset < 0 || requestedOffset > Integer.MAX_VALUE || requestedOffset % PAGE_SIZE != 0) {
             throw new BridgeHttp.Failure(400);
         }
         String query = text(request, "query", 100).strip().toLowerCase(Locale.ROOT);
+        boolean showArchived = request.has("archived") && BridgeHttp.flag(request, "archived");
         load();
         if (sorted == null) {
             sorted = known.values().stream()
@@ -91,12 +201,14 @@ final class PlayerDirectory {
         }
         var onlineIds = new HashSet<UUID>();
         server.getOnlinePlayers().forEach(player -> onlineIds.add(player.getUniqueId()));
-        if (matches == null || !lastQuery.equals(query) || !lastOnline.equals(onlineIds)) {
-            matches = sorted.stream().filter(profile -> !onlineIds.contains(profile.id()) && (query.isEmpty()
+        if (matches == null || !lastQuery.equals(query) || lastArchived != showArchived || !lastOnline.equals(onlineIds)) {
+            matches = sorted.stream().filter(profile -> !onlineIds.contains(profile.id())
+                    && archived.contains(profile.id()) == showArchived && (query.isEmpty()
                     || profile.name().toLowerCase(Locale.ROOT).contains(query) || profile.id().toString().contains(query)))
                     .toList();
             lastQuery = query;
             lastOnline = onlineIds;
+            lastArchived = showArchived;
         }
         int lastOffset = (Math.max(0, matches.size() - 1) / PAGE_SIZE) * PAGE_SIZE;
         int offset = Math.min((int) requestedOffset, lastOffset);
@@ -106,6 +218,9 @@ final class PlayerDirectory {
             JsonObject row = new JsonObject();
             row.addProperty("uuid", profile.id().toString());
             row.addProperty("name", profile.name());
+            if (!showArchived) {
+                addMetadata.accept(row, profile.id());
+            }
             rows.add(row);
         }
         JsonObject result = new JsonObject();

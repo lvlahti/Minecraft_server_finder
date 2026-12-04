@@ -3,18 +3,17 @@
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-import sys
 import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .operator_bridge import operator_password
-from .operator_profiles import ProfileError, ServerProfile, load_profiles, save_profile, update_profiles
+from .operator_profiles import ProfileError, ServerProfile, migrate_profiles, save_profile, update_profiles
 from .operator_ssh import AUTH_METHODS, PASSWORD, PRIVATE_KEY, SSH_AGENT, SSHLogin
 
 
 class SSHConnectionForm:
     def __init__(self, parent: ttk.Frame, path: Path, defaults: SSHLogin, status: tk.StringVar,
-                 connect: Callable[[SSHLogin, str, bool], None], disconnect: Callable[[], None]) -> None:
+                 connect: Callable[[SSHLogin, str], None], disconnect: Callable[[], None]) -> None:
         self.path, self.status, self.connect = path, status, connect
         self.busy = self.connected = self.loading = False
         self.advanced_open = False
@@ -26,11 +25,9 @@ class SSHConnectionForm:
         self.key_file = tk.StringVar(parent)
         self.secret = tk.StringVar(parent)
         self.password = tk.StringVar(parent)
-        self.show = tk.BooleanVar(parent)
-        self.remember = tk.BooleanVar(parent)
         self.saved_message = tk.StringVar(parent)
         try:
-            self.profiles = load_profiles(path)
+            self.profiles = migrate_profiles(path)
         except ProfileError as error:
             self.profiles = ()
             self.status.set(str(error))
@@ -60,10 +57,7 @@ class SSHConnectionForm:
         options.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(2, 0))
         self.advanced_button = ttk.Button(options, text="Advanced…", command=self.toggle_advanced)
         self.advanced_button.pack(side="left")
-        self.remember_check = ttk.Checkbutton(options, text="Remember passwords on this PC", variable=self.remember)
-        if sys.platform == "win32":
-            self.remember_check.pack(side="left", padx=8)
-        ttk.Label(options, textvariable=self.saved_message).pack(side="left")
+        ttk.Label(options, textvariable=self.saved_message).pack(side="left", padx=8)
         self.connect_button = ttk.Button(options, text="Connect", command=self.submit)
         self.connect_button.pack(side="right")
 
@@ -77,8 +71,6 @@ class SSHConnectionForm:
         ttk.Label(self.advanced, text="Authentication").grid(row=1, column=0, sticky="w", pady=(0, 4))
         self.method_box = ttk.Combobox(self.advanced, textvariable=self.method, values=AUTH_METHODS, state="readonly")
         self.method_box.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(0, 8), pady=(0, 4))
-        self.show_check = ttk.Checkbutton(self.advanced, text="Show passwords", variable=self.show, command=self.mask)
-        self.show_check.grid(row=1, column=3, sticky="w", pady=(0, 4))
         self.key_label = ttk.Label(self.advanced, text="Private key")
         self.key_label.grid(row=2, column=0, sticky="w")
         self.key_entry = ttk.Entry(self.advanced, textvariable=self.key_file)
@@ -87,11 +79,10 @@ class SSHConnectionForm:
         self.browse_button.grid(row=2, column=3, sticky="w")
         self.disconnect_button = ttk.Button(parent, text="Disconnect", command=disconnect)
         self.fields = (self.host_entry, self.user_entry, self.password_entry, self.secret_entry, self.key_entry,
-                       ssh_port, bridge_port, self.remember_check, self.show_check, self.browse_button,
+                       ssh_port, bridge_port, self.browse_button,
                        self.connect_button, self.advanced_button)
         for variable in (self.host, self.username, self.port, self.bridge_port, self.method, self.key_file):
             variable.trace_add("write", self.edited)
-        self.remember.trace_add("write", self.show_saved_passwords)
         self.select_defaults(defaults)
 
     def entry(self, parent: ttk.Frame, label: str, variable: tk.StringVar, row: int, column: int,
@@ -127,10 +118,9 @@ class SSHConnectionForm:
         self.method.set(login.method)
         self.key_file.set(login.key_file)
         self.clear_passwords()
-        self.remember.set(bool(profile and profile.protected) and sys.platform == "win32")
         self.loading = False
         self.update_state(self.connected, self.busy)
-        self.show_saved_passwords()
+        self.show_saved_ssh()
 
     def edited(self, *_args) -> None:
         if self.loading:
@@ -138,23 +128,16 @@ class SSHConnectionForm:
         if self.selected() is not None:
             self.saved_box.current(0)
             self.clear_passwords()
-            self.remember.set(False)
         self.update_state(self.connected, self.busy)
-        self.show_saved_passwords()
+        self.show_saved_ssh()
 
-    def show_saved_passwords(self, *_args) -> None:
+    def show_saved_ssh(self) -> None:
         profile = self.selected()
-        self.saved_message.set("Passwords saved" if profile and profile.protected and self.remember.get() else "")
-
-    def mask(self) -> None:
-        for entry in (self.secret_entry, self.password_entry):
-            entry.configure(show="" if self.show.get() else "•")
+        self.saved_message.set("SSH credential saved" if profile and profile.protected else "")
 
     def clear_passwords(self) -> None:
         self.secret.set("")
         self.password.set("")
-        self.show.set(False)
-        self.mask()
 
     def toggle_advanced(self) -> None:
         self.advanced_open = not self.advanced_open
@@ -213,29 +196,26 @@ class SSHConnectionForm:
         if self.busy or self.connected:
             return
         profile = self.selected()
-        remember = self.remember.get() and sys.platform == "win32"
-        password, ssh = self.password.get(), self.secret.get()
+        ssh = self.secret.get()
         try:
+            password = operator_password(self.password.get())
             login = SSHLogin.parse(self.host.get(), self.port.get(), self.username.get(), self.bridge_port.get(),
                                    self.method.get(), self.key_file.get(), ssh, require_secret=False)
-            if (remember and profile and profile.protected and profile.login == replace(login, secret="")
-                    and (not password or (login.method != SSH_AGENT and not ssh))):
-                stored_password, stored_ssh = profile.recover()
-                password, ssh = password or stored_password, ssh or stored_ssh
+            if (not ssh and login.method != SSH_AGENT and profile and profile.protected
+                    and profile.login == replace(login, secret="")):
+                ssh = profile.recover_ssh()
             if login.method == PASSWORD and not ssh:
                 raise ProfileError("Enter your SSH password.")
             login = replace(login, secret="" if login.method == SSH_AGENT else ssh)
-            password = operator_password(password)
         except ValueError as error:
             self.status.set(str(error))
             return
-        self.show.set(False)
-        self.mask()
-        self.connect(login, password, remember)
+        self.password.set("")
+        self.connect(login, password)
 
-    def remember_success(self, login: SSHLogin, password: str, remember: bool) -> str:
+    def remember_success(self, login: SSHLogin) -> str:
         try:
-            self.profiles = save_profile(self.path, login, password, remember)
+            self.profiles = save_profile(self.path, login)
         except ProfileError as error:
             self.clear_passwords()
             return str(error)

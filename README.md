@@ -13,6 +13,8 @@ The latest release contains the Windows app, Android app, and both Minecraft Fin
 | Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 | Paper or Spigot 1.21.11 (Java 21) | [Minecraft-Finder-Bridge.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge.jar) |
 
+[Windows preview v1.13.0-preview.1](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.13.0-preview.1) includes the updated Operator Panel and both Bridge 1.5.0 builds.
+
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
 On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
@@ -75,7 +77,7 @@ The **History** tab stores the last 20 scan ranges, settings, and summaries on t
 
 ## Operator Panel
 
-Open **Operator Panel** at startup or under **Tools** in Finder. The panel connects through SSH to a server that runs **Minecraft Finder Bridge**. The player list refreshes automatically and shows online players, UUIDs, ping, and available portraits. OpenInv and AuthMe appear under **Detected plugins** when enabled on the server.
+Open **Operator Panel** at startup or under **Tools** in Finder. The panel connects through SSH to a server that runs **Minecraft Finder Bridge**. The player list refreshes automatically and shows online players, UUIDs, ping, and available portraits. Enabled integrations appear under **Detected plugins**.
 
 For **Paper or Purpur 26.3**, build the bridge with JDK 25 and Maven 3.9 from the repository root. Use the resulting `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar` with your Java 25 server.
 
@@ -94,21 +96,29 @@ mvn -f operator-bridge/pom.xml clean package
 3. In **SSH Connection**, enter the SSH host and user, the SSH password, and the operator password. Click **Connect**. Opening **Operator Panel** from a server result fills the SSH host. The **Advanced** section contains SSH port (default `22`), Bridge port (default `8765`), private-key authentication, and SSH agent support.
 4. For a new SSH host, compare the displayed fingerprint with one obtained through your hosting console or a trusted SSH client before approving it. If an SSH host key changes, enter the independently verified new fingerprint in the panel. Finder saves the verified key for that host and port in its own key store.
 
-Successful connections appear under **Saved server**. Use **Remember passwords on this PC** if you want to reconnect without retyping passwords. Windows DPAPI protects the secrets under the current Windows account. **Forget Server** removes the selected saved connection and its remembered credentials.
+Successful connections appear under **Saved server**. On Windows, DPAPI encrypts the SSH password or private-key passphrase for the current Windows account. When the form says an SSH credential is saved, leave its field blank and enter the operator password to reconnect. Each connection requires the operator password. **Forget Server** removes the selected connection and its saved SSH credential.
 
 The operator password authorizes the configured operations. Finder reaches Bridge on the server's IPv4 loopback address through the SSH connection. A dedicated SSH account can be restricted to local TCP forwarding to `127.0.0.1:8765` with `MaxSessions 0`. Skin portraits are downloaded separately from Minecraft's texture host as needed.
 
-The SSH form collapses after connection. Click **SSH Connection** to reopen it. The **Players** tab contains **Online**, **Offline**, and **Bans**. The **Server** tab contains the server and world settings.
+The SSH form collapses after connection. Click **SSH Connection** to reopen it. The **Players** tab contains **Online**, **Offline**, and **Bans**. The **Server** tab contains the server and world settings. The **Plugins** tab opens the available integrations.
 
-The default configuration enables inventory viewing and edits, moderation, player management, and server settings. Any `false` values already saved in the config continue to control those permissions.
+Bridge 1.5.0 defaults all six permissions to `true` on a fresh installation. They cover inventory reading, inventory writing, moderation, player management, server settings, and AuthMe administration. Existing installations use their saved permission values.
 
-Right-click an online player to **Kick**, **Ban**, or **Open Inventory**. **Offline** lists profiles known to this server with search and pagination. Right-click an offline profile to copy its UUID, issue a ban, or view its saved inventory if a compatible OpenInv installation allows offline access. Saved inventories open read-only and can be refreshed manually. **Ban** uses Minecraft's native profile ban list. Use **Bans** to select and unban a profile.
+Right-click an online player to **Kick**, **Ban**, or **Open Inventory**. **Offline** lists profiles known to this server with search and pagination. Right-click an offline profile to copy its UUID, issue a ban, or view its saved inventory if a compatible OpenInv installation allows offline access. **Remove from Offline** archives the selected UUID from Finder's directory and name matching. Under **Archived**, right-click the profile and select **Restore to Offline** to put it back. A rejoin restores that profile automatically.
+
+With Bridge 1.5.0, **Last Login** shows AuthMe's timestamp in local time, **Role** shows the LuckPerms primary group, and **Playtime** uses the server's Minecraft play-time statistic. A dash indicates unavailable data. **Ban** supports both permanent and timed native profile bans. **Bans** displays the type and time remaining and lets you unban a profile.
 
 **Game Mode** offers Survival, Creative, Adventure, and Spectator. **Teleport** sends the selected player to another online player or to X, Y, and Z in a selected world. **Heal & Feed**, **Kill**, **Freeze**, and **Unfreeze** take effect when selected. Player movement freeze lasts for the current login on the server. **Attributes** shows the supported base, effective, and default values and accepts a new base value through **Apply**. **Reset** restores the selected default. Bridge logs operations on the server.
+
+**Burn** takes a duration in seconds. When EssentialsX is installed, **Teleport** also offers Warps and Homes. The all-player Home action uses each player's home named `home` or their first home by name. **Homes** lists the saved coordinates for an online or offline profile. **Jail** takes a named EssentialsX jail and a duration in minutes. EssentialsX handles the submitted jail command and its timer.
 
 Right-click the main **Players** tab header for actions on all online players. The panel gets a fresh roster for group commands and reports applied and skipped players. Players who leave before their action are skipped. For teleport to a player, the destination is excluded. The inventory browser opens one online player's inventory at a time. Group attributes show one sample set of values and apply the selected base value or each player's default to the group.
 
 **Server** shows the current tick rate and frozen state. Choose a world for PvP, weather, difficulty, time presets, and keep inventory. Tick controls apply to the server and the world controls apply to the chosen world. Settings use the server API's runtime state and persistence.
+
+Use **Default Game Mode** to change the Minecraft server's default. **Set Spawn** shows and updates the selected world's spawn. With EssentialsX, **Warps & Jails** lists named locations and creates entries from a world and coordinates. With EssentialsX Spawn loaded, that dialog also shows and sets the default EssentialsSpawn point.
+
+**Entities** shows categories and counts in the selected world. Clearing a type saves snapshots of its loaded entities, removes the saved entities, and blocks new spawns for that type in the selected world. Selecting it again attempts to restore the saved snapshots. Unloaded areas and entities that cannot be safely snapshotted, such as mounted entities, are outside this operation. The dialog shows the count of skipped entities and keeps saved snapshots that could not be restored for a retry.
 
 With Bridge 1.4.0, **Server → Whitelist** shows Minecraft's native whitelist. Use **Enable whitelist** to turn it on or off. Enter a Java username and click **Add**, or select an existing entry and click **Remove selected**. You can prepare the player list before enabling it.
 
@@ -116,7 +126,9 @@ If the window exits unexpectedly, check `%LOCALAPPDATA%\Minecraft Server Finder\
 
 The live inventory window refreshes about once a second. Drag a stack to an empty slot to move it, onto another stack to swap the two, or onto **Trash** to delete the whole stack. The bridge rejects edits based on an outdated inventory and moves to incompatible armor slots.
 
-To manage accounts on a server running **AuthMeReloaded**, add `authme-admin: true` to `plugins/MinecraftFinderBridge/config.yml` and restart. The player context menu shows **AuthMe Setup** until Bridge advertises access. Open **AuthMe** on a specific online or offline player to see registration and login status, submit a password change, unregister the account, or log out a signed-in player. These requests use the public AuthMe v3 API and run asynchronously in AuthMe. Use **Refresh** to see the latest registration or login status. Finder clears the masked new-password field on submit and sends the password only through the authenticated SSH connection.
+**Plugins → AuthMe** lists registered accounts and the associated player UUID when the name resolves uniquely. Use the list to unregister an account or ban its known player UUID. The registration settings expose minimum and maximum password length, registrations per IP, and registration enablement. **Plugins → EssentialsX** exposes teleport delay and whether jail time counts while the player is online. **Apply** writes the settings and requests the plugin's own reload.
+
+Open **AuthMe** from an online or offline player to see registration and login status, submit a password change, unregister the account, or log out a signed-in player. These requests use the public AuthMe v3 API. Use **Refresh** to see the latest status. Finder clears the masked new-password field on submit and sends the password through the authenticated SSH connection. If the player menu shows **AuthMe Setup**, check `authme-admin` in `plugins/MinecraftFinderBridge/config.yml` and the server log for AuthMe API availability.
 
 Finder automatically reads matching vanilla or Fabric client textures, including block textures. Use **Client JAR…** to select another installed client archive. For inventory renders, use [Icon Exporter](https://modrinth.com/mod/icon-exporter) and `/iconexporter export` in your Minecraft client. Finder looks for `icon-exports-x64` in the local game folder. **Item Icons…** selects a different export directory. Rendered icons take priority over raw textures. Slots with missing artwork show a placeholder, and variants can display the base icon.
 

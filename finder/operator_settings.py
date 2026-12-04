@@ -7,19 +7,27 @@ import tkinter as tk
 from tkinter import ttk
 
 from .minecraft_window import when_finished
+from .operator_actions import GAME_MODES, point_dialog
 from .operator_bridge import (
-    BatchResult, BridgeConnection, BridgeError, OfflinePlayer, OperatorPlayer, PlayerAttribute, ServerSettings, WorldSettings,
-    fetch_roster, get_attributes, get_server_settings, manage_online_players, manage_player,
+    BatchResult, BridgeConnection, BridgeError, OfflinePlayer, OperatorPlayer, OperatorRoster, OperatorWorld,
+    PlayerAttribute, ServerSettings, WorldSettings, fetch_roster, get_attributes, get_server_settings,
+    manage_online_players, manage_player,
 )
 from .operator_ssh import SSHError
+from .operator_world import EntityWindow, EssentialsLocationsWindow, point_label
 
 TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
 JAVA_USERNAME = re.compile(r"[A-Za-z0-9_]{1,16}")
 
 
 class ServerSettingsPanel:
-    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection) -> None:
+    def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
+                 roster: OperatorRoster | None = None) -> None:
         self.io, self.connection = io, connection
+        self.has_essentials = bool(roster and roster.essentials)
+        self.has_entities = bool(roster and roster.entity_controls)
+        self.locations_window: EssentialsLocationsWindow | None = None
+        self.entities_window: EntityWindow | None = None
         self.snapshot: ServerSettings | None = None
         self.timer: str | None = None
         self.reading = False
@@ -36,6 +44,8 @@ class ServerSettingsPanel:
         self.weather = tk.StringVar(self.window)
         self.difficulty = tk.StringVar(self.window)
         self.time = tk.StringVar(self.window)
+        self.default_mode = tk.StringVar(self.window)
+        self.spawn_point = tk.StringVar(self.window)
         self.whitelist_enabled = tk.BooleanVar(self.window)
         self.whitelist_name = tk.StringVar(self.window)
         self.whitelist_note = tk.StringVar(self.window)
@@ -82,6 +92,22 @@ class ServerSettingsPanel:
         self.time_box = self.world_choice(world, 4, "Set time", self.time, tuple(TIMES), self.change_time)
         self.current_time = ttk.Label(world)
         self.current_time.grid(row=4, column=2, padx=(6, 0), sticky="w")
+        spawn = ttk.Frame(world)
+        spawn.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(7, 0))
+        ttk.Label(spawn, textvariable=self.spawn_point, wraplength=200).pack(side="left", fill="x", expand=True)
+        self.spawn_button = ttk.Button(spawn, text="Set Spawn…", command=self.edit_spawn)
+        self.spawn_button.pack(side="right", padx=(5, 0))
+        access = ttk.Frame(general)
+        access.pack(fill="x", pady=(8, 0))
+        access.columnconfigure(1, weight=1)
+        self.default_mode_box = self.world_choice(access, 0, "Default Game Mode", self.default_mode, GAME_MODES,
+                                                  self.change_default_mode)
+        self.warps_button = ttk.Button(access, text="Warps & Jails…", command=self.open_locations)
+        self.entities_button = ttk.Button(access, text="Entities…", command=self.open_entities)
+        if self.has_essentials:
+            self.warps_button.grid(row=1, column=0, sticky="w", pady=(5, 0))
+        if self.has_entities:
+            self.entities_button.grid(row=1, column=1, sticky="w", pady=(5, 0))
         self.build_whitelist(columns)
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(8, 0))
@@ -188,6 +214,7 @@ class ServerSettingsPanel:
             self.world_box.configure(values=names)
             if names and self.world.get() not in names:
                 self.world.set(names[0])
+            self.default_mode.set(snapshot.default_game_mode.title())
         selected = self.selected_world()
         if selected is not None:
             self.pvp.set(selected.pvp)
@@ -195,6 +222,7 @@ class ServerSettingsPanel:
             self.weather.set(selected.weather.title())
             self.difficulty.set(selected.difficulty.title())
             self.current_time.configure(text=f"{selected.time} ticks")
+        self.spawn_point.set(f"Spawn · {point_label(selected.spawn)}" if selected and selected.spawn else "")
         enabled = snapshot is not None and not self.writing
         for widget in (self.rate_entry, self.apply_rate_button, self.freeze_button):
             widget.configure(state="normal" if enabled else "disabled")
@@ -202,6 +230,11 @@ class ServerSettingsPanel:
             widget.configure(state="readonly" if enabled and selected is not None else "disabled")
         for widget in (self.pvp_check, self.keep_check):
             widget.configure(state="normal" if enabled and selected is not None else "disabled")
+        self.default_mode_box.configure(state="readonly" if enabled and snapshot.default_game_mode else "disabled")
+        for widget, available in ((self.spawn_button, selected and selected.spawn),
+                                  (self.warps_button, self.has_essentials),
+                                  (self.entities_button, self.has_entities and selected)):
+            widget.configure(state="normal" if enabled and available else "disabled")
         self.show_whitelist(snapshot)
 
     def poll(self) -> None:
@@ -247,6 +280,38 @@ class ServerSettingsPanel:
         if self.time.get() in TIMES:
             self.change("time", TIMES[self.time.get()], True)
 
+    def change_default_mode(self) -> None:
+        if self.default_mode.get() in GAME_MODES:
+            self.change("default-game-mode", self.default_mode.get().upper())
+
+    def edit_spawn(self) -> None:
+        world = self.selected_world()
+        if world and world.spawn and not self.writing:
+            point_dialog(self.window, "Save Spawn", world.name, (OperatorWorld(world.uuid, world.name),),
+                         lambda coordinates: self.apply({"setting": "world-spawn", **coordinates}), world.spawn)
+
+    def open_locations(self) -> None:
+        if not self.snapshot or not self.has_essentials:
+            return
+        if self.locations_window and self.locations_window.window.winfo_exists():
+            self.locations_window.window.lift()
+            return
+        worlds = tuple(OperatorWorld(world.uuid, world.name) for world in self.snapshot.worlds)
+        selected = self.selected_world()
+        self.locations_window = EssentialsLocationsWindow(self.window, self.io, self.connection, worlds,
+                                                          selected.spawn if selected else None)
+
+    def open_entities(self) -> None:
+        world = self.selected_world()
+        if world is None or not self.has_entities:
+            return
+        if self.entities_window and self.entities_window.window.winfo_exists():
+            if self.entities_window.world.uuid == world.uuid:
+                self.entities_window.window.lift()
+                return
+            self.entities_window.window.destroy()
+        self.entities_window = EntityWindow(self.window, self.io, self.connection, OperatorWorld(world.uuid, world.name))
+
     def change(self, setting: str, value: str | float | bool, per_world: bool = False) -> None:
         if self.writing or self.snapshot is None:
             return
@@ -258,12 +323,18 @@ class ServerSettingsPanel:
             if world is None:
                 return
             payload["world"] = world.uuid
+        self.apply(payload)
+
+    def apply(self, payload: dict) -> bool:
+        if self.writing or self.snapshot is None:
+            return False
         self.writing = True
         self.change_count += 1
         self.status.set("Applying setting…")
         self.render()
         task = self.io.submit(get_server_settings, self.connection, payload)
-        when_finished(self.window, task, lambda done: self.finish_change(setting, done))
+        when_finished(self.window, task, lambda done: self.finish_change(payload["setting"], done))
+        return True
 
     def finish_change(self, setting: str, task: Future[ServerSettings]) -> None:
         self.writing = False

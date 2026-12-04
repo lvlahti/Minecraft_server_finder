@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.13.0-preview.1
+
+- Added an **Archived** view and reversible removal of offline profiles by UUID. Online and offline rosters show AuthMe last login, LuckPerms primary group, and Minecraft playtime when available.
+- The Windows SSH form uses DPAPI to remember only the SSH credential and requests the operator password for each connection. Existing saved credentials are migrated to the new format.
+- Added permanent and timed native bans, remaining ban duration, and a timed Burn action.
+- Added EssentialsX Warps, Jails, and Homes, and controls for world spawn, EssentialsSpawn, the default game mode, and loaded entity snapshots by world and type.
+- Added the **Plugins** tab with AuthMe registration limits and account management, plus EssentialsX jail and teleport settings.
+- Bridge 1.5.0 enables all six operator permissions in its default configuration.
+
 ## v1.12.0
 
 - Bundled the verified Windows `1.11.0-preview.2`, Android `1.12.0-preview.1`, and Bridge `1.4.0` builds in one release.

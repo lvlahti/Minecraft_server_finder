@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.google.gson.JsonObject;
 import java.lang.reflect.Proxy;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -14,17 +15,19 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.Server;
 import org.bukkit.entity.Player;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 final class PlayerDirectoryTest {
     private final Map<UUID, OfflinePlayer> profiles = new HashMap<>();
     private final Map<UUID, Player> online = new HashMap<>();
-    private final PlayerDirectory directory = new PlayerDirectory(fake(Server.class, (method, args) -> switch (method) {
+    private final Server server = fake(Server.class, (method, args) -> switch (method) {
         case "getOfflinePlayers" -> profiles.values().toArray(OfflinePlayer[]::new);
         case "getOnlinePlayers" -> online.values();
         case "getPlayer" -> online.get(args[0]);
         case "getOfflinePlayer" -> profiles.get(args[0]);
         default -> throw new AssertionError(method);
-    }));
+    });
+    private final PlayerDirectory directory = new PlayerDirectory(server);
 
     @Test
     void filtersAndPagesOfflineProfilesAndTracksReconnects() {
@@ -57,6 +60,41 @@ final class PlayerDirectoryTest {
         directory.remember(duplicate);
         var rejected = assertThrows(BridgeHttp.Failure.class, () -> directory.uniqueName(first));
         assertEquals(409, rejected.status);
+    }
+
+    @Test
+    void archivesOnlyTheSelectedOfflineUuidAndCanRecoverItAfterRestart(@TempDir Path folder) throws Exception {
+        UUID old = UUID.randomUUID(), current = UUID.randomUUID();
+        profiles.put(old, profile(OfflinePlayer.class, old, "Miner", false));
+        var active = profile(Player.class, current, "Miner", true);
+        online.put(current, active);
+        Path file = folder.resolve("archive.json");
+        var first = new PlayerDirectory(server, file);
+        assertNull(first.uniqueId("miner"));
+        var onlineArchive = assertThrows(BridgeHttp.Failure.class, () -> first.changeArchive(archive(current, "archive")));
+        assertEquals("profile-online", onlineArchive.code);
+        first.changeArchive(archive(old, "archive"));
+        assertEquals(current, first.uniqueId("miner"));
+        assertEquals("Miner", first.uniqueName(current));
+        assertNull(first.find(old));
+        var reloaded = new PlayerDirectory(server, file);
+        assertEquals(current, reloaded.uniqueId("Miner"));
+        reloaded.changeArchive(archive(old, "restore"));
+        assertNull(reloaded.uniqueId("miner"));
+        reloaded.changeArchive(archive(old, "archive"));
+        var rejoined = profile(Player.class, old, "Miner", true);
+        online.put(old, rejoined);
+        reloaded.joined(rejoined);
+        online.remove(old);
+        assertNull(new PlayerDirectory(server, file).uniqueId("miner"));
+    }
+
+    private JsonObject archive(UUID id, String action) {
+        var request = new JsonObject();
+        request.addProperty("uuid", id.toString());
+        request.addProperty("name", "Miner");
+        request.addProperty("action", action);
+        return request;
     }
 
     private JsonObject page(int offset, String query) {

@@ -5,9 +5,30 @@ from math import isfinite
 import tkinter as tk
 from tkinter import simpledialog, ttk
 
-from .operator_bridge import OperatorPlayer, OperatorRoster
+from .operator_bridge import OperatorPlayer, OperatorRoster, OperatorWorld, WorldPoint
+from .operator_tools import NamedLocation
 
 GAME_MODES = ("Survival", "Creative", "Adventure", "Spectator")
+
+
+def parse_coordinates(values: tuple[tk.StringVar, ...]) -> dict:
+    try:
+        coordinates = [float(value.get().strip()) for value in values]
+    except ValueError:
+        coordinates = []
+    if len(coordinates) != 3 or any(not isfinite(value) or abs(value) > 29_999_984 for value in coordinates):
+        raise ValueError("Enter valid X, Y, and Z coordinates.")
+    return dict(zip(("x", "y", "z"), coordinates, strict=True))
+
+
+def coordinate_entries(parent: ttk.Frame, values: tuple[tk.StringVar, ...]) -> list[ttk.Entry]:
+    entries = []
+    for axis, value in zip(("X", "Y", "Z"), values, strict=True):
+        ttk.Label(parent, text=axis).pack(side="left", padx=(0, 4))
+        entry = ttk.Entry(parent, textvariable=value, width=9)
+        entry.pack(side="left", padx=(0, 8), fill="x", expand=True)
+        entries.append(entry)
+    return entries
 
 
 class TeleportDialog:
@@ -28,6 +49,9 @@ class TeleportDialog:
         self.world = tk.StringVar(self.window)
         self.coordinates = tuple(tk.StringVar(self.window) for _ in range(3))
         self.status = tk.StringVar(self.window, value="")
+        self.locations: dict[str, tuple[str, ...]] = {}
+        self.location_values: dict[str, tk.StringVar] = {}
+        self.location_widgets: dict[str, tuple[ttk.Radiobutton, ttk.Combobox]] = {}
 
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
@@ -47,15 +71,22 @@ class TeleportDialog:
             self.world_box.current(0)
         fields = ttk.Frame(panel)
         fields.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 0))
-        self.coord_entries = []
-        for axis, value in zip(("X", "Y", "Z"), self.coordinates):
-            ttk.Label(fields, text=axis).pack(side="left", padx=(0, 4))
-            entry = ttk.Entry(fields, textvariable=value, width=9)
-            entry.pack(side="left", padx=(0, 8), fill="x", expand=True)
-            self.coord_entries.append(entry)
-        ttk.Label(panel, textvariable=self.status, wraplength=370).grid(row=4, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        self.coord_entries = coordinate_entries(fields, self.coordinates)
+        if roster.essentials:
+            for row, kind in enumerate(("warp", "home"), start=4):
+                label = "To each player's home" if kind == "home" and player is None else f"To {kind}"
+                toggle = ttk.Radiobutton(panel, text=label, variable=self.mode, value=kind,
+                                         command=self.update_mode, state="disabled")
+                toggle.grid(row=row, column=0, sticky="w", pady=3)
+                value = self.location_values[kind] = tk.StringVar(self.window)
+                choice = ttk.Combobox(panel, textvariable=value, state="disabled")
+                choice.grid(row=row, column=1, sticky="ew", pady=3)
+                self.location_widgets[kind] = (toggle, choice)
+            if player is None:
+                self.set_locations("home", ("",))
+        ttk.Label(panel, textvariable=self.status, wraplength=370).grid(row=6, column=0, columnspan=2, sticky="ew", pady=(7, 0))
         controls = ttk.Frame(panel)
-        controls.grid(row=5, column=0, columnspan=2, sticky="e", pady=(8, 0))
+        controls.grid(row=7, column=0, columnspan=2, sticky="e", pady=(8, 0))
         ttk.Button(controls, text="Teleport", command=self.submit).pack(side="left", padx=(0, 5))
         ttk.Button(controls, text="Cancel", command=self.close).pack(side="left")
         self.window.bind("<Return>", lambda _event: self.submit())
@@ -70,35 +101,51 @@ class TeleportDialog:
             (self.player_box if self.players else self.world_box).focus_set()
 
     def update_mode(self) -> None:
-        to_player = self.mode.get() == "player"
-        self.player_box.configure(state="readonly" if to_player else "disabled")
-        self.world_box.configure(state="disabled" if to_player else "readonly")
+        mode = self.mode.get()
+        self.player_box.configure(state="readonly" if mode == "player" else "disabled")
+        self.world_box.configure(state="readonly" if mode == "coordinates" else "disabled")
         for entry in self.coord_entries:
-            entry.configure(state="disabled" if to_player else "normal")
+            entry.configure(state="normal" if mode == "coordinates" else "disabled")
+        for kind, (toggle, choice) in self.location_widgets.items():
+            names = self.locations.get(kind, ())
+            toggle.configure(state="normal" if names else "disabled")
+            choice.configure(state="readonly" if mode == kind and names != ("",) else "disabled")
+
+    def set_locations(self, kind: str, names: tuple[str, ...]) -> None:
+        if self.closed or kind not in self.location_widgets:
+            return
+        self.locations[kind] = names
+        self.location_widgets[kind][1].configure(values=names)
+        self.location_values[kind].set(names[0] if names else "")
+        self.update_mode()
 
     def submit(self) -> None:
         if self.closed:
             return
-        if self.mode.get() == "player":
+        mode = self.mode.get()
+        if mode == "player":
             target = self.players.get(self.target.get())
             if target is None:
                 self.status.set("Choose a player to teleport to.")
                 return
             action, options = "teleport-player", {"target": target}
+        elif mode in self.location_widgets:
+            name = self.location_values[mode].get()
+            if name not in self.locations.get(mode, ()):
+                self.status.set(f"Choose a {mode} to teleport to.")
+                return
+            action, options = f"teleport-{mode}", {mode: name} if name else {}
         else:
             world = self.worlds.get(self.world.get())
             if world is None:
                 self.status.set("Choose the destination world.")
                 return
             try:
-                coordinates = [float(value.get().strip()) for value in self.coordinates]
-            except ValueError:
-                coordinates = []
-            if len(coordinates) != 3 or any(not isfinite(value) or abs(value) > 29_999_984 for value in coordinates):
-                self.status.set("Enter valid X, Y, and Z coordinates.")
+                coordinates = parse_coordinates(self.coordinates)
+            except ValueError as error:
+                self.status.set(str(error))
                 return
-            x, y, z = coordinates
-            action, options = "teleport-coordinate", {"world": world, "x": x, "y": y, "z": z}
+            action, options = "teleport-coordinate", {"world": world, **coordinates}
         if self.on_teleport(action, options):
             self.close()
         else:
@@ -108,6 +155,156 @@ class TeleportDialog:
         if not self.closed:
             self.closed = True
             self.window.destroy()
+
+
+class ActionDialog:
+    def __init__(self, parent: tk.Misc, title: str, subject: str, on_submit: Callable[[dict], bool]) -> None:
+        self.window = tk.Toplevel(parent)
+        self.window.title(f"{title} — {subject}")
+        self.window.transient(parent)
+        self.window.resizable(False, False)
+        self.panel = ttk.Frame(self.window, padding=10)
+        self.panel.pack(fill="both", expand=True)
+        ttk.Label(self.panel, text=subject, style="Section.TLabel").pack(anchor="w", pady=(0, 8))
+        self.fields = ttk.Frame(self.panel)
+        self.fields.pack(fill="x")
+        self.status = tk.StringVar(self.window)
+        self.on_submit = on_submit
+        self.title = title
+
+    def finish_layout(self, read: Callable[[], dict], focus: tk.Misc) -> None:
+        ttk.Label(self.panel, textvariable=self.status, wraplength=340).pack(fill="x", pady=(6, 0))
+        bar = ttk.Frame(self.panel)
+        bar.pack(anchor="e", pady=(7, 0))
+        ttk.Button(bar, text=self.title, command=lambda: self.submit(read)).pack(side="left", padx=(0, 5))
+        ttk.Button(bar, text="Cancel", command=self.window.destroy).pack(side="left")
+        self.window.bind("<Return>", lambda _event: self.submit(read))
+        self.window.bind("<Escape>", lambda _event: self.window.destroy())
+        self.window.bind("<Map>", lambda event: self.activate(event, focus))
+
+    def activate(self, event: tk.Event, focus: tk.Misc) -> None:
+        if event.widget is self.window and self.window.winfo_viewable():
+            self.window.grab_set()
+            focus.focus_set()
+
+    def submit(self, read: Callable[[], dict]) -> None:
+        try:
+            values = read()
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        if self.on_submit(values):
+            self.window.destroy()
+        else:
+            self.status.set("Reconnect or wait until the current action finishes.")
+
+
+def positive_integer(raw: str, label: str, maximum: int = 2**31 - 1) -> int:
+    try:
+        number = int(raw.strip())
+    except ValueError:
+        number = 0
+    if not 1 <= number <= maximum:
+        raise ValueError(f"Enter {label} from 1 to {maximum:,}.")
+    return number
+
+
+def ban_dialog(parent: tk.Misc, name: str, timed: bool, submit: Callable[[dict], bool]) -> ActionDialog:
+    dialog = ActionDialog(parent, "Ban", name, submit)
+    mode = tk.StringVar(dialog.window, value="permanent")
+    minutes = tk.StringVar(dialog.window, value="60")
+    reason = tk.StringVar(dialog.window)
+    choices = ttk.Frame(dialog.fields)
+    choices.pack(fill="x", pady=(0, 5))
+    entry = ttk.Entry(choices, textvariable=minutes, width=8, state="disabled")
+    ttk.Radiobutton(choices, text="Permanent", variable=mode, value="permanent",
+                    command=lambda: entry.configure(state="disabled")).pack(side="left", padx=(0, 8))
+    ttk.Radiobutton(choices, text="Timed", variable=mode, value="timed", state="normal" if timed else "disabled",
+                    command=lambda: entry.configure(state="normal")).pack(side="left")
+    entry.pack(side="left", padx=(5, 4))
+    ttk.Label(choices, text="minutes").pack(side="left")
+    ttk.Label(dialog.fields, text="Reason").pack(anchor="w")
+    reason_entry = ttk.Entry(dialog.fields, textvariable=reason, width=35)
+    reason_entry.pack(fill="x")
+
+    def read() -> dict:
+        result = {"reason": reason.get()}
+        if timed and mode.get() == "timed":
+            result["minutes"] = positive_integer(minutes.get(), "minutes")
+        return result
+
+    dialog.finish_layout(read, reason_entry)
+    return dialog
+
+
+def duration_dialog(parent: tk.Misc, title: str, name: str, submit: Callable[[dict], bool],
+                    jails: tuple[NamedLocation, ...] = ()) -> ActionDialog:
+    dialog = ActionDialog(parent, title, name, submit)
+    jail = tk.StringVar(dialog.window)
+    has_jail = title == "Jail"
+    target = None
+    available = tuple(row.name for row in jails if row.point is not None)
+    if has_jail:
+        ttk.Label(dialog.fields, text="Jail").pack(anchor="w")
+        target = ttk.Combobox(dialog.fields, state="readonly", values=available, textvariable=jail)
+        target.pack(fill="x", pady=(0, 6))
+        if available:
+            target.current(0)
+    field = "minutes" if has_jail else "seconds"
+    amount = tk.StringVar(dialog.window, value="5")
+    ttk.Label(dialog.fields, text=f"Duration ({field})").pack(anchor="w")
+    entry = ttk.Entry(dialog.fields, textvariable=amount, width=12)
+    entry.pack(fill="x")
+
+    def read() -> dict:
+        if has_jail and jail.get() not in available:
+            raise ValueError("Choose a jail. You can create one in Server → Warps & Jails.")
+        maximum = 2**31 - 1 if has_jail else (2**31 - 1) // 20
+        options = {field: positive_integer(amount.get(), field, maximum)}
+        if has_jail:
+            options["jail"] = jail.get()
+        return options
+
+    dialog.finish_layout(read, target or entry)
+    return dialog
+
+
+def point_dialog(parent: tk.Misc, title: str, subject: str, worlds: tuple[OperatorWorld, ...],
+                 submit: Callable[[dict], bool], initial: WorldPoint | None = None, *, named: bool = False) -> ActionDialog:
+    dialog = ActionDialog(parent, title, subject, submit)
+    world_name = tk.StringVar(dialog.window)
+    worlds_by_name = {world.name: world.uuid for world in worlds}
+    name = tk.StringVar(dialog.window)
+    focus = None
+    if named:
+        ttk.Label(dialog.fields, text="Name").pack(anchor="w")
+        focus = ttk.Entry(dialog.fields, textvariable=name)
+        focus.pack(fill="x", pady=(0, 5))
+    ttk.Label(dialog.fields, text="World").pack(anchor="w")
+    choice = ttk.Combobox(dialog.fields, textvariable=world_name, values=tuple(worlds_by_name),
+                         state="readonly" if len(worlds) > 1 else "disabled")
+    choice.pack(fill="x", pady=(0, 5))
+    if worlds:
+        world_name.set(initial.world_name if initial and initial.world_name in worlds_by_name else worlds[0].name)
+    fields = ttk.Frame(dialog.fields)
+    fields.pack(fill="x")
+    values = tuple(tk.StringVar(dialog.window, value=f"{value:g}" if value is not None else "")
+                   for value in ((initial.x, initial.y, initial.z) if initial else (None, None, None)))
+    entries = coordinate_entries(fields, values)
+
+    def read() -> dict:
+        world = worlds_by_name.get(world_name.get())
+        if world is None:
+            raise ValueError("Choose a world.")
+        values_by_key = {"world": world, **parse_coordinates(values)}
+        if named:
+            if not name.get().strip():
+                raise ValueError("Enter a name for this location.")
+            values_by_key["name"] = name.get().strip()
+        return values_by_key
+
+    dialog.finish_layout(read, focus or entries[0])
+    return dialog
 
 
 class InventoryPicker(simpledialog.Dialog):

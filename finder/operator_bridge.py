@@ -28,6 +28,31 @@ class BridgeError(ValueError):
         self.status = status
 
 
+ERROR_MESSAGES = {
+    "already-jailed": "The selected player is already jailed.",
+    "ambiguous-profile": "Multiple UUIDs use this name. Review the Offline list and remove the old profile from that list.",
+    "authme-api": "AuthMe could not complete the request. Check that AuthMe and its database are available.",
+    "entity-save": "Bridge could not save the entity snapshots on the server.",
+    "essentials-api": "EssentialsX could not complete the request. Check the server log.",
+    "essentials-disabled": "EssentialsX support is unavailable on this server.",
+    "essentials-profile": "EssentialsX could not find this UUID in its player records.",
+    "essentials-spawn": "EssentialsX Spawn must be installed to change its default spawn.",
+    "home-unavailable": "The selected home is unavailable or its world is unloaded.",
+    "jail-command": "The EssentialsX jail command is unavailable.",
+    "jail-unavailable": "The selected jail is unavailable or its world is unloaded.",
+    "location-exists": "That name already exists on the server.",
+    "location-name": "Use 1–64 letters, numbers, underscores, or hyphens for the name.",
+    "login-changed": "The player's AuthMe login status changed. Refresh and try again.",
+    "plugin-config": "Bridge could not read or save the plugin configuration.",
+    "plugin-reload": "The plugin could not accept its reload command.",
+    "profile-changed": "The selected profile no longer matches this account. Refresh the list.",
+    "profile-online": "This player is online. Wait until they leave to remove them from Offline.",
+    "profile-save": "Bridge could not save the Offline player list on the server.",
+    "warp-unavailable": "The selected warp is unavailable or its world is unloaded.",
+    "world-unavailable": "The selected world is no longer available.",
+}
+
+
 def operator_password(value: str) -> str:
     password = value.strip()
     if not 1 <= len(password) <= 128 or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in password):
@@ -52,6 +77,9 @@ class OperatorPlayer:
     texture: str | None
     mode: str = ""
     frozen: bool = False
+    last_login: str = ""
+    role: str = ""
+    play_ticks: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,12 +106,20 @@ class OperatorRoster:
     inventory_trash: bool = False
     bulk_actions: bool = False
     authme_admin: bool = False
+    offline_archive: bool = False
+    extended_actions: bool = False
+    essentials: bool = False
+    entity_controls: bool = False
+    plugin_controls: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class OfflinePlayer:
     name: str
     uuid: str
+    last_login: str = ""
+    role: str = ""
+    play_ticks: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,8 +144,8 @@ class BatchResult:
     unsent: int = 0
     issue: str = ""
 
-    def summary(self, action: str) -> str:
-        counts = f"{self.applied:,} applied, {self.skipped:,} skipped"
+    def summary(self, action: str, result: str = "applied") -> str:
+        counts = f"{self.applied:,} {result}, {self.skipped:,} skipped"
         if self.issue:
             counts += f", {self.unconfirmed:,} unconfirmed, {self.unsent:,} unsent. {self.issue}"
         return f"{action} · {counts}"
@@ -140,6 +176,18 @@ class InventorySnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class WorldPoint:
+    world: str
+    world_name: str
+    x: float
+    y: float
+    z: float
+
+    def coordinates(self) -> dict:
+        return {"world": self.world, "x": self.x, "y": self.y, "z": self.z}
+
+
+@dataclass(frozen=True, slots=True)
 class WorldSettings:
     uuid: str
     name: str
@@ -148,6 +196,7 @@ class WorldSettings:
     difficulty: str
     time: int
     keep_inventory: bool
+    spawn: WorldPoint | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,6 +206,7 @@ class ServerSettings:
     worlds: tuple[WorldSettings, ...]
     whitelist_enabled: bool | None = None
     whitelisted: tuple[OfflinePlayer, ...] = ()
+    default_game_mode: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +235,13 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
         request_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers.update({"Content-Type": "application/json", "Content-Length": str(len(request_body))})
     status, content_type, body = connection.ssh.request(method, path, headers, request_body, limit)
+    if status != 200 and content_type == "application/json" and len(body) <= 512:
+        try:
+            error = json.loads(body)
+        except (ValueError, RecursionError):
+            error = None
+        if isinstance(error, dict) and isinstance(code := error.get("error"), str) and code in ERROR_MESSAGES:
+            raise BridgeError(ERROR_MESSAGES[code], status)
     if status == 401:
         raise BridgeError("SSH connected. Bridge rejected the operator password. Enter the password set for this server's Bridge.", status)
     if status == 403:
@@ -195,6 +252,8 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
         raise BridgeError("OpenInv could not load the selected player's saved inventory.", status)
     if status == 404 and path == "/v1/authme":
         raise BridgeError("The selected profile or AuthMe account is no longer available.", status)
+    if status == 404 and path in ("/v1/offline-archive", "/v1/essentials", "/v1/plugins"):
+        raise BridgeError("The selected profile or integration is no longer available.", status)
     if status == 404 and path in ("/v1/moderation", "/v1/player-action"):
         raise BridgeError("The selected player, world, or ban is no longer available.", status)
     if status == 404 and path.startswith("/v1/attributes/"):
@@ -262,6 +321,12 @@ def number_field(value: object, minimum: int = 0) -> int:
     return value
 
 
+def player_metadata(row: dict) -> tuple[str, str, int | None]:
+    ticks = row.get("playTicks")
+    return (plain_text(row.get("lastLogin"), 40), plain_text(row.get("role"), 80),
+            number_field(ticks) if ticks is not None else None)
+
+
 def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
     data = request_json(connection, "/v1/players", 2 * 1024 * 1024)
     players = []
@@ -281,7 +346,8 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             if not isinstance(texture, str) or not TEXTURE_PATTERN.fullmatch(texture):
                 texture = None
             players.append(OperatorPlayer(text_field(row["name"], 32), uid, number_field(row["ping"]), texture,
-                                          plain_text(row.get("mode"), 12), row.get("frozen") is True))
+                                          plain_text(row.get("mode"), 12), row.get("frozen") is True,
+                                          *player_metadata(row)))
         worlds = data.get("worlds", [])
         if not isinstance(worlds, list):
             raise ValueError
@@ -290,7 +356,9 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             text_field(data["minecraft"], 64),
             number_field(data["maxPlayers"]),
             data["inventoryRead"],
-            tuple((name, text_field(data["plugins"][name], 64)) for name in ("OpenInv", "AuthMe") if name in data["plugins"]),
+            tuple(("EssentialsX" if name == "Essentials" else name, text_field(data["plugins"][name], 64))
+                  for name in ("OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn")
+                  if name in data["plugins"]),
             tuple(sorted(players, key=lambda player: player.name.casefold())),
             data.get("inventoryWrite") is True,
             data.get("moderation") is True,
@@ -302,20 +370,27 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("inventoryTrash") is True,
             data.get("bulkActions") is True,
             data.get("authMeAdmin") is True,
+            data.get("offlineArchive") is True,
+            data.get("extendedActions") is True,
+            data.get("essentials") is True,
+            data.get("entityControls") is True,
+            data.get("pluginControls") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
 
 
-def fetch_offline(connection: BridgeConnection, offset: int, query: str) -> OfflinePage:
-    data = request_json(connection, "/v1/offline", 48 * 1024, {"offset": offset, "query": plain_text(query, 100)})
+def fetch_offline(connection: BridgeConnection, offset: int, query: str, archived: bool = False) -> OfflinePage:
+    data = request_json(connection, "/v1/offline", 48 * 1024,
+                        {"offset": offset, "query": plain_text(query, 100), "archived": archived})
     try:
         start, total = number_field(data["offset"]), number_field(data["total"])
         rows = data["players"]
         if (start > offset or start % OFFLINE_PAGE_SIZE or not isinstance(rows, list)
                 or start > total or len(rows) != min(OFFLINE_PAGE_SIZE, total - start)):
             raise ValueError
-        players = tuple(OfflinePlayer(plain_text(row.get("name"), 32), str(UUID(row["uuid"]))) for row in rows)
+        players = tuple(OfflinePlayer(plain_text(row.get("name"), 32), str(UUID(row["uuid"])),
+                                      *player_metadata(row)) for row in rows)
         if len({player.uuid for player in players}) != len(players):
             raise ValueError
         return OfflinePage(start, total, players)
@@ -394,8 +469,16 @@ def fetch_bans(connection: BridgeConnection) -> tuple[OperatorBan, ...]:
         raise BridgeError("The bridge returned an invalid ban list.") from None
 
 
-def moderate_player(connection: BridgeConnection, action: str, uuid: str, reason: str = "") -> None:
-    send_player_action(connection, "/v1/moderation", uuid, {"action": action, "reason": plain_text(reason, 200)})
+def ban_options(reason: str, minutes: int | None) -> dict:
+    options = {"reason": plain_text(reason, 200)}
+    if minutes is not None:
+        options["minutes"] = number_field(minutes, 1)
+    return options
+
+
+def moderate_player(connection: BridgeConnection, action: str, uuid: str, reason: str = "",
+                    minutes: int | None = None) -> None:
+    send_player_action(connection, "/v1/moderation", uuid, {"action": action, **ban_options(reason, minutes)})
 
 
 def manage_player(connection: BridgeConnection, action: str, uuid: str, options: dict) -> None:
@@ -456,6 +539,15 @@ def decimal_field(value: object) -> float:
     return float(value)
 
 
+def world_point(value: object) -> WorldPoint | None:
+    if value is None or value == {}:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError
+    return WorldPoint(str(UUID(value["world"])), text_field(value["worldName"], 80),
+                      decimal_field(value["x"]), decimal_field(value["y"]), decimal_field(value["z"]))
+
+
 def get_server_settings(connection: BridgeConnection, change: dict | None = None) -> ServerSettings:
     reply = request_json(connection, "/v1/settings", 2 * 1024 * 1024, change)
     try:
@@ -469,6 +561,7 @@ def get_server_settings(connection: BridgeConnection, change: dict | None = None
                 str(UUID(row["uuid"])), text_field(row["name"], 80), row["pvp"],
                 text_field(row["weather"], 8), text_field(row["difficulty"], 12),
                 number_field(row["time"]), row["keepInventory"],
+                world_point(row.get("spawn")),
             ))
         whitelist_enabled = reply.get("whitelistEnabled")
         listed = reply.get("whitelistedPlayers", [])
@@ -481,7 +574,7 @@ def get_server_settings(connection: BridgeConnection, change: dict | None = None
             raise ValueError
         whitelisted = tuple(sorted(whitelisted, key=lambda entry: (entry.name.casefold(), entry.uuid)))
         return ServerSettings(decimal_field(reply["tickRate"]), reply["frozen"], tuple(worlds),
-                              whitelist_enabled, whitelisted)
+                              whitelist_enabled, whitelisted, plain_text(reply.get("defaultGameMode"), 12))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise BridgeError("The bridge returned invalid server settings.") from None
 
