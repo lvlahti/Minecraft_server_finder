@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.12.0
+
+- Bundled the verified Windows `1.11.0-preview.2`, Android `1.12.0-preview.1`, and Bridge `1.4.0` builds in one release.
+- Added a download table for Windows, Android, Paper and Purpur 26.3, and Paper and Spigot 1.21.11.
+
 ## v1.12.0-android-preview.1
 
 - Added an Android 7.0+ preview for ARM64 and x86-64, with a touch interface for Finder and Operator Panel.

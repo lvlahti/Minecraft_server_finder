@@ -4,11 +4,18 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 ## Download and run
 
-Download `Minecraft-Server-Finder.exe` and open it on Windows 10 or 11 x64. The portable build includes Python and the dependencies. [GitHub Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
+The latest release contains the Windows app, Android app, and both Minecraft Finder Bridge builds. [Latest release](https://github.com/lvlahti/Minecraft_server_finder/releases/latest)
 
-Choose **Minecraft Server Finder** or **Operator Panel** when the app opens. The Windows preview includes the executable and server plugins together. The Operator Panel title shows the running app version. [Windows preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.11.0-preview.2)
+| Platform | Download |
+| --- | --- |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Server-Finder.exe) |
+| Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Server-Finder-Android.apk) |
+| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge-Paper-26.3.jar) |
+| Paper or Spigot 1.21.11 (Java 21) | [Minecraft-Finder-Bridge.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge.jar) |
 
-For Android 7.0 and later on ARM64 or x86-64, download `Minecraft-Server-Finder-Android.apk`. Both modes are available with touch controls. The Android Operator Panel connects to the same Bridge 1.4.0 over SSH. Java multiplayer lists and client art archives open through the Android document picker. [Android preview](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.12.0-android-preview.1) · [Android source and build instructions](android/README.md)
+Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
+
+On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
@@ -66,7 +73,7 @@ Select one row, edit its name or address, and choose **Save Edit**. Use the addr
 
 The **History** tab stores the last 20 scan ranges, settings, and summaries on this computer. Select a scan and choose **Use settings** to load its configuration. CSV is the way to save the full server list. The history database is at `%LOCALAPPDATA%\Minecraft Server Finder\history.sqlite3`.
 
-## Operator Panel preview
+## Operator Panel
 
 Open **Operator Panel** at startup or under **Tools** in Finder. The panel connects through SSH to a server that runs **Minecraft Finder Bridge**. The player list refreshes automatically and shows online players, UUIDs, ping, and available portraits. OpenInv and AuthMe appear under **Detected plugins** when enabled on the server.
 
