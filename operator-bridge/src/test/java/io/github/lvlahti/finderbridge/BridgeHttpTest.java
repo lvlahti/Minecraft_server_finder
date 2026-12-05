@@ -24,6 +24,18 @@ final class BridgeHttpTest {
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
 
     @Test
+    void timeLimitRequiresCredentialsAndDoesNotRouteOtherPluginCommands() throws Exception {
+        try (var server = new BridgeHttp(0, PASSWORD, BridgeHttpTest::roster, null)) {
+            String read = "{\"action\":\"timelimit-read\",\"file\":\"schedule.yml\"}";
+            assertEquals(401, request(server, "POST", "/v1/timelimit", null, read).statusCode());
+            assertEquals(405, request(server, "GET", "/v1/timelimit", SECRET).statusCode());
+            assertEquals(400, request(server, "POST", "/v1/timelimit", SECRET,
+                    "{\"action\":\"authme-settings\"}").statusCode());
+            assertEquals(403, request(server, "POST", "/v1/timelimit", SECRET, read).statusCode());
+        }
+    }
+
+    @Test
     void rejectsMissingAndWrongKeysBeforeLookingUpPlayers() throws Exception {
         var reads = new AtomicInteger();
         try (var server = new BridgeHttp(0, PASSWORD, () -> {

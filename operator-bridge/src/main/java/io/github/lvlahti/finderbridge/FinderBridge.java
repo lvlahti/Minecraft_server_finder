@@ -107,7 +107,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             boolean authMeAdmin = getConfig().getBoolean("authme-admin", true);
             var authMeReader = AuthMeAccess.detect(authMePlugin);
             authMe = authMeAdmin ? authMeReader : null;
-            luckPerms = LuckPermsAccess.detect(plugins.getPlugin("LuckPerms"));
+            var luckPermsPlugin = plugins.getPlugin("LuckPerms");
+            if (luckPermsPlugin != null && luckPermsPlugin.isEnabled()) {
+                try {
+                    luckPerms = LuckPermsAccess.detect(luckPermsPlugin);
+                } catch (LinkageError incompatible) {
+                    getLogger().warning("LuckPerms API is unavailable. LuckPerms controls are disabled.");
+                }
+            }
             luckPermsAdmin = getConfig().getBoolean("luckperms-admin", true) && luckPerms != null;
             metadata = new PlayerMetadata(this, directory, authMeReader, luckPerms);
             essentials = EssentialsAccess.detect(plugins.getPlugin("Essentials"), plugins.getPlugin("EssentialsSpawn"));
@@ -280,6 +287,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("jailAdmin", playerManagement && essentials != null && essentials.jailAdmin());
         result.addProperty("entityControls", entities != null);
         result.addProperty("pluginControls", pluginControls.available());
+        result.addProperty("timeLimitAdmin", pluginControls.timeLimitAvailable());
         if (playerManagement || serverSettings) {
             JsonArray worlds = new JsonArray();
             for (var world : getServer().getWorlds()) {

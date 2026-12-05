@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.16.0-preview.1
+
+- Added **Plugins → TimeLimit** for editing the quota and refill policy, weekly calendar and date overrides, and player messages. The tab also reads and adjusts individual player balances.
+- Added live **Time Left** to the online roster and the latest stored balance to the offline roster. Requires TimeLimit 1.2.0 and Bridge 1.9.0.
+
 ## v1.15.0-preview.1
 
 - Added **Automatic Update** to the Windows app. The updater finds newer Windows releases on GitHub, verifies the EXE with SHA-256, and replaces and restarts the portable app after confirmation.

@@ -30,8 +30,10 @@ final class PluginControls {
     }
 
     boolean available() {
-        return authAvailable() || essentialsAvailable();
+        return authAvailable() || essentialsAvailable() || timeLimitAvailable();
     }
+
+    boolean timeLimitAvailable() { return settings && TimeLimitAccess.available(server); }
 
     private boolean authAvailable() {
         return authMe != null && authMe.enabled();
@@ -45,6 +47,10 @@ final class PluginControls {
         String action = text(request, "action", 24);
         return switch (action) {
             case "overview" -> overview();
+            case "timelimit-read", "timelimit-save", "timelimit-balance" -> {
+                if (!timeLimitAvailable()) throw new BridgeHttp.Failure(403);
+                yield TimeLimitAccess.execute(server, request);
+            }
             case "authme-settings" -> {
                 requireAuthMe();
                 yield packet("authMe", PluginPreferences.authMe(authMe.plugin(), request));

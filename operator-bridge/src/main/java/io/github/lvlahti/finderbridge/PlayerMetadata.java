@@ -58,6 +58,7 @@ final class PlayerMetadata {
 
     void add(JsonObject row, OfflinePlayer player) {
         UUID id = player.getUniqueId();
+        TimeLimitAccess.addBalance(owner.getServer(), row, id, player.getName());
         Details details = cache.get(id);
         long now = System.nanoTime();
         if (details == null || (details.account().isDone() && now - details.expires() >= 0)) {

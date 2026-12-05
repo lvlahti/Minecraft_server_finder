@@ -124,6 +124,11 @@ def duration(seconds: int) -> str:
     return f"{minutes}m {seconds:02d}s"
 
 
+def remaining_time(player: OperatorPlayer | OfflinePlayer) -> str:
+    millis = player.remaining_millis
+    return "—" if millis is None else duration((millis + 999) // 1000)
+
+
 def player_details(player: OperatorPlayer | OfflinePlayer) -> tuple[str, str, str]:
     login = datetime_field(player.last_login)
     if login is not None:

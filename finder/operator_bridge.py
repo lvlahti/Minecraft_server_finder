@@ -101,6 +101,7 @@ class OperatorPlayer:
     last_login: str = ""
     role: str = ""
     play_ticks: int | None = None
+    remaining_millis: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +136,7 @@ class OperatorRoster:
     inventory_clear: bool = False
     luckperms_admin: bool = False
     jail_admin: bool = False
+    time_limit_admin: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +146,7 @@ class OfflinePlayer:
     last_login: str = ""
     role: str = ""
     play_ticks: int | None = None
+    remaining_millis: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -348,10 +351,12 @@ def number_field(value: object, minimum: int = 0) -> int:
     return value
 
 
-def player_metadata(row: dict) -> tuple[str, str, int | None]:
+def player_metadata(row: dict) -> tuple[str, str, int | None, int | None]:
     ticks = row.get("playTicks")
+    remaining = row.get("remainingMillis")
     return (plain_text(row.get("lastLogin"), 40), plain_text(row.get("role"), 80),
-            number_field(ticks) if ticks is not None else None)
+            number_field(ticks) if ticks is not None else None,
+            remaining if type(remaining) is int and 0 <= remaining < 2**63 else None)
 
 
 def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
@@ -405,6 +410,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("inventoryClear") is True,
             data.get("luckPermsAdmin") is True,
             data.get("jailAdmin") is True,
+            data.get("timeLimitAdmin") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None

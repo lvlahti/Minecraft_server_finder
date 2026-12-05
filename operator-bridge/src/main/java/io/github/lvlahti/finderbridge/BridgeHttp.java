@@ -150,6 +150,14 @@ final class BridgeHttp implements AutoCloseable {
             requireMethod(request, "POST");
             return allowed(operations.authMe()).apply(body(request));
         }
+        if (path.equals("/v1/timelimit")) {
+            requireMethod(request, "POST");
+            var payload = body(request, 224 * 1024);
+            if (!java.util.Set.of("timelimit-read", "timelimit-save", "timelimit-balance").contains(text(payload, "action", 24))) {
+                throw new Failure(400);
+            }
+            return allowed(operations.plugins()).apply(payload);
+        }
         if (path.equals("/v1/offline-archive") || path.equals("/v1/essentials")
                 || path.equals("/v1/world-entities") || path.equals("/v1/plugins") || path.equals("/v1/luckperms")) {
             requireMethod(request, "POST");
@@ -265,16 +273,20 @@ final class BridgeHttp implements AutoCloseable {
     }
 
     private static JsonObject body(HttpExchange request) throws IOException {
+        return body(request, MAX_BODY_BYTES);
+    }
+
+    private static JsonObject body(HttpExchange request, int limit) throws IOException {
         var headers = request.getRequestHeaders();
         String length = headers.getFirst("Content-Length");
         String type = headers.getFirst("Content-Type");
-        if (length == null || !length.matches("[0-9]{1,4}") || type == null
+        if (length == null || !length.matches("[0-9]{1,6}") || type == null
                 || !type.split(";", 2)[0].trim().equalsIgnoreCase("application/json")
                 || headers.containsKey("Transfer-Encoding") || headers.containsKey("Content-Encoding")) {
             throw new Failure(400);
         }
         int size = Integer.parseInt(length);
-        if (size < 2 || size > MAX_BODY_BYTES) {
+        if (size < 2 || size > limit) {
             throw new Failure(400);
         }
         try {

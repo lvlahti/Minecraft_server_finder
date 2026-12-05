@@ -13,6 +13,7 @@ from .operator_bridge import (
 from .operator_jail import JailPolicyWindow, JailWindow
 from .operator_luckperms_window import LuckPermsPanel
 from .operator_ssh import SSHError
+from .operator_timelimit import TimeLimitPanel
 from .operator_tools import (
     AccountPage, AuthMeAccount, AuthMeSettings, EssentialsSettings, PluginOverview, authme_accounts, change_account,
     plugin_overview, update_plugin,
@@ -59,6 +60,8 @@ class PluginsPanel:
         self.auth_tab = ttk.Frame(self.tabs, padding=7)
         self.essentials_tab = ttk.Frame(self.tabs, padding=7)
         self.luck_tab = ttk.Frame(self.tabs, padding=5)
+        self.time_tab = ttk.Frame(self.tabs, padding=5)
+        self.time_panel = TimeLimitPanel(self.time_tab, self)
         self.build_authme()
         self.build_essentials()
         self.update_roster(roster)
@@ -182,7 +185,9 @@ class PluginsPanel:
             self.refresh()
 
     def refresh(self) -> None:
-        if self.luck_panel and self.overview is not None and self.tabs.select() == str(self.luck_tab):
+        if self.tabs.select() == str(self.time_tab):
+            self.time_panel.refresh()
+        elif self.luck_panel and self.overview is not None and self.tabs.select() == str(self.luck_tab):
             self.luck_panel.refresh()
         elif self.roster.plugin_controls:
             self.start("Reading plugin settings…", plugin_overview, self.show_overview)
@@ -193,7 +198,8 @@ class PluginsPanel:
         auth = bool(self.overview and self.overview.authme_accounts)
         essentials = self.roster.server_settings and (self.roster.essentials or self.roster.entity_controls)
         for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials),
-                                    (self.luck_tab, "LuckPerms", self.roster.luckperms_admin)):
+                                    (self.luck_tab, "LuckPerms", self.roster.luckperms_admin),
+                                    (self.time_tab, "TimeLimit", self.roster.time_limit_admin)):
             if visible and str(tab) not in self.tabs.tabs():
                 self.tabs.insert(0 if tab == self.auth_tab and self.tabs.tabs() else "end", tab, text=label)
             elif not visible and str(tab) in self.tabs.tabs():
@@ -224,7 +230,7 @@ class PluginsPanel:
             self.load_accounts()
         elif overview.essentials:
             self.status.set("Live EssentialsX settings.")
-        elif self.roster.luckperms_admin:
+        elif self.roster.luckperms_admin or self.roster.time_limit_admin:
             self.status.set("")
         elif self.roster.entity_controls:
             self.status.set("World entity controls available.")

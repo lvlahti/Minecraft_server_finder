@@ -43,6 +43,7 @@ from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHConnectionForm
 from .operator_tools import (
     EssentialsLocations, NamedLocation, archive_profile, ban_timing, essentials_locations, player_details, player_homes,
+    remaining_time,
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
@@ -50,7 +51,8 @@ from .update_window import show_updates
 
 PAGE_SIZE = 40
 LIVE_MS = 2000
-PLAYER_DETAILS = (("last_login", "Last Login", 127), ("role", "Role", 90), ("playtime", "Playtime", 90))
+PLAYER_DETAILS = (("remaining", "Time Left", 94), ("last_login", "Last Login", 127),
+                  ("role", "Role", 90), ("playtime", "Playtime", 90))
 type LiveView = tuple[OperatorRoster, OfflinePage | tuple[OperatorBan, ...] | None]
 
 
@@ -472,7 +474,7 @@ class OperatorDialog:
             if removed:
                 self.offline_table.delete(*removed)
             for uuid, player in current.items():
-                values = (player.name or "Unknown name", uuid, *player_details(player))
+                values = (player.name or "Unknown name", uuid, remaining_time(player), *player_details(player))
                 if self.offline_table.exists(uuid):
                     self.offline_table.item(uuid, values=values)
                 else:
@@ -629,7 +631,7 @@ class OperatorDialog:
             image = self.photos.get(player.texture) or self.fallback
             self.row_photos[player.uuid] = image
             values = (player.name, player.uuid, player.ping, player.mode.title() if player.mode else "—",
-                      *player_details(player))
+                      remaining_time(player), *player_details(player))
             tags = ("alternate",) if index % 2 else ()
             if self.table.exists(player.uuid):
                 self.table.item(player.uuid, image=image, values=values, tags=tags)
