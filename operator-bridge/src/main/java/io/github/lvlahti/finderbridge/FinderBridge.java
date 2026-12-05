@@ -30,6 +30,8 @@ import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.ban.ProfileBanList;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -74,10 +76,13 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private boolean moderation;
     private boolean playerManagement;
     private boolean serverSettings;
+    private UpdateCheck updates;
 
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        updates = new UpdateCheck(this, "lvlahti/Minecraft_server_finder", "bridge-");
+        if (getConfig().getBoolean("check-updates", true)) updates.check(null);
         int port = getConfig().getInt("port", 8765);
         if (port < 1 || port > 65535) {
             getLogger().warning("Bridge is off. Check port in config.yml.");
@@ -144,6 +149,24 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         } catch (IOException | IllegalArgumentException error) {
             getLogger().warning("Bridge could not start. Check operator-password, config.yml permissions, and port " + port + ".");
         }
+    }
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length == 0 || (args.length == 1 && args[0].equalsIgnoreCase("help"))) {
+            sender.sendMessage("Minecraft Finder Bridge " + getDescription().getVersion());
+            sender.sendMessage("/" + label + " help — Show this help.");
+            if (sender.hasPermission("finderbridge.update")) {
+                sender.sendMessage("/" + label + " check-update — Check GitHub for a new Bridge version.");
+            }
+            return true;
+        }
+        if (args.length == 1 && (args[0].equalsIgnoreCase("check-update") || args[0].equalsIgnoreCase("update"))) {
+            if (sender.hasPermission("finderbridge.update")) updates.check(sender);
+            else sender.sendMessage("You do not have permission to check for updates.");
+            return true;
+        }
+        return false;
     }
 
     private BridgePassword loadPassword() throws IOException {

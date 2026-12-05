@@ -93,6 +93,8 @@ mvn -f operator-bridge/pom.xml -Ppaper-26-3 clean package
 
 For **Paper or Spigot 1.21.11**, build `operator-bridge/target/Minecraft-Finder-Bridge.jar` with JDK 21.
 
+Use `/finderbridge help` for Bridge commands and `/finderbridge check-update` to check for a new Bridge JAR on GitHub. The manual check requires `finderbridge.update`, granted to operators by default. The Bridge checks at startup unless `check-updates: false` is set in its `config.yml`. The check only reports available versions. Both JARs are attached to the [Bridge release](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/bridge-v1.8.0).
+
 ```powershell
 mvn -f operator-bridge/pom.xml clean package
 ```

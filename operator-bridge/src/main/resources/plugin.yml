@@ -4,3 +4,12 @@ version: '${project.version}'
 api-version: '${bridge.api-version}'
 description: Live players, inventory, and moderation for Minecraft Server Finder
 softdepend: [OpenInv, AuthMe, LuckPerms, Essentials, EssentialsSpawn]
+commands:
+  finderbridge:
+    description: Show Minecraft Finder Bridge help or check for updates
+    usage: /finderbridge help
+    aliases: [minecraftfinderbridge]
+permissions:
+  finderbridge.update:
+    description: Allow manual Minecraft Finder Bridge update checks
+    default: op

@@ -11,3 +11,4 @@ server-settings: true
 authme-admin: true
 # Allow managing LuckPerms groups, player roles, and permissions.
 luckperms-admin: true
+check-updates: true
