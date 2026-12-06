@@ -76,11 +76,22 @@ def ui(text, *, click=False):
     raise AssertionError(f"Could not find {text!r}. Last screen: {last}")
 
 
+def rotate(value, orientation):
+    adb("shell", "cmd", "window", "user-rotation", "lock", str(value))
+    deadline = monotonic() + 20
+    while monotonic() < deadline:
+        if f"-{orientation}-" in adb("shell", "am", "get-config").splitlines()[0]:
+            return
+        sleep(1)
+    raise AssertionError(f"Device did not switch to {orientation}")
+
+
 def main(apk):
     with socketserver.TCPServer(("127.0.0.1", PORT), JavaStatus) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         adb("reverse", f"tcp:{PORT}", f"tcp:{PORT}")
         try:
+            rotate(0, "port")
             adb("shell", "wm", "size", "1080x2160")
             adb("shell", "wm", "density", "320")
             adb("shell", "wm", "dismiss-keyguard")
@@ -93,15 +104,16 @@ def main(apk):
             ui("127.0.0.1:25565", click=True)
             ui("Android smoke test server")
             ui("Close", click=True)
-            adb("shell", "wm", "size", "2160x1440")
+            adb("shell", "wm", "size", "1440x2160")
             adb("shell", "wm", "density", "240")
+            rotate(1, "land")
             ui("Servers")
             ui("127.0.0.1:25565")
             ui("Home", click=True)
             ui("Operator Panel", click=True)
             ui("SSH Connection")
             ui("Connect")
-            adb("shell", "wm", "size", "1440x2160")
+            rotate(0, "port")
             ui("SSH Connection")
             ui("Connect")
             if not adb("shell", "pidof", PACKAGE).strip():
@@ -112,6 +124,7 @@ def main(apk):
                 adb("reverse", "--remove", f"tcp:{PORT}")
                 adb("shell", "wm", "size", "reset")
                 adb("shell", "wm", "density", "reset")
+                adb("shell", "cmd", "window", "user-rotation", "free")
 
 
 if __name__ == "__main__":

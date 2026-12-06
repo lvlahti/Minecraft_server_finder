@@ -15,7 +15,7 @@
         </provider>
         <activity
             android:name=".FinderActivity"
-            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|density"
             android:resizeableActivity="true"
             android:exported="true">
             <intent-filter>
