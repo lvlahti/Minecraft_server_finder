@@ -63,6 +63,7 @@ class PlayerStatusPanel(ttk.Frame):
         ttk.Button(top, text="Refresh", command=self.refresh).pack(side="right")
         self.compare_button = ttk.Button(top, text="Compare Players…", command=self.open_comparison, state="disabled")
         self.compare_button.pack(side="right", padx=(0, 4))
+        ttk.Button(top, text="Delete History…", command=self.open_history_cleanup).pack(side="right", padx=(0, 4))
 
         filters = ttk.Frame(self)
         filters.grid(row=1, column=0, sticky="ew", pady=(5, 0))
@@ -139,6 +140,13 @@ class PlayerStatusPanel(ttk.Frame):
         else:
             self.header_target = None
             self.query()
+
+    def open_history_cleanup(self):
+        capability = self.capabilities or {}
+        if not capability.get("auditManagement"):
+            self.status.set("Log management is unavailable. Enable player-status-audit in Bridge and reconnect.")
+            return
+        PlayerStatusDirectory(self, self.io, self.connection, capability, self.period.get(), {}, history=True)
 
     def open_comparison(self):
         PlayerStatusDirectory(self, self.io, self.connection, self.capabilities, self.period.get(),

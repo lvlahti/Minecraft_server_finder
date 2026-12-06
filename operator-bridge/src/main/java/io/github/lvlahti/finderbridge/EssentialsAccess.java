@@ -32,12 +32,30 @@ final class EssentialsAccess {
     private final Method homeLocation;
     private final SpawnAccess spawn;
     private final JailAdmin jailAdmin;
+    private final JailRules jailRules;
 
     private record JailAdmin(Method list, Method location, Method timeout, Method time) {
         static JailAdmin detect(Class<?> api, Class<?> user) {
             try {
                 return new JailAdmin(api.getMethod("getJailedPlayers"), user.getMethod("getJail"),
                         user.getMethod("getJailTimeout"), user.getMethod("getFormattedJailTime"));
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return null;
+            }
+        }
+    }
+
+    private record JailRules(Method send, Method setJail, Method setTimeout, Method setOnlineTime) {
+        static JailRules detect(Class<?> jails, Class<?> user) {
+            try {
+                var send = java.util.Arrays.stream(jails.getMethods())
+                        .filter(method -> method.getName().equals("sendToJail") && method.getParameterCount() == 3)
+                        .filter(method -> method.getParameterTypes()[0].isAssignableFrom(user)
+                                && method.getParameterTypes()[1] == String.class
+                                && method.getParameterTypes()[2] == java.util.concurrent.CompletableFuture.class)
+                        .findFirst().orElseThrow(NoSuchMethodException::new);
+                return new JailRules(send, user.getMethod("setJail", String.class),
+                        user.getMethod("setJailTimeout", long.class), user.getMethod("setOnlineJailedTime", long.class));
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 return null;
             }
@@ -74,6 +92,7 @@ final class EssentialsAccess {
         jails = points(api.getMethod("getJails"), "getJail", "setJail", true);
         spawn = SpawnAccess.detect(spawnPlugin);
         jailAdmin = JailAdmin.detect(api, user);
+        jailRules = JailRules.detect(jails.getter().getReturnType(), user);
     }
 
     private static Points points(Method getter, String get, String set, boolean reload) throws ReflectiveOperationException {
@@ -234,6 +253,38 @@ final class EssentialsAccess {
             throw new BridgeHttp.Failure(409, "already-jailed");
         }
         jailCommand(server, player, player.getName(), jail, minutes + "m");
+    }
+
+    boolean ruleJailsAvailable() {
+        return jailAdmin() && jailRules != null && command("togglejail") != null;
+    }
+
+    JsonArray ruleJails() {
+        return points(jails);
+    }
+
+    void validateRuleJail(String jail) {
+        requiredLocation(jails.location(), call(jails.getter(), plugin), jail, "jail-unavailable");
+    }
+
+    void applyRuleJail(Server server, Player player, String jail, int minutes) {
+        validateRuleJail(jail);
+        Object account = user(player.getUniqueId());
+        if (!Boolean.TRUE.equals(call(isJailed, account))) {
+            if (minutes > 0) jailCommand(server, player, player.getName(), jail, minutes + "m");
+            else jailCommand(server, player, player.getName(), jail);
+            return;
+        }
+        if (minutes > 0 || ((Number) call(jailAdmin.timeout(), account)).longValue() <= 0) return;
+        var future = new java.util.concurrent.CompletableFuture<Boolean>();
+        future.thenAccept(success -> {
+            if (success && Boolean.TRUE.equals(call(isJailed, account))) {
+                call(jailRules.setJail(), account, jail);
+                call(jailRules.setTimeout(), account, 0L);
+                call(jailRules.setOnlineTime(), account, 0L);
+            }
+        });
+        call(jailRules.send(), call(jails.getter(), plugin), account, jail, future);
     }
 
     JsonObject manageJail(Server server, String action, JsonObject request) {

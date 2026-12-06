@@ -42,6 +42,7 @@ from .operator_login_teleport import LoginTeleportDialog
 from .operator_plugins import PluginsPanel
 from .operator_profile import ServerProfileCard
 from .operator_role import RoleWindow
+from .operator_rules import PvpRulesPanel
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHConnectionForm
@@ -150,8 +151,14 @@ class OperatorDialog:
         self.tabs.grid(row=2, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
         self.tabs.add(self.players_tab, text="Players")
-        self.server_tab = ttk.Frame(self.tabs, padding=6)
-        self.tabs.add(self.server_tab, text="Server")
+        server_page = ttk.Frame(self.tabs, padding=6)
+        self.tabs.add(server_page, text="Server")
+        server_pages = ttk.Notebook(server_page)
+        server_pages.pack(fill="both", expand=True)
+        self.server_tab = ttk.Frame(server_pages)
+        server_pages.add(self.server_tab, text="Settings")
+        self.rules = PvpRulesPanel(server_pages, self.io, lambda: self.connection)
+        server_pages.add(self.rules, text="Rules")
         self.server_hint = ttk.Label(self.server_tab, text="Connect to a server to view its settings.")
         self.server_hint.pack(anchor="nw", padx=6, pady=6)
         self.login_destination = None
@@ -441,6 +448,7 @@ class OperatorDialog:
     def show_roster(self, roster: OperatorRoster) -> None:
         changed = roster != self.roster
         self.roster = roster
+        self.rules.sync()
         detected = ", ".join(f"{name} {version}" for name, version in roster.plugins)
         text = f"{roster.server} · {roster.minecraft} · {len(roster.players):,} / {roster.maximum:,} online"
         self.summary.set(text + (f"\nDetected plugins: {detected}" if detected else ""))
@@ -551,6 +559,7 @@ class OperatorDialog:
         if self.connection is not None:
             self.connection.close()
         self.connection = None
+        self.rules.sync(disconnected=True)
         self.roster = None
         self.profile_card.disconnected()
         self.live_failed = False

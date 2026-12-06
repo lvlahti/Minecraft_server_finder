@@ -166,13 +166,15 @@ final class BridgeHttp implements AutoCloseable {
             }
             return allowed(operations.plugins()).apply(payload);
         }
-        if (path.equals("/v1/server-health") || path.equals("/v1/login-teleport") || path.equals("/v1/dimensions")) {
+        if (path.equals("/v1/server-health") || path.equals("/v1/login-teleport") || path.equals("/v1/dimensions")
+                || path.equals("/v1/pvp-rules")) {
             requireMethod(request, "POST");
             var payload = body(request);
             String action = text(payload, "action", 24);
             boolean matching = switch (path) {
                 case "/v1/server-health" -> action.equals("server-health");
                 case "/v1/dimensions" -> action.equals("dimension-read") || action.equals("dimension-write");
+                case "/v1/pvp-rules" -> action.equals("pvp-rules-read") || action.equals("pvp-rules-write");
                 default -> action.equals("login-teleport-read") || action.equals("login-teleport-write");
             };
             if (!matching) throw new Failure(400);

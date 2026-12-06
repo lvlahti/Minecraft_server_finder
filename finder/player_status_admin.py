@@ -8,23 +8,27 @@ from .operator_bridge import BridgeError
 from .operator_ssh import SSHError
 from .operator_world import add_scrollbars
 from .player_status import (
-    CATEGORIES, COMPARISON_COLUMN_LIMIT, PERIODS, PLAYER_PAGE_SIZE, comparison_options,
+    CATEGORIES, COMPARISON_COLUMN_LIMIT, HISTORY_LABELS, PERIODS, PLAYER_PAGE_SIZE, comparison_options,
     comparison_rows, fetch_status, ui_time,
 )
 
 
 class PlayerStatusDirectory(tk.Toplevel):
-    def __init__(self, parent, io, connection, capability, period, columns, select_player=None):
+    def __init__(self, parent, io, connection, capability, period, columns, select_player=None, *, history=False):
         super().__init__(parent)
-        self.title("Offline Players" if select_player else "Compare Players")
+        self.title("Delete History" if history else "Offline Players" if select_player else "Compare Players")
         self.transient(parent.winfo_toplevel())
         self.grab_set()
         self.minsize(630, 350)
         self.geometry("850x490")
         self.io, self.connection = io, connection
         self.select_player = select_player
-        self.can_compare = capability.get("comparison", False)
-        self.can_manage = capability.get("auditManagement", False)
+        self.history = history
+        self.can_compare = capability.get("comparison", False) and not history and select_player is None
+        self.can_filter_history = capability.get("auditFilters", False)
+        self.column_limit = capability.get("comparisonLimit", COMPARISON_COLUMN_LIMIT)
+        self.audit_types = {"All Event Types": ""}
+        self.audit_types.update({HISTORY_LABELS.get(key, key): key for key in sorted(capability.get("auditMetrics", ()))})
         self.columns = columns
         self.offset = 0
         self.selected = {}
@@ -36,7 +40,8 @@ class PlayerStatusDirectory(tk.Toplevel):
         self.category = tk.StringVar(self)
         self.metric = tk.StringVar(self)
         self.detail = tk.StringVar(self)
-        self.remove = tk.StringVar(self)
+        self.audit_type = tk.StringVar(self, "All Event Types")
+        self.everyone = tk.BooleanVar(self)
         self.options = comparison_options(capability)
         self.autofill = {}
         self.controls = []
@@ -54,7 +59,7 @@ class PlayerStatusDirectory(tk.Toplevel):
         field.bind("<Return>", self.reset)
         self.button(filters, "Search", self.reset)
 
-        if not select_player and self.can_compare:
+        if self.can_compare:
             picker = ttk.Frame(panel)
             picker.pack(fill="x", pady=(5, 0))
             self.combo(picker, self.category, self.options, 20, self.set_metrics)
@@ -63,14 +68,18 @@ class PlayerStatusDirectory(tk.Toplevel):
             self.detail_box.pack(side="left", padx=(0, 4))
             self.controls.append(self.detail_box)
             self.button(picker, "Add Column", self.add_column)
-            remove = ttk.Frame(panel)
-            remove.pack(fill="x", pady=(4, 0))
-            self.remove_box = self.combo(remove, self.remove, (), 32)
-            self.button(remove, "Remove Column", self.remove_column)
             self.category.set(next(iter(self.options), ""))
             self.set_metrics()
-        elif not select_player:
-            self.notice.set("Update lvl_PlayerStatus to compare statistics.")
+        if history:
+            options = ttk.Frame(panel)
+            options.pack(fill="x", pady=(5, 0))
+            ttk.Label(options, text="Event type").pack(side="left", padx=(0, 4))
+            self.combo(options, self.audit_type, self.audit_types if self.can_filter_history else ("All Event Types",), 29)
+            if self.can_filter_history:
+                everyone = ttk.Checkbutton(options, text="All players", variable=self.everyone, command=self.scope_changed)
+                everyone.pack(side="left", padx=(4, 0))
+                self.controls.append(everyone)
+            ttk.Label(panel, text="Select multiple rows with Ctrl or Shift. Selections are kept across pages.").pack(anchor="w", pady=(5, 0))
 
         table_frame = ttk.Frame(panel)
         table_frame.pack(fill="both", expand=True, pady=5)
@@ -81,12 +90,14 @@ class PlayerStatusDirectory(tk.Toplevel):
         add_scrollbars(table_frame, self.table, 0, horizontal=True)
         self.table.bind("<<TreeviewSelect>>", self.remember_selection)
         self.table.bind("<Double-1>", self.choose)
+        if self.can_compare:
+            self.table.bind("<Button-3>", self.column_menu)
         bar = ttk.Frame(panel)
         bar.pack(fill="x")
         if select_player:
             self.button(bar, "Load Player", self.choose)
-        elif self.can_manage:
-            self.button(bar, "Delete Selected Logs…", self.delete_selected)
+        elif history:
+            self.button(bar, "Delete History…", self.delete_selected)
             self.button(bar, "Log Settings…", self.settings)
             self.button(bar, "Clear Selection", self.clear_selection)
         self.next = self.button(bar, "Next", lambda: self.load(self.offset + PLAYER_PAGE_SIZE), side="right")
@@ -134,8 +145,8 @@ class PlayerStatusDirectory(tk.Toplevel):
     def set_metrics(self, _event=None):
         options = self.options.get(self.category.get(), {})
         self.autofill = {label: key for key, label in options.items()}
-        self.metric_box.configure(values=list(self.autofill))
-        self.metric.set(next(iter(self.autofill), ""))
+        self.metric_box.configure(values=("All", *self.autofill))
+        self.metric.set("All")
         self.set_detail()
 
     def set_detail(self, _event=None, *, reset=True):
@@ -148,24 +159,43 @@ class PlayerStatusDirectory(tk.Toplevel):
         self.detail_box.state(["!disabled"] if allow and not self.loading else ["disabled"])
 
     def add_column(self):
-        if not (key := self.autofill.get(self.metric.get())):
-            return
-        label = self.metric.get()
-        if not self.detail_box.instate(["disabled"]) and (detail := self.detail.get().strip().lower()):
-            if not re.fullmatch(r"[a-z0-9_.:-]{1,64}", detail):
-                self.notice.set("Use a Minecraft ID such as iron_ore or stone.")
+        if self.metric.get() == "All":
+            additions = {key: label for label, key in self.autofill.items() if key not in self.columns}
+        else:
+            if not (key := self.autofill.get(self.metric.get())):
                 return
-            key, label = f"{key}:{detail.removeprefix('minecraft:')}", f"{label} / {detail}"
-        if len(self.columns) >= COMPARISON_COLUMN_LIMIT and key not in self.columns:
-            self.notice.set(f"Remove a column before adding more than {COMPARISON_COLUMN_LIMIT}.")
+            label = self.metric.get()
+            if not self.detail_box.instate(["disabled"]) and (detail := self.detail.get().strip().lower()):
+                item = detail.removeprefix("minecraft:")
+                if not re.fullmatch(r"[a-z0-9_.:-]{1,64}", item):
+                    self.notice.set("Use a Minecraft ID such as iron_ore or stone.")
+                    return
+                key, label = f"{key}:{item}", f"{label} / {detail}"
+            additions = {key: label}
+        if len(self.columns | additions) > self.column_limit:
+            self.notice.set(f"Remove a column before adding more than {self.column_limit}.")
             return
-        self.columns[key] = label
+        self.columns.update(additions)
         self.load(self.offset)
 
-    def remove_column(self):
-        if key := self.remove.get():
-            self.columns.pop(key, None)
-            self.load(self.offset)
+    def column_menu(self, event):
+        if self.loading or self.table.identify_region(event.x, event.y) != "heading":
+            return
+        column = self.table.identify_column(event.x)
+        if not column:
+            return
+        key = self.table.column(column, "id")
+        if key in self.columns:
+            menu = tk.Menu(self.table, tearoff=False)
+            menu.add_command(label="Delete Column", command=lambda: self.remove_column(key))
+            try:
+                menu.tk_popup(event.x_root, event.y_root)
+            finally:
+                menu.grab_release()
+
+    def remove_column(self, key):
+        self.columns.pop(key, None)
+        self.load(self.offset)
 
     def reset(self, _event=None):
         self.load()
@@ -192,9 +222,6 @@ class PlayerStatusDirectory(tk.Toplevel):
                 self.page_names[uuid] = values[0]
                 self.table.insert("", "end", iid=uuid, values=values)
             self.table.selection_set([uuid for uuid in self.page_names if uuid in self.selected])
-            if hasattr(self, "remove_box"):
-                self.remove_box.configure(values=list(self.columns))
-                self.remove.set(next(iter(self.columns), ""))
             self.prev.state(["disabled"] if self.offset == 0 else ["!disabled"])
             self.next.state(["disabled"] if self.offset + PLAYER_PAGE_SIZE >= self.total else ["!disabled"])
             self.page_notice()
@@ -204,9 +231,9 @@ class PlayerStatusDirectory(tk.Toplevel):
     def page_notice(self):
         start = self.offset + 1 if self.total else 0
         end = self.offset + len(self.page_names)
-        selection = f" · {len(self.selected)} selected" if self.can_manage and not self.select_player else ""
+        selection = (" · All players" if self.everyone.get() else f" · {len(self.selected)} selected") if self.history else ""
         self.notice.set(f"{start}–{end} / {self.total}{selection}"
-                        + (" · Update lvl_PlayerStatus to compare statistics." if not self.can_compare and not self.select_player else ""))
+                        + (" · Update lvl_PlayerStatus to compare statistics." if not self.can_compare and not self.select_player and not self.history else ""))
 
     def remember_selection(self, _event=None):
         if self.loading or not hasattr(self, "page_names"):
@@ -229,18 +256,31 @@ class PlayerStatusDirectory(tk.Toplevel):
             self.select_player(chosen[0])
             self.destroy()
 
+    def scope_changed(self):
+        if self.everyone.get():
+            self.clear_selection()
+        self.page_notice()
+
     def delete_selected(self):
         self.remember_selection()
-        if not self.selected:
+        everyone = self.everyone.get()
+        if not everyone and not self.selected:
             self.notice.set("Select one or more players first.")
             return
-        if len(self.selected) > PLAYER_PAGE_SIZE:
+        if not everyone and len(self.selected) > PLAYER_PAGE_SIZE:
             self.notice.set(f"Select up to {PLAYER_PAGE_SIZE} players per cleanup.")
             return
-        names = ", ".join(sorted(self.selected.values()))
-        if confirm_reset(self, f"Delete all recorded audit events for {names}? Player statistics will be kept."):
-            self.request({"action": "audit-delete", "players": list(self.selected)},
-                         lambda data: self.notice.set(f"Deleted {data['deleted']:,} audit events."))
+        names = "all players" if everyone else ", ".join(sorted(self.selected.values()))
+        kind = self.audit_type.get()
+        metric = self.audit_types[kind]
+        if everyone and not metric:
+            self.notice.set("Choose a specific event type to delete it for all players.")
+            return
+        if confirm_reset(self, f"Delete {kind.lower()} from the history of {names}? Player statistics will be kept."):
+            payload = {"action": "audit-delete", **({"all": True} if everyone else {"players": list(self.selected)})}
+            if metric:
+                payload["metric"] = metric
+            self.request(payload, lambda data: self.notice.set(f"Deleted {data['deleted']:,} audit events."))
 
     def settings(self):
         self.request({"action": "audit-policy"}, self.show_settings)

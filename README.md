@@ -8,9 +8,9 @@ Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Pur
 
 | Platform | Download |
 | --- | --- |
-| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.20.0-preview.1/Minecraft-Server-Finder.exe) |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.21.0-preview.1/Minecraft-Server-Finder.exe) |
 | Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.20.0-preview.1/Minecraft-Server-Finder-Android.apk) |
-| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.12.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
+| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.13.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
@@ -135,13 +135,15 @@ With Bridge 1.11.0, **Health** shows Paper's TPS and average tick time, Java hea
 
 **Server → Dimension access…** controls entry to each loaded world through portals, commands, and plugin teleports. Clear **Allow everyone to enter** to grant entry only to listed usernames, UUIDs, and effective LuckPerms groups. Leave a destination open to allow all players. World loading, respawning, and the server's own portal requirements remain governed by Minecraft.
 
-**Plugins → PlayerStatus** requires [PlayerStatus 0.1.0-finder.2](https://github.com/lvlahti/lvl_PlayerStatus/releases/tag/v0.1.0-finder.2) and Bridge 1.12.0 for the new player and log tools. Choose **Offline** to browse the server directory, or enter a username or UUID. The date filters use UTC days. **Switch server** opens the connection controls. Individual categories load on demand. **Live Status** refreshes while the selected player is online and the view is open. Item art comes from an installed Minecraft client or a selected client archive.
+**Plugins → PlayerStatus** requires [PlayerStatus 0.1.0-finder.3](https://github.com/lvlahti/lvl_PlayerStatus/releases/tag/v0.1.0-finder.3) and Bridge 1.13.0 for the new Windows player and log tools. Choose **Offline** to browse the server directory, or enter a username or UUID. The date filters use UTC days. **Switch server** opens the connection controls. Individual categories load on demand. **Live Status** refreshes while the selected player is online and the view is open. Item art comes from an installed Minecraft client or a selected client archive.
 
-**Compare Players** lists online and offline profiles with a shared date filter. Add up to 16 visible columns. For example, choose **Mining → Iron** to count normal and deepslate iron ore. Where the statistic has a breakdown, enter a specific resource ID such as `stone`. Results load 40 players at a time. Profiles with no recorded statistics show **No Data**.
+**Compare Players** lists online and offline profiles with a shared date filter. Windows supports up to 40 visible columns. Choose **All** in the statistic picker to add the entire category and right-click a statistic heading to delete a column. For example, choose **Mining → Iron** to count normal and deepslate iron ore. Where the statistic has a breakdown, enter a specific resource ID such as `stone`. Results load 40 players at a time. Profiles with no recorded statistics show **No Data**.
 
-To manage logs, set `player-status-audit: true` in Bridge's `config.yml` and restart the server. Select one or more rows in **Compare Players** and choose **Delete Selected Logs**. **Log Settings** sets the automatic interval and retention separately in days. **Clean Up Now** applies a one-time age cutoff to recorded events. These actions preserve accumulated statistics and player profiles.
+On Windows, open **Delete History** in PlayerStatus. Select one or several players and choose the event type. A specific event type can also be deleted for all players. **Player Kill** entries are recorded going forward by PlayerStatus 0.1.0-finder.3. **Log Settings** sets the automatic interval and retention separately in days. **Clean Up Now** applies a one-time age cutoff to recorded events. These actions preserve accumulated statistics and player profiles.
 
-To allow administrators using the Bridge operator password to view stored activity and exact coordinates, set `player-status-audit: true` in the Bridge config and restart the server. With the default disabled setting, the response omits those fields. This is separate from the plugin's in-game `lvlplayerstatus.audit` permission.
+To allow administrators using the Bridge operator password to view stored activity and exact coordinates, set `player-status-audit: true` in the Bridge config and restart the server. Fresh Bridge configurations enable audit management. Existing explicit settings are preserved. This is separate from the plugin's in-game `lvlplayerstatus.audit` permission.
+
+**Server → Rules** on Windows configures timed jail after a PvP kill and permanent jail after a configurable kill threshold. Pick each jail from EssentialsX. Permanent jail takes priority and its release is handled by EssentialsX. Bridge counts PvP kills while either rule is enabled and stores the count in each player's saved data. Both rules start disabled.
 
 Use **Default Game Mode** to change the Minecraft server's default. **Set Spawn** shows and updates the selected world's spawn. Beside **Set time**, click **Custom…** and enter a clock time such as `5:20 PM` for the selected world.
 

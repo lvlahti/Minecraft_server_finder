@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.21.0-preview.1
+
+- Windows PlayerStatus now opens **Delete History** separately from comparisons. Delete all event types for selected profiles or one recorded event type for selected profiles or all players.
+- Compare Players supports adding all metrics in a category and deleting an individual column from its heading's context menu.
+- **Server → Rules** configures timed PvP jail and permanent jail at a kill threshold through EssentialsX. Settings and counts persist on the server.
+- Fresh Bridge installations enable all feature switches. Existing configuration values are respected. This release adds Windows and server updates.
+
 ## v1.20.0-preview.1
 
 - Browse offline PlayerStatus profiles and load their saved statistics by UUID.

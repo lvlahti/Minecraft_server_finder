@@ -34,7 +34,7 @@ CONTAINERS = {
 }
 SESSIONS = {"playtime_ms": "Total Playtime", "active_ms": "Active Time", "afk_ms": "AFK Time",
             "joins": "Number of Joins", "longest_session_ms": "Longest Session", "worldentry": "World Entries"}
-HISTORY_LABELS = SECURITY | CONTAINERS | {"worldchange": "World Changes", "dimensionchange": "Dimension Changes"}
+HISTORY_LABELS = SECURITY | CONTAINERS | {"kill": "Player Kill", "worldchange": "World Changes", "dimensionchange": "Dimension Changes"}
 MOB_DETAILS = frozenset({"mobkill", "bosskill", "breed", "tame", "spawnermobkill", "naturalmobkill"})
 ORE_TYPES = {
     "diamond": "Diamond Ore", "iron": "Iron", "gold": "Gold", "copper": "Copper", "emerald": "Emerald",
@@ -56,7 +56,7 @@ CATEGORIES = {
         "spawnermobkill": "Spawner Mob Kills", "naturalmobkill": "Non-spawner Mob Kills",
     }, {"mobkill": "Mobs by type", "bosskill": "Bosses by type", "deathcause": "Death causes",
         "spawnermobkill": "Spawner mobs", "naturalmobkill": "Non-spawner mobs"},
-        notice="Non-spawner means the plugin did not tag the mob as spawned. Accuracy is approximate across date boundaries."),
+        history=("kill",), notice="Non-spawner means the plugin did not tag the mob as spawned. Accuracy is approximate across date boundaries."),
     "Mining": Category({"mine": "Total Ores Mined", "naturalore": "Natural / Unmarked Ores Mined", "diamonds": "Unmarked Diamond Ore",
                         "diamonddrops": "Diamond Drops"},
                        {"mine": "Ores by type", "naturalore": "Unmarked ores by type"},

@@ -73,6 +73,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private LoginTeleport loginTeleport;
     private PlayerStatusAccess playerStatus;
     private DimensionAccess dimensions;
+    private PvpJailRules pvpRules;
     private LuckPermsAccess luckPerms;
     private boolean luckPermsAdmin;
     private boolean inventoryRead;
@@ -123,9 +124,16 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             metadata = new PlayerMetadata(this, directory, authMeReader, luckPerms);
             essentials = EssentialsAccess.detect(plugins.getPlugin("Essentials"), plugins.getPlugin("EssentialsSpawn"));
             playerStatus = new PlayerStatusAccess(plugins.getPlugin("lvl_PlayerStatus"),
-                    getConfig().getBoolean("player-status-audit", false));
+                    getConfig().getBoolean("player-status-audit", true));
             pluginControls = new PluginControls(getServer(), directory, authMe, essentials, serverSettings,
                     moderation ? this::moderate : null);
+            if (serverSettings && essentials != null && essentials.ruleJailsAvailable()) {
+                try {
+                    pvpRules = new PvpJailRules(this, essentials, base.resolve("pvp-jail-rules.json"));
+                } catch (IOException | RuntimeException error) {
+                    getLogger().warning("PvP jail rules could not read pvp-jail-rules.json.");
+                }
+            }
             if (serverSettings) {
                 profile = new ServerProfile(getServer(), base);
                 plugins.registerEvents(profile, this);
@@ -195,6 +203,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                                 if (dimensions == null) throw new BridgeHttp.Failure(403);
                                 return dimensions.execute(action);
                             }
+                            if (name.equals("pvp-rules-read") || name.equals("pvp-rules-write")) {
+                                if (pvpRules == null) throw new BridgeHttp.Failure(403);
+                                return pvpRules.execute(action);
+                            }
                             return pluginControls.execute(action);
                         });
                     },
@@ -202,6 +214,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     luckPermsAdmin ? this::luckPermsAction : null,
                     this::playerStatusAction));
             plugins.registerEvents(this, this);
+            if (pvpRules != null) plugins.registerEvents(pvpRules, this);
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
             if (authMeAdmin && authMePlugin != null && authMe == null) {
                 getLogger().warning("AuthMe administration is unavailable. Check that AuthMeReloaded is enabled and supports the v3 API.");

@@ -11,7 +11,6 @@ server-settings: true
 authme-admin: true
 # Allow managing LuckPerms groups, player roles, and permissions.
 luckperms-admin: true
-# Allow authenticated operators to read PlayerStatus history and exact player coordinates.
 # Allows authenticated operators to read and manage PlayerStatus audit history.
-player-status-audit: false
+player-status-audit: true
 check-updates: true
