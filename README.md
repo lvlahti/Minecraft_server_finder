@@ -4,16 +4,13 @@ Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style
 
 ## Download and run
 
-The latest release contains the Windows app, Android app, and both Minecraft Finder Bridge builds. [Latest release](https://github.com/lvlahti/Minecraft_server_finder/releases/latest)
+Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Purpur 26.3 from GitHub Releases. [Releases](https://github.com/lvlahti/Minecraft_server_finder/releases)
 
 | Platform | Download |
 | --- | --- |
 | Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Server-Finder.exe) |
 | Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Server-Finder-Android.apk) |
 | Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge-Paper-26.3.jar) |
-| Paper or Spigot 1.21.11 (Java 21) | [Minecraft-Finder-Bridge.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge.jar) |
-
-[Windows preview v1.15.0-preview.1](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.15.0-preview.1) includes in-app updates and both Bridge 1.7.0 builds.
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
@@ -88,14 +85,14 @@ Open **Operator Panel** at startup or under **Tools** in Finder. The panel conne
 For **Paper or Purpur 26.3**, build the bridge with JDK 25 and Maven 3.9 from the repository root. Use the resulting `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar` with your Java 25 server.
 
 ```powershell
-mvn -f operator-bridge/pom.xml -Ppaper-26-3 clean package
+mvn -f operator-bridge/pom.xml clean package
 ```
 
-For **Paper or Spigot 1.21.11**, build `operator-bridge/target/Minecraft-Finder-Bridge.jar` with JDK 21.
+The Bridge targets Paper/Purpur 26.3 with Java 25. The output is `operator-bridge/target/Minecraft-Finder-Bridge-Paper-26.3.jar`.
 
 Use `/finderbridge help` for Bridge commands and `/finderbridge check-update` to check for a new Bridge JAR on GitHub. The manual check requires `finderbridge.update`, granted to operators by default. The Bridge checks at startup unless `check-updates: false` is set in its `config.yml`. The check only reports available versions. Both JARs are attached to the [Bridge release](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/bridge-v1.8.0).
 
-On Paper or Purpur 26.3, install TimeLimit 1.4.0 and Bridge 1.10.0 on the same server. **Plugins → TimeLimit** has forms for quotas, refills, weekdays, time ranges, dates and messages. Check an open day and use **Hours…** to set one or more ranges. With no custom ranges, a checked day is open all day. Weekly overnight ranges can continue into the following day. Date exceptions accept Gregorian and Solar Hijri input and override the whole local date. **Save & Apply** validates the settings before writing.
+On Paper or Purpur 26.3, install Bridge and [TimeLimit from its own Releases page](https://github.com/lvlahti/lvl_timelimit/releases) on the same server. **Plugins → TimeLimit** has forms for quotas, refills, weekdays, time ranges, dates and messages. Check an open day and use **Hours…** to set one or more ranges. With no custom ranges, a checked day is open all day. Weekly overnight ranges can continue into the following day. Date exceptions accept Gregorian and Solar Hijri input and override the whole local date. **Quota & refill → Exempt players** lets you add usernames and remove selected entries. **Save & Apply** validates the settings before writing.
 
 **Player balance** starts with **All**, **Online**, and **Offline**, followed by individual usernames. **Unlimited** pauses the quota. Only a username listed as **Exempt** can also skip TimeLimit's scheduled hours. The unlimited-for-everyone switch applies to future joins until switched off.
 
@@ -131,6 +128,10 @@ For **Kick** and **Ban**, write the reason, select text, and click a color swatc
 Right-click the main **Players** tab header for actions on all online players. The panel gets a fresh roster for group commands and reports applied and skipped players. Players who leave before their action are skipped. For teleport to a player, the destination is excluded. The inventory browser opens one online player's inventory at a time. Group attributes show one sample set of values and apply the selected base value or each player's default to the group.
 
 **Server** shows the current tick rate and frozen state. Choose a world for PvP, weather, difficulty, time presets, and keep inventory. Tick controls apply to the server and the world controls apply to the chosen world. Settings use the server API's runtime state and persistence.
+
+With Bridge 1.11.0, **Health** shows Paper's TPS and average tick time, Java heap usage, free disk space on the world volume, and recent tagged plugin warnings and errors from the server log. The table shows plugin, level, and time. The tab reads live measurements while open.
+
+**Server → Teleport after login…** sets a server-wide destination or overrides it for individual usernames. Choose **Last position**, **Home**, **Custom coordinates**, or **Warp**. Home and Warp use EssentialsX. **Use server default** removes an individual override. If an assigned destination is unavailable, the player remains at their normal position. With AuthMe, teleport waits until successful authentication. Players jailed through EssentialsX stay in jail.
 
 Use **Default Game Mode** to change the Minecraft server's default. **Set Spawn** shows and updates the selected world's spawn. Beside **Set time**, click **Custom…** and enter a clock time such as `5:20 PM` for the selected world.
 

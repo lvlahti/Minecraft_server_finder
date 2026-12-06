@@ -10,6 +10,8 @@ from tkinter import filedialog, font, ttk
 
 from PIL import Image, ImageTk
 
+from .images import default_icon
+from .item_icons import ItemIcons
 from .minecraft_window import when_finished
 from .moderation_text import COLORS, reason_runs
 from .operator_bridge import BridgeError, request_json
@@ -32,12 +34,15 @@ def profile_request(connection, change=None):
         motd, icon, revision = (reply[key] for key in ("motd", "icon", "revision"))
         if not isinstance(motd, str) or not isinstance(icon, str) or not isinstance(revision, str):
             raise ValueError
+    except (ValueError, KeyError) as error:
+        raise BridgeError("The bridge returned an invalid server profile.") from error
+    try:
         png = base64.b64decode(icon, validate=True)
         if png:
             png_image(png)
-        return Profile(motd, png, revision)
-    except (OSError, ValueError, KeyError) as error:
-        raise BridgeError("The bridge returned an invalid server profile.") from error
+    except (OSError, ValueError, Image.DecompressionBombError):
+        png = b""
+    return Profile(motd, png, revision)
 
 
 def png_image(raw):
@@ -78,8 +83,8 @@ class ProfileEditor:
         self.show_icon()
 
     def show_icon(self):
-        self.photo = ImageTk.PhotoImage(png_image(self.png), master=self.window) if self.png else None
-        self.icon.configure(image=self.photo or "", text="" if self.photo else "No icon")
+        self.photo = ImageTk.PhotoImage(png_image(self.png) if self.png else self.card.placeholder, master=self.window)
+        self.icon.configure(image=self.photo)
 
     def choose(self):
         path = filedialog.askopenfilename(parent=self.window, filetypes=(("PNG image", "*.png"),))
@@ -125,10 +130,14 @@ class ProfileEditor:
 
 
 class ServerProfileCard:
-    def __init__(self, parent, io):
+    def __init__(self, parent, io, game_directory):
         self.io = io
+        self.game_directory = game_directory
         self.connection = self.editor = self.profile = self.photo = None
         self.pending = False
+        self.supported = self.healthy = False
+        self.error = ""
+        self.placeholder = default_icon()
         self.fonts = {}
         self.frame = ttk.Frame(parent, padding=5, relief="groove", borderwidth=2)
         self.frame.columnconfigure(1, weight=1)
@@ -142,32 +151,44 @@ class ServerProfileCard:
         self.edit = ttk.Button(self.frame, text="Edit Profile…", command=self.open, state="disabled")
         self.edit.grid(row=1, column=2, sticky="e", pady=(3, 0))
 
-    def connected(self, connection, supported):
+    def connected(self, connection, supported, version):
         self.connection = connection
         self.profile = None
+        self.error = ""
+        self.supported = supported
+        self.healthy = True
+        self.placeholder = ItemIcons(self.game_directory, version).server_placeholder() or default_icon()
         self.render()
         if supported:
             self.submit(None)
         else:
-            self.status.configure(text="Connected · Profile requires newer Bridge")
+            self.status.configure(text="Profile editing needs a compatible Bridge with server-settings enabled.")
 
     def disconnected(self):
         if self.editor is not None and self.editor.window.winfo_exists():
             self.editor.window.destroy()
         self.editor = self.connection = self.profile = None
         self.pending = False
+        self.supported = self.healthy = False
+        self.error = ""
         self.status.configure(text="Disconnected")
         self.render()
 
     def live(self, healthy, players, maximum):
         if self.connection is not None:
+            self.healthy = healthy
             state = "Connected" if healthy else "Connection interrupted"
-            self.status.configure(text=f"{state}   {players}/{maximum}")
-            self.edit.configure(state="normal" if healthy and self.profile and not self.pending else "disabled")
+            hint = self.error or ("" if self.supported else "Profile unavailable · Check Bridge and server-settings")
+            self.status.configure(text=hint or f"{state}   {players}/{maximum}")
+            self.update_edit()
+
+    def update_edit(self):
+        self.edit.configure(state="normal" if self.supported and self.healthy and not self.pending else "disabled")
 
     def render(self):
-        self.photo = ImageTk.PhotoImage(png_image(self.profile.png), master=self.frame) if self.profile and self.profile.png else None
-        self.icon.configure(image=self.photo or "")
+        image = png_image(self.profile.png) if self.profile and self.profile.png else self.placeholder
+        self.photo = ImageTk.PhotoImage(image, master=self.frame)
+        self.icon.configure(image=self.photo)
         self.motd.configure(state="normal")
         self.motd.delete("1.0", "end")
         for text, style in reason_runs(self.profile.motd if self.profile else ""):
@@ -180,12 +201,12 @@ class ServerProfileCard:
                 self.motd.tag_configure(style, font=face, foreground=COLORS.get(style[:1], ("", "white"))[1])
             self.motd.insert("end", text, (style,) if style else ())
         self.motd.configure(state="disabled")
-        self.edit.configure(state="normal" if self.profile and not self.pending else "disabled")
+        self.update_edit()
 
     def open(self):
         if self.editor and self.editor.window.winfo_exists():
             self.editor.window.lift()
-        elif self.profile and self.connection and not self.pending:
+        elif self.connection and self.supported and not self.pending:
             self.submit(None, self.open_loaded)
 
     def open_loaded(self, error):
@@ -212,10 +233,11 @@ class ServerProfileCard:
         error = None
         try:
             self.profile = task.result()
+            self.error = ""
         except (BridgeError, SSHError) as failure:
-            error = str(failure)
+            error = self.error = str(failure)
             if receive is None:
-                self.status.configure(text="Server profile unavailable")
+                self.status.configure(text=error)
         self.render()
         if receive:
             receive(error)

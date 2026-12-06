@@ -26,13 +26,16 @@ final class ServerProfile implements Listener {
     private volatile Profile override;
     private record Profile(String motd, String png, CachedServerIcon icon, String revision) {}
 
-    ServerProfile(Server server, Path directory) throws Exception {
+    ServerProfile(Server server, Path directory) {
         this.server = server;
         file = directory.resolve("server-profile.json");
-        if (Files.exists(file)) {
+        try {
+            if (!Files.exists(file)) return;
             if (Files.size(file) > 224 * 1024) throw new IOException("Server profile is too large");
             var data = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
             override = profile(data.get("motd").getAsString(), data.get("icon").getAsString());
+        } catch (Exception failed) {
+            server.getLogger().warning("Finder Bridge could not load server-profile.json. The server defaults can be edited in the panel.");
         }
     }
 

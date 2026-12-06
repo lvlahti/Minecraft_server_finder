@@ -5,14 +5,26 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>io.github.lvlahti</groupId>
     <artifactId>Minecraft-Finder-Bridge</artifactId>
-    <version>1.10.0</version>
+    <version>1.11.0</version>
     <properties>
-        <maven.compiler.release>21</maven.compiler.release>
+        <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <bridge.api-version>1.21.11</bridge.api-version>
-        <bridge.jar-name>Minecraft-Finder-Bridge</bridge.jar-name>
+        <bridge.api-version>26.3</bridge.api-version>
+        <bridge.jar-name>Minecraft-Finder-Bridge-Paper-26.3</bridge.jar-name>
     </properties>
+    <repositories>
+        <repository>
+            <id>papermc</id>
+            <url>https://repo.papermc.io/repository/maven-public/</url>
+        </repository>
+    </repositories>
     <dependencies>
+        <dependency>
+            <groupId>io.papermc.paper</groupId>
+            <artifactId>paper-api</artifactId>
+            <version>26.3.build.272-stable</version>
+            <scope>provided</scope>
+        </dependency>
         <dependency>
             <groupId>net.luckperms</groupId>
             <artifactId>api</artifactId>
@@ -47,51 +59,4 @@
             </plugin>
         </plugins>
     </build>
-    <profiles>
-        <profile>
-            <id>spigot-1.21.11</id>
-            <activation>
-                <activeByDefault>true</activeByDefault>
-            </activation>
-            <repositories>
-                <repository>
-                    <id>spigot-snapshots</id>
-                    <url>https://hub.spigotmc.org/nexus/content/repositories/snapshots/</url>
-                    <releases>
-                        <enabled>false</enabled>
-                    </releases>
-                </repository>
-            </repositories>
-            <dependencies>
-                <dependency>
-                    <groupId>org.spigotmc</groupId>
-                    <artifactId>spigot-api</artifactId>
-                    <version>1.21.11-R0.1-SNAPSHOT</version>
-                    <scope>provided</scope>
-                </dependency>
-            </dependencies>
-        </profile>
-        <profile>
-            <id>paper-26-3</id>
-            <properties>
-                <maven.compiler.release>25</maven.compiler.release>
-                <bridge.api-version>26.3</bridge.api-version>
-                <bridge.jar-name>Minecraft-Finder-Bridge-Paper-26.3</bridge.jar-name>
-            </properties>
-            <repositories>
-                <repository>
-                    <id>papermc</id>
-                    <url>https://repo.papermc.io/repository/maven-public/</url>
-                </repository>
-            </repositories>
-            <dependencies>
-                <dependency>
-                    <groupId>io.papermc.paper</groupId>
-                    <artifactId>paper-api</artifactId>
-                    <version>26.3.build.272-stable</version>
-                    <scope>provided</scope>
-                </dependency>
-            </dependencies>
-        </profile>
-    </profiles>
 </project>

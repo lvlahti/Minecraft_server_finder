@@ -172,10 +172,27 @@ function quotaForm(fieldsData) {
     const amount = field("Refill minutes", fieldsData["refill.minutes"], "number");
     const checkUpdates = check("Check for updates at startup", fieldsData["check-updates"]);
     const everyone = check("Unlimited for everyone", fieldsData["unlimited-for-all"]);
-    const exempt = field("Exempt usernames (comma separated)", (fieldsData["exempt-players"] || []).join(", "));
+    const name = field("Minecraft username");
+    const exempt = new Map((fieldsData["exempt-players"] || []).map(x => [x.toLowerCase(), x]));
+    const exemptRows = node("div");
+    function renderExempt() {
+        exemptRows.replaceChildren(makeTable(["Exempt players", "Action"], [...exempt].map(([key, username]) =>
+            [username, button("Remove", () => { exempt.delete(key); renderExempt(); })])));
+    }
+    const access = section("Exempt players", body(node("p", "These players have unlimited playtime and can join outside scheduled hours."),
+        group(name.label, button("Add", () => {
+            const username = name.input.value.trim();
+            if (!/^[a-zA-Z0-9_]{1,16}$/.test(username)) throw new Error("Enter a valid Minecraft username.");
+            const key = username.toLowerCase();
+            if (exempt.has(key)) throw new Error("This player is already on the list.");
+            exempt.set(key, username);
+            name.input.value = "";
+            renderExempt();
+        })), exemptRows));
+    renderExempt();
     const modern = "unlimited-for-all" in fieldsData;
     return {view: body(fields(quota, warning, mode, day, time, amount), checkUpdates.label,
-        ...(modern ? [everyone.label, exempt.label] : [])), read: () => {
+        ...(modern ? [everyone.label, access] : [])), read: () => {
         const warnings = warning.input.value.split(",").map(x => x.trim()).filter(Boolean).map(Number);
         const values = [quota, amount].map(x => Number(x.input.value));
         if (values.some(n => !Number.isSafeInteger(n) || n < 0) || warnings.some(n => !Number.isSafeInteger(n) || n <= 0)) {
@@ -184,7 +201,7 @@ function quotaForm(fieldsData) {
         return {"default-time": values[0], "warning-minutes": warnings, "check-updates": checkUpdates.input.checked,
             "refill.mode": mode.input.value, "refill.day": day.input.value, "refill.time": time.input.value, "refill.minutes": values[1],
             ...(modern ? {"unlimited-for-all": everyone.input.checked,
-                "exempt-players": exempt.input.value.split(",").map(x => x.trim()).filter(Boolean)} : {})};
+                "exempt-players": [...exempt.values()]} : {})};
     }};
 }
 
@@ -430,9 +447,9 @@ async function authAccounts(host, roster) {
     await read();
 }
 
-function locationFields(roster) {
-    const world = choices("World", roster.worlds.map(entry => [entry.uuid, entry.name]));
-    const point = ["X", "Y", "Z"].map(axis => field(axis, "", "number"));
+function locationFields(roster, initial = {}) {
+    const world = choices("World", roster.worlds.map(entry => [entry.uuid, entry.name]), initial.world);
+    const point = ["X", "Y", "Z"].map(axis => field(axis, initial[axis.toLowerCase()] ?? "", "number"));
     for (const input of point) input.input.step = "any";
     function read() {
         if (!world.input.value || point.some(p => !p.input.value || !Number.isFinite(Number(p.input.value)))) {
@@ -442,6 +459,110 @@ function locationFields(roster) {
         return {world: world.input.value, x, y, z};
     }
     return {controls: fields(world, ...point), read};
+}
+
+function renderHealth(host, active) {
+    const metrics = node("div");
+    const recent = node("div");
+    const note = node("p", "Reading server health…");
+    const refresh = button("Refresh", read);
+    const panel = section("Server health", body(metrics, group(refresh, note), recent));
+    host.replaceChildren(panel);
+    let pending = false;
+    let timer;
+    async function read() {
+        clearTimeout(timer);
+        if (pending || !active() || !panel.isConnected) return;
+        pending = true;
+        refresh.disabled = true;
+        try {
+            const data = await op("health");
+            if (!active() || !panel.isConnected) return;
+            const tps = data.tps.map(value => value.toFixed(2)).join(" / ");
+            const size = (value, units) => (value / (units === "GiB" ? 1073741824 : 1048576)).toFixed(1) + " " + units;
+            metrics.replaceChildren(makeTable(["Measurement", "Value"], [
+                ["TPS (1 / 5 / 15 min)", tps || "Unavailable"],
+                ["Average tick time", data.mspt == null ? "Unavailable" : data.mspt.toFixed(2) + " ms"],
+                ["Java heap", size(data.heapUsed, "MiB") + " / " + size(data.heapMax, "MiB")],
+                ["World disk", data.diskAvailable == null || data.diskTotal == null ? "Unavailable"
+                    : size(data.diskAvailable, "GiB") + " free / " + size(data.diskTotal, "GiB")],
+            ]));
+            const events = data.pluginEvents;
+            recent.replaceChildren(section("Recent plugin warnings and errors", events?.length ?
+                makeTable(["Server time", "Level", "Plugin"], events.map(event => [event.time, event.level, event.plugin])) :
+                body(node("p", events ? "No plugin warnings or errors in the latest log excerpt." : "Plugin log unavailable."))));
+            note.textContent = "Updated " + data.serverTime;
+        } catch (error) {
+            if (active() && panel.isConnected) note.textContent = error.message;
+        } finally {
+            pending = false;
+            refresh.disabled = false;
+            if (active() && panel.isConnected) timer = setTimeout(read, 5000);
+        }
+    }
+    read();
+}
+
+async function loginTeleportView(roster) {
+    let data = await op("login-teleport", {action: "login-teleport-read"});
+    const labels = {last: "Last position", home: "Home", custom: "Custom coordinates", warp: "Warp", inherit: "Use server default"};
+    const known = choices("Choose player", []);
+    const name = field("Or type a Minecraft username");
+    const controls = node("div");
+    const note = node("p", data.authMeWarning
+        ? "AuthMe login event unavailable. Only players already authenticated on join can be moved." : "");
+    const saveStatus = node("p");
+    const keys = () => [...new Set([...Object.keys(data.rules), ...roster.players.map(player => player.name.toLowerCase())])]
+        .filter(key => key !== "*").sort();
+
+    function updatePlayers(selection) {
+        known.input.replaceChildren(...[["*", "Server default"], ...keys().map(key => [key, key])]
+            .map(([value, label]) => {
+                const option = node("option", label);
+                option.value = value;
+                return option;
+            }));
+        known.input.value = selection;
+    }
+
+    function load() {
+        const key = name.input.value.trim().toLowerCase() || known.input.value;
+        const rule = Object.hasOwn(data.rules, key) ? data.rules[key] : {};
+        const warps = (data.warps || []).map(warp => [warp.name, warp.name]);
+        const current = rule.mode || (key === "*" ? "last" : "inherit");
+        const available = ["last", "custom", ...(data.essentials ? ["home"] : []),
+            ...(warps.length ? ["warp"] : []), ...(key === "*" ? [] : ["inherit"])];
+        const mode = choices("Destination", [...new Set([...available, current])].map(code => [code, labels[code]]), current);
+        const warp = choices("Warp", warps, rule.warp);
+        const point = locationFields(roster, rule);
+        const save = button("Save", async () => {
+            if (key !== "*" && !/^[a-z0-9_]{1,16}$/.test(key)) throw new Error("Enter a valid Minecraft username.");
+            const value = mode.input.value;
+            const extra = value === "custom" ? point.read() : value === "warp" ? {warp: warp.input.value} : {};
+            save.disabled = true;
+            try {
+                data = await op("login-teleport", {action: "login-teleport-write", target: key, mode: value, ...extra});
+                updatePlayers(Object.hasOwn(data.rules, key) ? key : "*");
+                name.input.value = "";
+                saveStatus.textContent = "Saved.";
+                load();
+            } finally {
+                save.disabled = false;
+            }
+        });
+        const update = () => {
+            warp.label.hidden = mode.input.value !== "warp";
+            point.controls.hidden = mode.input.value !== "custom";
+        };
+        mode.input.addEventListener("change", update);
+        controls.replaceChildren(mode.label, warp.label, point.controls, save);
+        update();
+    }
+    known.input.addEventListener("change", () => { name.input.value = ""; saveStatus.textContent = ""; load(); });
+    name.input.addEventListener("input", () => { saveStatus.textContent = ""; load(); });
+    updatePlayers("*");
+    load();
+    dialog("Teleport after login", body(fields(known, name), controls, note, saveStatus));
 }
 
 async function essentialLocations(roster) {

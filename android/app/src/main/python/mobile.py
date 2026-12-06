@@ -19,6 +19,7 @@ from finder import operator_tools as tools
 from finder.updates import UpdateError
 from finder.moderation_text import FormattedReason
 from finder.inspection import check_java_query, check_status
+from finder.images import default_icon
 from finder.item_icons import ItemIcons
 from finder.library import ServerLibrary, ServerNotes
 from finder.minecraft import (
@@ -299,7 +300,7 @@ class Operator:
                   "bridge": login.bridge_port, "method": login.method, "key": login.key_file}
         values = [profile for profile in self.profiles() if profile["identity"] != identity]
         self.write_profiles([record, *values])
-        return {"profile": record, "roster": roster}
+        return {"profile": record, "roster": roster, "placeholder": png(default_icon())}
 
     def disconnect(self):
         if self.connection:
@@ -321,7 +322,13 @@ class Operator:
                 reply = bridge.request_json(connection, path, 224 * 1024, args)
                 if "error" in reply:
                     raise ValueError(str(reply["error"]))
+                if action == "profile":
+                    reply["placeholder"] = png(self.artwork.server_placeholder() if self.artwork else None) or png(default_icon())
                 return reply
+            case "health":
+                return bridge.request_json(connection, "/v1/server-health", 16 * 1024, {"action": "server-health"})
+            case "login-teleport":
+                return bridge.request_json(connection, "/v1/login-teleport", 512 * 1024, args)
             case "plugin":
                 key = args.get("action")
                 if key not in ("overview", "authme-settings", "essentials-settings", "authme-accounts",

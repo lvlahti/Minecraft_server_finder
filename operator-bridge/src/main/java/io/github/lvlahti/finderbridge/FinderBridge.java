@@ -70,6 +70,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private WorldEntities entities;
     private PluginControls pluginControls;
     private ServerProfile profile;
+    private LoginTeleport loginTeleport;
     private LuckPermsAccess luckPerms;
     private boolean luckPermsAdmin;
     private boolean inventoryRead;
@@ -122,11 +123,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             pluginControls = new PluginControls(getServer(), directory, authMe, essentials, serverSettings,
                     moderation ? this::moderate : null);
             if (serverSettings) {
+                profile = new ServerProfile(getServer(), base);
+                plugins.registerEvents(profile, this);
                 try {
-                    profile = new ServerProfile(getServer(), base);
-                    plugins.registerEvents(profile, this);
-                } catch (Exception error) {
-                    getLogger().warning("The server profile could not be loaded. Check server-profile.json.");
+                    loginTeleport = new LoginTeleport(this, authMePlugin, authMeReader, essentials,
+                            base.resolve("login-teleport.json"));
+                    loginTeleport.registerAuthentication();
+                } catch (IOException | RuntimeException error) {
+                    getLogger().warning("Post-login teleport could not read login-teleport.json.");
                 }
             }
             if (serverSettings) {
@@ -154,14 +158,32 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     playerManagement ? action -> onServer(() -> archive(action)) : null,
                     essentials != null ? action -> onServer(() -> essentialsAction(action)) : null,
                     entities != null ? action -> onServer(() -> entities.execute(action)) : null,
-                    action -> onServer(() -> {
+                    action -> {
                         String name = BridgeHttp.text(action, "action", 24);
-                        if (name.equals("profile-read") || name.equals("profile-save")) {
-                            if (profile == null) throw new BridgeHttp.Failure(403);
-                            return profile.execute(action);
+                        if (name.equals("server-health")) {
+                            if (!serverSettings) throw new BridgeHttp.Failure(403);
+                            var result = onServer(() -> ServerHealth.sample(getServer()));
+                            Set<String> names = onServer(() -> {
+                                var installed = new HashSet<String>();
+                                for (var item : plugins.getPlugins()) installed.add(item.getName());
+                                return installed;
+                            });
+                            ServerHealth.addStorage(result, getServer().getWorldContainer().toPath(),
+                                    java.nio.file.Path.of("logs", "latest.log"), names);
+                            return result;
                         }
-                        return pluginControls.execute(action);
-                    }),
+                        return onServer(() -> {
+                            if (name.equals("profile-read") || name.equals("profile-save")) {
+                                if (profile == null) throw new BridgeHttp.Failure(403);
+                                return profile.execute(action);
+                            }
+                            if (name.equals("login-teleport-read") || name.equals("login-teleport-write")) {
+                                if (loginTeleport == null) throw new BridgeHttp.Failure(403);
+                                return loginTeleport.execute(action);
+                            }
+                            return pluginControls.execute(action);
+                        });
+                    },
                     inventoryWrite ? (id, action) -> onServer(() -> clearInventory(id, action)) : null,
                     luckPermsAdmin ? this::luckPermsAction : null));
             plugins.registerEvents(this, this);
@@ -232,6 +254,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     public void onJoin(PlayerJoinEvent event) {
         directory.joined(event.getPlayer());
         metadata.invalidate();
+        if (loginTeleport != null) loginTeleport.queue(event.getPlayer());
     }
 
     @EventHandler
@@ -239,6 +262,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         directory.remember(event.getPlayer());
         inventories.remove(event.getPlayer().getUniqueId());
         frozenPlayers.remove(event.getPlayer().getUniqueId());
+        if (loginTeleport != null) loginTeleport.quit(event.getPlayer());
     }
 
     @EventHandler(ignoreCancelled = true)

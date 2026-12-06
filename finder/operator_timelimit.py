@@ -230,7 +230,6 @@ class QuotaForm(ttk.Frame):
         self.warning = tk.StringVar(self, ", ".join(map(str, fields["warning-minutes"])))
         self.access_supported = "unlimited-for-all" in fields
         self.everyone = tk.BooleanVar(self, fields.get("unlimited-for-all", False))
-        self.exempt = tk.StringVar(self, ", ".join(fields.get("exempt-players", [])))
         ttk.Label(self, text="Initial quota (minutes)").grid(row=0, column=0, sticky="w")
         ttk.Spinbox(self, from_=0, to=1440, textvariable=self.default, width=10).grid(row=0, column=1, sticky="w")
         ttk.Label(self, text="Warn at (minutes remaining)").grid(row=1, column=0, sticky="w")
@@ -256,11 +255,39 @@ class QuotaForm(ttk.Frame):
             access = ttk.LabelFrame(self, text="Time access", padding=6)
             access.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(3, 0))
             ttk.Checkbutton(access, text="Unlimited playtime for everyone", variable=self.everyone).grid(
-                row=0, column=0, columnspan=2, sticky="w")
-            ttk.Label(access, text="Exempt usernames").grid(row=1, column=0, sticky="w", padx=(0, 6))
-            ttk.Entry(access, textvariable=self.exempt, width=32).grid(row=1, column=1, sticky="ew")
-            ttk.Label(access, text="Separate names with commas. Exempt players can join outside scheduled hours.",
-                      wraplength=425).grid(row=2, column=0, columnspan=2, sticky="w")
+                row=0, column=0, columnspan=3, sticky="w")
+            ttk.Label(access, text="Exempt players").grid(row=1, column=0, sticky="w")
+            name = ttk.Entry(access, width=22)
+            name.grid(row=2, column=0, sticky="ew", padx=(0, 5))
+            self.exempt = tk.Listbox(access, height=4, exportselection=False)
+            self.exempt.grid(row=3, column=0, columnspan=3, sticky="ew", pady=4)
+            for player in fields.get("exempt-players", []):
+                self.exempt.insert("end", player)
+            note = tk.StringVar(access, "Exempt players have unlimited playtime and can join outside scheduled hours.")
+            ttk.Label(access, textvariable=note, wraplength=425).grid(row=4, column=0, columnspan=3, sticky="w")
+
+            def add(_event=None):
+                username = name.get().strip()
+                if not re.fullmatch(r"[A-Za-z0-9_]{1,16}", username):
+                    note.set("Enter a Minecraft username (1–16 letters, numbers, or underscores).")
+                    return "break"
+                if username.lower() in {entry.lower() for entry in self.exempt.get(0, "end")}:
+                    note.set("This player is already on the list.")
+                    return "break"
+                self.exempt.insert("end", username)
+                self.exempt.see("end")
+                name.delete(0, "end")
+                note.set("Use Save & Apply to update the server.")
+                return "break"
+
+            def remove():
+                if selection := self.exempt.curselection():
+                    self.exempt.delete(selection[0])
+                    note.set("Use Save & Apply to update the server.")
+
+            ttk.Button(access, text="Add", command=add).grid(row=2, column=1, padx=(0, 4))
+            ttk.Button(access, text="Remove selected", command=remove).grid(row=2, column=2)
+            name.bind("<Return>", add)
 
     def controls(self, _event=None):
         self.day_box.config(state="readonly" if self.mode.get() == "Weekly" else "disabled")
@@ -279,7 +306,7 @@ class QuotaForm(ttk.Frame):
                   "refill.time": old_clock if old_clock.startswith(clock) else clock, "refill.minutes": amount}
         if self.access_supported:
             values["unlimited-for-all"] = self.everyone.get()
-            values["exempt-players"] = [name.strip() for name in self.exempt.get().split(",") if name.strip()]
+            values["exempt-players"] = list(self.exempt.get(0, "end"))
         return values
 
 

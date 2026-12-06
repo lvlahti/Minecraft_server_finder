@@ -66,6 +66,14 @@ final class AuthMeAccess {
         return plugin.isEnabled();
     }
 
+    boolean isAuthenticated(Player player) {
+        try {
+            return Boolean.TRUE.equals(authenticated.invoke(api, player));
+        } catch (ReflectiveOperationException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     Plugin plugin() {
         return plugin;
     }

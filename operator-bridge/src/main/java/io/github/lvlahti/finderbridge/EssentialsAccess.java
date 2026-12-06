@@ -110,6 +110,11 @@ final class EssentialsAccess {
         return enabled() && jailAdmin != null;
     }
 
+    boolean jailed(UUID id) {
+        var account = call(userById, plugin, id);
+        return account != null && Boolean.TRUE.equals(call(isJailed, account));
+    }
+
     JsonObject locations() {
         JsonObject result = new JsonObject();
         result.addProperty("protocol", 1);

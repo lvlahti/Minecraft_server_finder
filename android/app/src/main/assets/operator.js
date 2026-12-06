@@ -48,7 +48,7 @@ function showOperator(screen) {
     form.append(section("SSH Connection", body(profilesBox.label, fields(host, user, password, operator),
         advanced, group(remember.label, connect, button("Forget server", forget)))));
     const tabs = group(button("Disconnect", disconnect),
-        ...["Online", "Offline", "Bans", "Server", "Plugins"].map(name => button(name, () => {
+        ...["Online", "Offline", "Bans", "Server", "Health", "Plugins"].map(name => button(name, () => {
             tab = name;
             offset = 0;
             redraw();
@@ -144,12 +144,8 @@ function showOperator(screen) {
             form.hidden = true;
             panel.hidden = false;
             status(secure ? "Connected via SSH" : "Connected via SSH. Android could not save the SSH credential.");
-            if (roster.server_profile) {
-                const session = connections;
-                op("profile", {action: "profile-read"}).then(data => {
-                    if (session === connections && active) renderProfile(data);
-                }).catch(error => { if (active && session === connections) status(error.message); });
-            }
+            renderProfile({motd: "", placeholder: result.placeholder});
+            if (roster.server_profile) readProfile();
             redraw();
         } finally {
             connect.disabled = false;
@@ -192,6 +188,10 @@ function showOperator(screen) {
                 data = roster.moderation ? await op("bans") : null;
             } else if (view === "Server") {
                 data = roster.server_settings ? await op("settings") : null;
+            } else if (view === "Health") {
+                if (lastView !== "health") renderHealth(contents, () => active && tab === "Health" && session === connections);
+                lastView = "health";
+                return;
             } else {
                 data = [roster.time_limit_admin, roster.plugin_controls, roster.luckperms_admin, roster.essentials];
             }
@@ -214,8 +214,21 @@ function showOperator(screen) {
     function renderProfile(data) {
         const text = node("div", null, "motd");
         formatRuns(text, data.motd);
-        profile.replaceChildren(icon(data.icon, 64, "—"), body(text, button("Edit Profile…", () => profileEditor(renderProfile))));
+        const edit = button("Edit Profile…", () => profileEditor(renderProfile));
+        edit.disabled = !roster.server_profile;
+        profile.replaceChildren(icon(data.icon || data.placeholder, 64, "—"), body(text, edit,
+            ...(roster.server_profile ? [] : [node("p", "Profile editing needs a compatible Bridge with server-settings enabled.")])));
         profile.hidden = false;
+    }
+
+    async function readProfile() {
+        const session = connections;
+        try {
+            const data = await op("profile", {action: "profile-read"});
+            if (session === connections && active) renderProfile(data);
+        } catch (error) {
+            if (active && session === connections) status(error.message);
+        }
     }
 
     function paging(total) {
@@ -408,6 +421,7 @@ function showOperator(screen) {
             section("Server ticks", body(fields(rate), group(button("Apply tick rate", () => change("tick-rate", Number(rate.input.value))),
                 button(data.frozen ? "Resume ticks" : "Freeze ticks", () => change("freeze-ticks", !data.frozen))))),
             section("World", body(world.label, gameMode.label, worldPanel)),
+            section("Login destination", body(button("Teleport after login…", () => loginTeleportView(roster)))),
             section("Whitelist", body(enabled.label, data.whitelist_enabled == null
                 ? node("p", "Install Bridge 1.4.0 or later to use Whitelist.")
                 : body(group(name.label, add), makeTable(["Allowed player", "Action"], data.whitelisted.map(row =>

@@ -62,6 +62,22 @@ class ItemIcons:
                 result[item] = self.cache[item]
             return result
 
+    def server_placeholder(self) -> Image.Image | None:
+        for path in self.find_clients():
+            try:
+                with ZipFile(path) as client:
+                    for asset in ("textures/misc/unknown_server.png", "textures/gui/sprites/server_list/unknown_server.png"):
+                        try:
+                            info = client.getinfo("assets/minecraft/" + asset)
+                        except KeyError:
+                            continue
+                        image = decode_icon(client.read(info)) if info.file_size <= PNG_LIMIT else None
+                        if image is not None:
+                            return image.resize((64, 64), Image.Resampling.NEAREST)
+            except (OSError, BadZipFile, RuntimeError):
+                continue
+        return None
+
     def read(self, item: str, clients: list[ZipFile]) -> Image.Image | None:
         match = ITEM_ID.fullmatch(item)
         if match is None:

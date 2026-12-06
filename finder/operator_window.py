@@ -36,6 +36,8 @@ from .operator_bridge import (
     moderate_player,
 )
 from .operator_inventory import InventoryWindow
+from .operator_health import ServerHealthPanel
+from .operator_login_teleport import LoginTeleportDialog
 from .operator_plugins import PluginsPanel
 from .operator_profile import ServerProfileCard
 from .operator_role import RoleWindow
@@ -140,7 +142,7 @@ class OperatorDialog:
 
         heading = ttk.Frame(panel)
         heading.grid(row=1, column=0, sticky="ew", pady=(7, 0))
-        self.profile_card = ServerProfileCard(heading, self.io)
+        self.profile_card = ServerProfileCard(heading, self.io, self.game_directory)
         self.profile_card.frame.pack(side="right", padx=(8, 0))
         ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380).pack(side="left", fill="x", expand=True)
         self.tabs = ttk.Notebook(panel)
@@ -151,6 +153,14 @@ class OperatorDialog:
         self.tabs.add(self.server_tab, text="Server")
         self.server_hint = ttk.Label(self.server_tab, text="Connect to a server to view its settings.")
         self.server_hint.pack(anchor="nw", padx=6, pady=6)
+        self.login_destination = None
+        self.login_destination_button = ttk.Button(self.server_tab, text="Teleport after login…",
+                                                   command=self.open_login_destination)
+        self.health_tab = ttk.Frame(self.tabs)
+        self.tabs.add(self.health_tab, text="Health")
+        self.health = ServerHealthPanel(self.health_tab, self.io, lambda: self.connection,
+                                       lambda: self.tabs.select() == str(self.health_tab))
+        self.health.pack(fill="both", expand=True)
         self.plugins_tab = ttk.Frame(self.tabs, padding=6)
         self.tabs.add(self.plugins_tab, text="Plugins")
         self.plugins_hint = ttk.Label(self.plugins_tab, text="Connect to a server to view its plugins.")
@@ -230,6 +240,7 @@ class OperatorDialog:
         self.table.bind("<Button-3>", self.player_menu)
         self.table.bind("<ButtonRelease-1>", self.online_role_cell)
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.health.refresh(), add="+")
         self.player_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.tabs.bind("<Button-3>", self.group_menu)
         self.search.trace_add("write", self.reset_page)
@@ -365,8 +376,9 @@ class OperatorDialog:
         self.connection = connection
         self.ssh_defaults = replace(login, secret="")
         issue = self.ssh_setup.remember_success(login)
-        self.profile_card.connected(connection, roster.server_profile)
+        self.profile_card.connected(connection, roster.server_profile, roster.minecraft)
         self.show_roster(roster)
+        self.health.refresh()
         self.show_ssh_form(False)
         self.status.set(f"Connected via SSH · {issue}" if issue else "Connected via SSH · Live")
         self.schedule_live()
@@ -434,6 +446,7 @@ class OperatorDialog:
             self.show_bans(())
         if self.settings is None and roster.server_settings and self.connection is not None:
             self.server_hint.pack_forget()
+            self.login_destination_button.pack(anchor="w", padx=6, pady=(6, 0))
             self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection)
         elif not roster.server_settings:
             self.clear_settings("Server settings are disabled in this server's Bridge.")
@@ -508,6 +521,7 @@ class OperatorDialog:
         self.offline_next.configure(state="normal" if more else "disabled")
 
     def disconnect(self) -> None:
+        self.health.reset()
         if self.live_timer is not None:
             self.window.after_cancel(self.live_timer)
             self.live_timer = None
@@ -1054,11 +1068,23 @@ class OperatorDialog:
             self.status.set("The icon folder is available for this session.")
 
     def clear_settings(self, message: str) -> None:
+        self.login_destination_button.pack_forget()
+        if self.login_destination and self.login_destination.window.winfo_exists():
+            self.login_destination.window.destroy()
+        self.login_destination = None
         if self.settings is not None and self.settings.window.winfo_exists():
             self.settings.close()
         self.settings = None
         self.server_hint.configure(text=message)
         self.server_hint.pack(anchor="nw", padx=6, pady=6)
+
+    def open_login_destination(self) -> None:
+        if not self.connection or not self.roster:
+            return
+        if self.login_destination and self.login_destination.window.winfo_exists():
+            self.login_destination.window.lift()
+        else:
+            self.login_destination = LoginTeleportDialog(self.window, self.io, self.connection, self.roster)
 
     def clear_plugins(self, message: str) -> None:
         if self.plugins is not None and self.plugins.window.winfo_exists():
