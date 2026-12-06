@@ -124,6 +124,44 @@ def fetch_status(connection, request):
     return request_json(connection, "/v1/player-status", 192 * 1024, request, protocol=2)
 
 
+PLAYER_PAGE_SIZE = 40
+COMPARISON_COLUMN_LIMIT = 16
+
+
+def comparison_options(capability):
+    supported = set(capability.get("metrics", ()))
+    groups = {name: {key: label for key, label in category.metrics.items() if key in supported}
+              for name, category in CATEGORIES.items() if category.metrics}
+    if "mine" in supported:
+        groups["Mining"].update({f"ore/{key}": label for key, label in ORE_TYPES.items()})
+    shown = {key for metrics in groups.values() for key in metrics}
+    if other := sorted(supported - shown):
+        groups["Other Metrics"] = {key: key for key in other}
+    return {name: metrics for name, metrics in groups.items() if metrics}
+
+
+def comparison_rows(data, columns):
+    disabled = set(data.get("disabledMetrics", ()))
+    external = set(data.get("externalProviderMetrics", ()))
+    values = data.get("values", {})
+    output = []
+    for player in data.get("players", ()):
+        stats = values.get(player["uuid"], {})
+        row = [player["name"] or player["uuid"], "Online" if player["online"] else "Offline"]
+        for key in columns:
+            base = "mine" if key.startswith("ore/") else key.split(":", 1)[0]
+            if key in stats:
+                row.append(display_counter(base, stats[key]))
+            elif base in disabled:
+                row.append("Disabled")
+            elif base in external:
+                row.append("Not Connected")
+            else:
+                row.append("No Data")
+        output.append(row)
+    return output
+
+
 def category_view(name, data, capability):
     category = CATEGORIES[name]
     supported = set(capability.get("metrics", ()))

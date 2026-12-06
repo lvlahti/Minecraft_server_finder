@@ -22,6 +22,7 @@ async function showPlayerStatus(host, roster, switchServer) {
     let getRequest;
     let iconSource = "";
     let liveTimer;
+    const comparisonColumns = new Map();
     let detail, sort;
     const name = field("Username or UUID");
     const players = choices("Online players", [["", "Choose player"], ...roster.players.map(p => [p.uuid, p.name])]);
@@ -49,7 +50,13 @@ async function showPlayerStatus(host, roster, switchServer) {
             const file = await native("chooseFile", "icons");
             if (file) { iconSource = file; load(); }
         });
-        controls.replaceChildren(fields(players, name, period, sectionName), group(loadButton, fresh, art), views);
+        const actions = [loadButton, fresh, art];
+        if (capabilities.directory) {
+            actions.push(button("Offline Players…", () => playerStatusDirectory(api, capabilities, period.input.value,
+                comparisonColumns, uuid => { name.input.value = uuid; selectPlayer(); })),
+            button("Compare Players…", () => playerStatusDirectory(api, capabilities, period.input.value, comparisonColumns)));
+        }
+        controls.replaceChildren(fields(players, name, period, sectionName), group(...actions), views);
         players.input.addEventListener("change", () => {
             if (players.input.value) name.input.value = players.input.options[players.input.selectedIndex].text;
             selectPlayer();
@@ -164,17 +171,14 @@ async function showPlayerStatus(host, roster, switchServer) {
             waiting = true;
             const data = await api(query, {category, capabilities: {metrics: capabilities.metrics}, auditAllowed: capabilities.auditAllowed});
             if (id !== requestId || !host.isConnected) return;
-            if (data.found === false) {
-                state.textContent = data.ambiguous ? "Several players share that name. Enter the UUID." : "No Data · Player not found";
-                return;
-            }
-            identity = data.uuid || identity;
-            const live = query.action === "live" ? data : identity && (identity !== headerId || view === "live")
-                ? await api({action: "live", player: identity}, {auditAllowed: capabilities.auditAllowed}) : null;
+            const uuid = data.uuid || identity || (/^[a-f0-9-]{36}$/i.test(query.player) ? query.player : null);
+            const live = query.action === "live" ? data : uuid && (uuid !== headerId || view === "live")
+                ? await api({action: "live", player: uuid}, {auditAllowed: capabilities.auditAllowed}) : null;
+            identity = data.uuid || live?.uuid || identity;
             if (id !== requestId || !host.isConnected) return;
             if (live) {
                 headerId = identity;
-                info.replaceChildren(node("strong", (data.name || name.input.value) + " · " + (live.online ? "Online" : "Offline")),
+                info.replaceChildren(node("strong", (live.name || data.name || name.input.value) + " · " + (live.online ? "Online" : "Offline")),
                     node("br"), document.createTextNode(identity || ""), node("br"),
                     document.createTextNode([live.world, live.dimension, "afk" in live ? (live.afk ? "AFK" : "Active") : "",
                         live.lastLogin ? "Last login " + formatDate(live.lastLogin) : ""].filter(Boolean).join(" · ")));
@@ -182,6 +186,10 @@ async function showPlayerStatus(host, roster, switchServer) {
                     if (id === requestId && host.isConnected) header.replaceChildren(group(
                         icon(images.avatar, 32, ""), icon(images.skin, 64, "")));
                 }).catch(() => {});
+            }
+            if (data.found === false && (view !== "live" || !live)) {
+                state.textContent = data.ambiguous ? "Several players share that name. Enter the UUID." : "No Data · No statistics recorded";
+                return;
             }
             const stamp = data.asOf ? "Updated " + formatDate(data.asOf) : "";
             state.textContent = [notice, stamp].filter(Boolean).join(" · ");
@@ -266,4 +274,178 @@ function drawPlayerActivity(host, series) {
     ctx.fillStyle = "#172335";
     ctx.fillText(labels[0], 20, 179);
     if (series.length > 1) ctx.fillText(labels[1], 690 - ctx.measureText(labels[1]).width, 179);
+}
+
+function playerStatusDirectory(api, capability, currentPeriod, columns, selectPlayer) {
+    const scope = choices("Players", [["all", "All"], ["online", "Online"], ["offline", "Offline"]]);
+    const period = choices("Period", Object.entries(capability.periods).map(([label, code]) => [code, label]), currentPeriod);
+    const query = field("Name or UUID");
+    const content = node("div");
+    const state = node("p");
+    const results = node("div");
+    const pageSize = capability.pageSize;
+    const selected = new Map();
+    const settings = capability.auditManagement && !selectPlayer;
+    const searchable = button("Search", () => load(0));
+    const previous = button("Prev", () => load(offset - pageSize));
+    const next = button("Next", () => load(offset + pageSize));
+    let offset = 0, total = 0, count = 0, busy = false;
+
+    content.append(fields(...(selectPlayer ? [query] : [scope, period, query])), searchable);
+    const picker = node("div");
+    content.append(picker, results, group(previous, next), state);
+    if (settings) content.append(group(button("Delete Selected Logs…", removeLogs),
+        button("Log Settings…", editPolicy), button("Clear Selection", () => {
+            if (busy) return;
+            selected.clear();
+            for (const box of results.querySelectorAll("input[type=checkbox]")) box.checked = false;
+            pageStatus();
+        })));
+
+    const popup = dialog(selectPlayer ? "Offline Players" : "Compare Players", content);
+    for (const control of [scope, period]) control.input.addEventListener("change", () => load(0));
+    query.input.addEventListener("keydown", event => { if (event.key === "Enter") load(0); });
+
+    if (capability.comparison && !selectPlayer) {
+        const category = choices("Category", Object.keys(capability.comparisonOptions).map(key => [key, key]));
+        const metric = choices("Statistic", []);
+        const detail = field("Specific Minecraft ID (optional)");
+        const remove = choices("Visible column", []);
+        const setDetails = () => {
+            detail.input.value = "";
+            detail.input.disabled = !capability.categories[category.input.value]?.breakdowns?.[metric.input.value];
+        };
+        function setMetrics() {
+            metric.input.replaceChildren(...Object.entries(capability.comparisonOptions[category.input.value] || {}).map(([key, label]) => {
+                const option = node("option", label);
+                option.value = key;
+                return option;
+            }));
+            setDetails();
+        }
+        function setColumns() {
+            remove.input.replaceChildren(...Array.from(columns, ([key, label]) => {
+                const option = node("option", label);
+                option.value = key;
+                return option;
+            }));
+        }
+        category.input.addEventListener("change", setMetrics);
+        metric.input.addEventListener("change", setDetails);
+        setMetrics();
+        setColumns();
+        picker.append(fields(category, metric, detail), group(button("Add Column", () => {
+            if (busy || !metric.input.value) return;
+            const id = detail.input.disabled ? "" : detail.input.value.trim().toLowerCase();
+            if (id && !/^[a-z0-9_.:-]{1,64}$/.test(id)) {
+                state.textContent = "Use a Minecraft ID such as iron_ore or stone.";
+                return;
+            }
+            const key = metric.input.value + (id ? ":" + id.replace(/^minecraft:/, "") : "");
+            if (!columns.has(key) && columns.size >= capability.comparisonLimit) {
+                state.textContent = "Remove a column before adding more.";
+                return;
+            }
+            columns.set(key, metric.input.selectedOptions[0].text + (id ? " / " + id : ""));
+            setColumns();
+            return load(offset);
+        }), remove.label, button("Remove Column", () => {
+            if (busy) return;
+            columns.delete(remove.input.value);
+            setColumns();
+            return load(offset);
+        })));
+    }
+
+    function pageStatus() {
+        state.textContent = (total ? offset + 1 : 0) + "–" + (offset + count) + " / " + total
+            + (settings ? " · " + selected.size + " selected" : "")
+            + (!capability.comparison && !selectPlayer ? " · Update lvl_PlayerStatus to compare statistics." : "");
+    }
+
+    async function run(payload, onResult) {
+        if (busy) return;
+        busy = true;
+        state.textContent = "Loading…";
+        try {
+            const data = await api(payload);
+            if (popup.isConnected) onResult(data);
+        } catch (error) {
+            state.textContent = error.message || String(error);
+        } finally {
+            busy = false;
+            previous.disabled = offset === 0;
+            next.disabled = offset + pageSize >= total;
+        }
+    }
+
+    function load(target) {
+        const keys = !selectPlayer && capability.comparison ? [...columns.keys()] : [];
+        const payload = {action: keys.length ? "compare" : "directory", scope: selectPlayer ? "offline" : scope.input.value,
+            query: query.input.value.trim().slice(0, 100), offset: target};
+        if (keys.length) Object.assign(payload, {period: period.input.value, metrics: keys});
+        return run(payload, data => {
+            ({offset, total} = data);
+            count = data.players.length;
+            const rows = data.players.map((player, index) => {
+                const display = data.display?.[index] || [player.name || player.uuid, player.online ? "Online" : "Offline"];
+                if (selectPlayer) display[0] = button(display[0], () => { popup.close(); selectPlayer(player.uuid); });
+                if (settings) {
+                    const box = check("Select " + display[0], selected.has(player.uuid));
+                    box.input.setAttribute("aria-label", "Select " + display[0]);
+                    box.input.addEventListener("change", () => {
+                        if (box.input.checked) selected.set(player.uuid, display[0]);
+                        else selected.delete(player.uuid);
+                        if (!busy) pageStatus();
+                    });
+                    display.unshift(box.input);
+                }
+                return display;
+            });
+            results.replaceChildren(makeTable([...(settings ? ["Select"] : []), "Player", "Status",
+                ...keys.map(key => columns.get(key))], rows));
+            pageStatus();
+        });
+    }
+
+    function removeLogs() {
+        if (busy) return;
+        if (!selected.size || selected.size > pageSize) {
+            state.textContent = "Select between 1 and " + pageSize + " players first.";
+            return;
+        }
+        if (!confirmTwice("Delete all recorded audit events for " + [...selected.values()].join(", ") + "? Player statistics will be kept.")) return;
+        return run({action: "audit-delete", players: [...selected.keys()]},
+            data => { state.textContent = "Deleted " + data.deleted + " audit events."; });
+    }
+
+    function editPolicy() {
+        return run({action: "audit-policy"}, data => {
+            pageStatus();
+            const interval = field("Run cleanup every (days)", data.intervalDays, "number");
+            const retention = field("Keep recent logs (days)", data.retentionDays, "number");
+            const keep = field("Keep recent logs in this cleanup (days)", data.retentionDays, "number");
+            const message = node("p", data.lastCleanup ? "Last automatic cleanup · " + formatDate(data.lastCleanup) : "");
+            const settingsDialog = dialog("PlayerStatus Log Settings", body(fields(interval, retention),
+                button("Save Schedule", () => submit("audit-config", {intervalDays: interval, retentionDays: retention})),
+                fields(keep), button("Clean Up Now…", () => submit("audit-prune", {keepDays: keep})), message));
+            function submit(action, entries) {
+                const request = {action};
+                for (const [key, input] of Object.entries(entries)) {
+                    const value = Number(input.input.value);
+                    if (!Number.isInteger(value) || value < 1 || value > 36500) {
+                        message.textContent = "Enter a whole number from 1 to 36,500.";
+                        return;
+                    }
+                    request[key] = value;
+                }
+                if (action === "audit-prune" && !confirmTwice("Delete audit events older than " + request.keepDays + " days for all players?")) return;
+                settingsDialog.close();
+                return run(request, result => {
+                    state.textContent = action === "audit-prune" ? "Deleted " + result.deleted + " audit events." : "Saved automatic cleanup settings.";
+                });
+            }
+        });
+    }
+    return load(0);
 }

@@ -1,4 +1,4 @@
-"""Operator Panel presentation for the read-only PlayerStatus API."""
+"""Operator Panel presentation for the PlayerStatus API."""
 
 import tkinter as tk
 from tkinter import ttk
@@ -11,6 +11,7 @@ from .minecraft_window import when_finished
 from .operator_bridge import BridgeError
 from .operator_ssh import SSHError
 from .operator_world import add_scrollbars
+from .player_status_admin import PlayerStatusDirectory
 from .player_status import (
     CATEGORIES, HISTORY_LABELS, PERIODS, STATUS_LABELS, category_view, coordinates,
     display_counter, fetch_status, live_view, minecraft_items, skin_images, ui_time,
@@ -38,6 +39,8 @@ class PlayerStatusPanel(ttk.Frame):
         self.artwork = None
         self.target = None
         self.player = tk.StringVar(self)
+        self.player_scope = tk.StringVar(self, "Online")
+        self.comparison_columns = {}
         self.period = tk.StringVar(self, "All Time")
         self.category = tk.StringVar(self, "Overview")
         self.view = tk.StringVar(self, "Summary")
@@ -58,6 +61,8 @@ class PlayerStatusPanel(ttk.Frame):
         self.skin.pack(side="left", padx=(0, 7))
         ttk.Label(top, textvariable=self.header, justify="left").pack(side="left", fill="x", expand=True)
         ttk.Button(top, text="Refresh", command=self.refresh).pack(side="right")
+        self.compare_button = ttk.Button(top, text="Compare Players…", command=self.open_comparison, state="disabled")
+        self.compare_button.pack(side="right", padx=(0, 4))
 
         filters = ttk.Frame(self)
         filters.grid(row=1, column=0, sticky="ew", pady=(5, 0))
@@ -65,8 +70,10 @@ class PlayerStatusPanel(ttk.Frame):
         self.server.pack(side="left", padx=(0, 6))
         ttk.Button(filters, text="Switch server…", command=switch_server).pack(side="left", padx=(0, 8))
         ttk.Label(filters, text="Player").pack(side="left", padx=(0, 4))
+        self.scope_box = self.combo(filters, self.player_scope, ("Online",), self.change_player_scope, 8)
         self.players = ttk.Combobox(filters, textvariable=self.player, width=21)
         self.players.pack(side="left")
+        self.browse_offline = ttk.Button(filters, text="Browse…", command=self.open_offline)
         self.players.bind("<<ComboboxSelected>>", self.player_changed)
         self.players.bind("<Return>", self.player_changed)
         ttk.Button(filters, text="Load", command=self.player_changed).pack(side="left", padx=(4, 8))
@@ -119,7 +126,7 @@ class PlayerStatusPanel(ttk.Frame):
         if self.roster is None or self.roster.minecraft != roster.minecraft:
             self.artwork = ItemIcons(default_game_directory(), roster.minecraft)
         self.roster = roster
-        self.players["values"] = [player.name for player in roster.players]
+        self.players["values"] = [player.name for player in roster.players] if self.player_scope.get() == "Online" else ()
         self.server.configure(text=f"Server · {roster.server}")
 
     def activate(self):
@@ -132,6 +139,28 @@ class PlayerStatusPanel(ttk.Frame):
         else:
             self.header_target = None
             self.query()
+
+    def open_comparison(self):
+        PlayerStatusDirectory(self, self.io, self.connection, self.capabilities, self.period.get(),
+                              self.comparison_columns)
+
+    def change_player_scope(self, _event=None):
+        if self.player_scope.get() == "Offline":
+            self.players["values"] = ()
+            self.browse_offline.pack(side="left", after=self.players, padx=(4, 0))
+            self.open_offline()
+        else:
+            self.browse_offline.pack_forget()
+            self.players["values"] = [player.name for player in self.roster.players] if self.roster else ()
+
+    def open_offline(self):
+        if self.player_scope.get() == "Offline":
+            PlayerStatusDirectory(self, self.io, self.connection, self.capabilities, self.period.get(),
+                                  {}, self.select_offline)
+
+    def select_offline(self, uuid):
+        self.player.set(uuid)
+        self.player_changed()
 
     def player_changed(self, _event=None):
         self.identity = self.header_target = None
@@ -199,7 +228,8 @@ class PlayerStatusPanel(ttk.Frame):
             self.target = target
         selected = CATEGORIES[self.category.get()]
         view = self.view.get()
-        key = self.identity or next((player.uuid for player in self.roster.players if player.name == target), target)
+        online = self.roster.players if self.roster and self.player_scope.get() == "Online" else ()
+        key = self.identity or next((player.uuid for player in online if player.name == target), target)
         payload = {"player": key, "period": PERIODS[self.period.get()]}
         if view == "History" and not capability.get("auditAllowed"):
             self.clear_result()
@@ -252,7 +282,7 @@ class PlayerStatusPanel(ttk.Frame):
         data = fetch_status(self.connection, payload)
         if view == "Live" and payload["action"] == "live":
             return data, data
-        uuid = data.get("uuid")
+        uuid = data.get("uuid") or (payload.get("player") if len(payload.get("player", "")) == 36 else None)
         live = fetch_status(self.connection, {"action": "live", "player": uuid}) if uuid and (uuid != header or view == "Live") else None
         return data, live
 
@@ -263,6 +293,10 @@ class PlayerStatusPanel(ttk.Frame):
                 data, live = task.result()
                 if view == "capabilities":
                     self.capabilities = data
+                    self.scope_box.configure(values=("Online", "Offline") if data.get("directory") else ("Online",))
+                    if not data.get("directory"):
+                        self.player_scope.set("Online")
+                    self.compare_button.state(["!disabled"] if data.get("directory") else ["disabled"])
                     self.change_view()
                     if not self.player.get() or data.get("status") != "ready":
                         self.status.set(STATUS_LABELS.get(data.get("status"), "Not Supported"))
@@ -276,21 +310,25 @@ class PlayerStatusPanel(ttk.Frame):
             self.start()
 
     def render(self, view, data, live, token):
-        if data.get("found") is False:
-            self.status.set("Several players share that name. Enter the UUID." if data.get("ambiguous") else "No Data · Player not found")
-            return
-        if data.get("uuid"):
-            self.identity = data["uuid"]
+        identity = data.get("uuid") or (live or {}).get("uuid")
+        if identity:
+            self.identity = identity
         if live is not None:
             self.header_target = self.identity
             idle = "AFK" if live.get("afk") else "Active" if "afk" in live else "AFK unavailable"
             place = f"{live['world']} · {live.get('dimension', '')}" if "world" in live else "World unavailable"
             login = live.get("lastLogin", "No Data")
-            self.header.set(f"{data.get('name', self.player.get())} · {'Online' if live['online'] else 'Offline'} · {idle}\n"
+            self.header.set(f"{live.get('name') or data.get('name') or self.player.get()} · {'Online' if live['online'] else 'Offline'} · {idle}\n"
                             f"{self.identity or ''}\n{place} · Last login {login}")
             if texture := live.get("texture"):
                 image_job = self.io.submit(skin_images, texture)
                 when_finished(self, image_job, lambda job: self.show_artwork(job.result(), token))
+        if data.get("found") is False and view != "Live":
+            self.status.set("Several players share that name. Enter the UUID." if data.get("ambiguous") else "No Data · No statistics recorded for this player.")
+            return
+        if data.get("found") is False and not live:
+            self.status.set("No Data · Player not found.")
+            return
         note = CATEGORIES[self.category.get()].notice
         match view:
             case "Summary":

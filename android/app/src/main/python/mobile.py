@@ -337,7 +337,12 @@ class Operator:
                 result = player_stats.fetch_status(connection, query)
                 if query["action"] == "capabilities":
                     result.update(categories=player_stats.CATEGORIES, periods=player_stats.PERIODS,
-                                  labels=player_stats.HISTORY_LABELS, states=player_stats.STATUS_LABELS)
+                                  labels=player_stats.HISTORY_LABELS, states=player_stats.STATUS_LABELS,
+                                  comparisonOptions=player_stats.comparison_options(result),
+                                  comparisonLimit=player_stats.COMPARISON_COLUMN_LIMIT,
+                                  pageSize=player_stats.PLAYER_PAGE_SIZE)
+                elif query["action"] == "compare":
+                    result["display"] = player_stats.comparison_rows(result, query["metrics"])
                 elif query["action"] == "summary" and args.get("category"):
                     result["display"] = player_stats.category_view(args["category"], result, args["capabilities"])
                 elif query["action"] == "live":

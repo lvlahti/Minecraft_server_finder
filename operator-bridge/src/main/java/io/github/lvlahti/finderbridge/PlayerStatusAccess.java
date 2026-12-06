@@ -16,7 +16,8 @@ import org.bukkit.Server;
 import org.bukkit.plugin.Plugin;
 
 final class PlayerStatusAccess {
-    private static final Set<String> ACTIONS = Set.of("capabilities", "summary", "details", "series", "audit", "live");
+    private static final Set<String> ACTIONS = Set.of("capabilities", "summary", "details", "series", "audit", "live", "compare",
+            "audit-policy", "audit-config", "audit-delete", "audit-prune");
     private static final int RESPONSE_LIMIT = 192 * 1024;
     private final Plugin plugin;
     private final Method panel;
@@ -50,7 +51,7 @@ final class PlayerStatusAccess {
     JsonObject fetch(JsonObject request) {
         String action = BridgeHttp.text(request, "action", 16);
         if (!ACTIONS.contains(action) || action.equals("live")) throw new BridgeHttp.Failure(400);
-        if (action.equals("audit") && !allowAudit) throw new BridgeHttp.Failure(403);
+        if (action.startsWith("audit") && !allowAudit) throw new BridgeHttp.Failure(403);
         if (action.equals("capabilities") && !supported()) {
             var result = new JsonObject();
             result.addProperty("protocol", 2);
@@ -69,7 +70,11 @@ final class PlayerStatusAccess {
             if (action.equals("capabilities")) {
                 result.addProperty("status", "ready");
                 result.addProperty("auditAllowed", allowAudit);
-                if (!allowAudit) result.remove("auditMetrics");
+                result.addProperty("directory", true);
+                if (!allowAudit) {
+                    result.remove("auditMetrics");
+                    result.remove("auditManagement");
+                }
             }
             return result;
         } catch (ExecutionException unavailable) {

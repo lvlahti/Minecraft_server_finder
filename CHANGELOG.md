@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.20.0-preview.1
+
+- Browse offline PlayerStatus profiles and load their saved statistics by UUID.
+- Compare online and offline players using paginated, configurable stat columns and a shared date filter.
+- Delete selected players' audit logs, run an immediate age-based cleanup, or independently set the automatic cleanup interval and retention in days. Bulk deletion requires two confirmations.
+- The new PlayerStatus tools use Bridge 1.12.0 and PlayerStatus 0.1.0-finder.2.
+
 ## v1.18.0-preview.1
 
 - Updated the Android Operator Panel with the classic layout, adaptive phone/tablet views, server profiles, TimeLimit and plugin controls, and verified APK updates.

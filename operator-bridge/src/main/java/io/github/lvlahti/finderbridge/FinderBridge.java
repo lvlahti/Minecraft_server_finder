@@ -321,6 +321,25 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private JsonObject playerStatusAction(JsonObject action) {
         String kind = BridgeHttp.text(action, "action", 16);
         if (kind.equals("live")) return onServer(() -> playerStatus.live(getServer(), directory, action));
+        if (kind.equals("directory") || kind.equals("compare")) {
+            if (!playerStatus.supported()) throw new BridgeHttp.Failure(404);
+            var page = onServer(() -> directory.statusPage(action));
+            if (kind.equals("directory")) return page;
+            var query = new JsonObject();
+            query.addProperty("action", "compare");
+            query.addProperty("period", BridgeHttp.text(action, "period", 8));
+            var metrics = action.get("metrics");
+            if (metrics == null || !metrics.isJsonArray()) throw new BridgeHttp.Failure(400);
+            query.add("metrics", metrics);
+            var ids = new JsonArray();
+            for (var player : page.getAsJsonArray("players")) ids.add(player.getAsJsonObject().get("uuid"));
+            query.add("players", ids);
+            var comparison = playerStatus.fetch(query);
+            page.add("values", comparison.get("values"));
+            page.add("disabledMetrics", comparison.get("disabledMetrics"));
+            page.add("externalProviderMetrics", comparison.get("externalProviderMetrics"));
+            return page;
+        }
         var result = playerStatus.fetch(action);
         if (kind.equals("audit") && result.has("events") && !result.getAsJsonArray("events").isEmpty()) {
             var worldKeys = onServer(() -> {

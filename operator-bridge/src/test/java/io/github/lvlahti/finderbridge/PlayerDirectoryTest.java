@@ -50,6 +50,26 @@ final class PlayerDirectoryTest {
     }
 
     @Test
+    void statusDirectoryShowsBothStatesAndFiltersByNameOrUuid() {
+        UUID onlineId = new UUID(0, 1), offlineId = new UUID(0, 2);
+        online.put(onlineId, profile(Player.class, onlineId, "Alex", true));
+        profiles.put(offlineId, profile(OfflinePlayer.class, offlineId, "Sam", false));
+        var request = new JsonObject();
+        request.addProperty("offset", 0);
+        request.addProperty("query", "");
+        request.addProperty("scope", "all");
+        var all = directory.statusPage(request);
+        assertEquals(2, all.get("total").getAsInt());
+        assertEquals(true, all.getAsJsonArray("players").get(0).getAsJsonObject().get("online").getAsBoolean());
+        request.addProperty("scope", "offline");
+        assertEquals(1, directory.statusPage(request).get("total").getAsInt());
+        request.addProperty("query", onlineId.toString());
+        assertEquals(0, directory.statusPage(request).get("total").getAsInt());
+        request.addProperty("scope", "online");
+        assertEquals(1, directory.statusPage(request).get("total").getAsInt());
+    }
+
+    @Test
     void matchesOnlyKnownIdsAndRejectsSharedNamesForAccountActions() {
         UUID first = UUID.randomUUID(), second = UUID.randomUUID();
         profiles.put(first, profile(OfflinePlayer.class, first, "Miner", false));

@@ -34,6 +34,7 @@ final class PlayerDirectory {
     private Set<UUID> lastOnline = Set.of();
     private String lastQuery = "";
     private boolean lastArchived;
+    private String lastScope = "";
 
     PlayerDirectory(Server server) {
         this.server = server;
@@ -186,12 +187,22 @@ final class PlayerDirectory {
     }
 
     JsonObject page(JsonObject request, BiConsumer<JsonObject, UUID> addMetadata) {
+        return page(request, addMetadata, "offline", false);
+    }
+
+    JsonObject statusPage(JsonObject request) {
+        String scope = text(request, "scope", 7);
+        if (!Set.of("all", "online", "offline").contains(scope)) throw new BridgeHttp.Failure(400);
+        return page(request, (row, id) -> {}, scope, true);
+    }
+
+    private JsonObject page(JsonObject request, BiConsumer<JsonObject, UUID> addMetadata, String scope, boolean statusPage) {
         double requestedOffset = number(request, "offset");
         if (requestedOffset < 0 || requestedOffset > Integer.MAX_VALUE || requestedOffset % PAGE_SIZE != 0) {
             throw new BridgeHttp.Failure(400);
         }
         String query = text(request, "query", 100).strip().toLowerCase(Locale.ROOT);
-        boolean showArchived = request.has("archived") && BridgeHttp.flag(request, "archived");
+        boolean showArchived = !statusPage && request.has("archived") && BridgeHttp.flag(request, "archived");
         load();
         if (sorted == null) {
             sorted = known.values().stream()
@@ -201,12 +212,18 @@ final class PlayerDirectory {
         }
         var onlineIds = new HashSet<UUID>();
         server.getOnlinePlayers().forEach(player -> onlineIds.add(player.getUniqueId()));
-        if (matches == null || !lastQuery.equals(query) || lastArchived != showArchived || !lastOnline.equals(onlineIds)) {
-            matches = sorted.stream().filter(profile -> !onlineIds.contains(profile.id())
-                    && archived.contains(profile.id()) == showArchived && (query.isEmpty()
+        if (matches == null || !lastQuery.equals(query) || lastArchived != showArchived || !lastScope.equals(scope)
+                || !lastOnline.equals(onlineIds)) {
+            matches = sorted.stream().filter(profile -> switch (scope) {
+                case "online" -> onlineIds.contains(profile.id());
+                case "offline" -> !onlineIds.contains(profile.id());
+                default -> true;
+            }).filter(profile -> (onlineIds.contains(profile.id()) || archived.contains(profile.id()) == showArchived)
+                    && (query.isEmpty()
                     || profile.name().toLowerCase(Locale.ROOT).contains(query) || profile.id().toString().contains(query)))
                     .toList();
             lastQuery = query;
+            lastScope = scope;
             lastOnline = onlineIds;
             lastArchived = showArchived;
         }
@@ -218,13 +235,15 @@ final class PlayerDirectory {
             JsonObject row = new JsonObject();
             row.addProperty("uuid", profile.id().toString());
             row.addProperty("name", profile.name());
-            if (!showArchived) {
+            if (statusPage) {
+                row.addProperty("online", onlineIds.contains(profile.id()));
+            } else if (!showArchived) {
                 addMetadata.accept(row, profile.id());
             }
             rows.add(row);
         }
         JsonObject result = new JsonObject();
-        result.addProperty("protocol", 1);
+        result.addProperty("protocol", statusPage ? 2 : 1);
         result.addProperty("offset", offset);
         result.addProperty("total", matches.size());
         result.add("players", rows);
