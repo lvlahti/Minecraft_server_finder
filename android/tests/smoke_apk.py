@@ -85,9 +85,22 @@ def rotate(value, orientation):
     deadline = monotonic() + 20
     while monotonic() < deadline:
         if f"-{orientation}-" in adb("shell", "am", "get-config").splitlines()[0]:
+            print(f"Android reported {orientation}", flush=True)
             return
         sleep(1)
     raise AssertionError(f"Device did not switch to {orientation}")
+
+
+def check_scan():
+    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.FinderActivity")
+    ui("Choose a mode")
+    ui("Automatic Update…")
+    ui("Minecraft Server Finder", click=True)
+    ui("Start scan", click=True)
+    ui("127.0.0.1:25565", click=True)
+    ui("Android smoke test server")
+    ui("Close", click=True)
+    ui("Servers")
 
 
 def main(apk):
@@ -100,16 +113,11 @@ def main(apk):
             adb("shell", "wm", "density", "320")
             adb("shell", "wm", "dismiss-keyguard")
             adb("install", "-r", str(apk.resolve()), timeout=90)
-            adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.FinderActivity")
-            ui("Choose a mode")
-            ui("Automatic Update…")
-            ui("Minecraft Server Finder", click=True)
-            ui("Start scan", click=True)
-            ui("127.0.0.1:25565", click=True)
-            ui("Android smoke test server")
-            ui("Close", click=True)
+            check_scan()
+            adb("shell", "am", "force-stop", PACKAGE)
             adb("shell", "wm", "size", "1440x2160")
             adb("shell", "wm", "density", "240")
+            check_scan()
             rotate(1, "land")
             ui("Servers")
             ui("127.0.0.1:25565")
