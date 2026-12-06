@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import re
 import socketserver
-from subprocess import check_output
+from subprocess import CalledProcessError, TimeoutExpired, check_output
 from sys import argv
 from threading import Thread
 from time import monotonic, sleep
@@ -53,7 +53,11 @@ def ui(text, *, click=False):
     deadline = monotonic() + 48
     last = []
     while monotonic() < deadline:
-        output = adb("shell", "uiautomator", "dump", LAYOUT)
+        try:
+            output = adb("shell", "uiautomator", "dump", LAYOUT, timeout=8)
+        except (CalledProcessError, TimeoutExpired):
+            sleep(1)
+            continue
         if "UI hierchary dumped" not in output and "dumped to" not in output:
             sleep(1)
             continue
