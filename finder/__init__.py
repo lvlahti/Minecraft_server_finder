@@ -1,3 +1,3 @@
 """Minecraft Server Finder desktop application."""
 
-__version__ = "1.17.0-preview.1"
+__version__ = "1.18.0-preview.1"

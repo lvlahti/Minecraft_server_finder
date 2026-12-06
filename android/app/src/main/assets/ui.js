@@ -160,6 +160,7 @@ function setView(title, mount) {
     document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
     if (activeView) activeView();
     $("screen").replaceChildren();
+    $("screen").className = "";
     $("title").textContent = title;
     status("");
     activeView = mount($("screen"));
@@ -178,3 +179,34 @@ function home() {
 
 $("home").addEventListener("click", home);
 document.addEventListener("DOMContentLoaded", home);
+
+async function updatesView() {
+    const summary = node("p", "Checking GitHub…");
+    const controls = group();
+    dialog("Automatic Update", body(summary, controls));
+    try {
+        const update = await request("checkUpdate");
+        if (!update.release) {
+            summary.textContent = "Android is up to date. Installed " + update.installed;
+            return;
+        }
+        summary.textContent = update.installed + " → " + update.release.tag;
+        controls.append(button("Download & Install", async () => {
+            controls.firstChild.disabled = true;
+            try {
+                summary.textContent = "Downloading and verifying the APK…";
+                await request("downloadUpdate", {tag: update.release.tag});
+                summary.textContent = "APK verified. Confirm the update in Android.";
+                await native("installUpdate");
+            } catch (error) {
+                summary.textContent = error.message;
+            } finally {
+                controls.firstChild.disabled = false;
+            }
+        }));
+    } catch (error) {
+        summary.textContent = error.message;
+    }
+}
+
+$("updates").addEventListener("click", run(updatesView));

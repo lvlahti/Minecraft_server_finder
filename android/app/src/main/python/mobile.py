@@ -2,7 +2,7 @@
 
 from base64 import b64encode
 from dataclasses import asdict, is_dataclass, replace
-from datetime import datetime
+from datetime import date, datetime
 from io import BytesIO
 import json
 from pathlib import Path
@@ -10,8 +10,14 @@ import shutil
 import sqlite3
 from threading import Event
 from time import monotonic
+from android_updates import AndroidUpdates
+from jalaali import Jalaali
+import re
 
 from finder import operator_bridge as bridge
+from finder import operator_tools as tools
+from finder.updates import UpdateError
+from finder.moderation_text import FormattedReason
 from finder.inspection import check_java_query, check_status
 from finder.item_icons import ItemIcons
 from finder.library import ServerLibrary, ServerNotes
@@ -42,6 +48,17 @@ def png(image):
     with BytesIO() as data:
         image.save(data, format="PNG")
         return b64encode(data.getvalue()).decode("ascii")
+
+
+def profile_icon(root, file):
+    from PIL import Image
+    source = imported(root, file, "server-icon.png")
+    if source.stat().st_size > 65536:
+        raise ValueError("Choose a 64 × 64 PNG under 64 KiB.")
+    with Image.open(source, formats=("PNG",)) as image:
+        if image.size != (64, 64):
+            raise ValueError("Choose a PNG exactly 64 × 64 pixels.")
+        return png(image.convert("RGBA"))
 
 
 class Finder:
@@ -298,11 +315,34 @@ class Operator:
             case "roster":
                 return bridge.fetch_roster(connection)
             case "offline":
-                return bridge.fetch_offline(connection, int(args["offset"]), args["query"])
+                return bridge.fetch_offline(connection, int(args["offset"]), args["query"], args.get("archived", False))
+            case "timelimit" | "profile":
+                path = "/v1/timelimit" if action == "timelimit" else "/v1/server-profile"
+                reply = bridge.request_json(connection, path, 224 * 1024, args)
+                if "error" in reply:
+                    raise ValueError(str(reply["error"]))
+                return reply
+            case "plugin":
+                key = args.get("action")
+                if key not in ("overview", "authme-settings", "essentials-settings", "authme-accounts",
+                               "unregister-account", "ban-account"):
+                    raise ValueError("Choose a supported plugin operation.")
+                return bridge.request_json(connection, "/v1/plugins", 64 * 1024, args)
+            case "luckperms":
+                return bridge.request_json(connection, "/v1/luckperms", 256 * 1024, args)
+            case "essentials":
+                return bridge.request_json(connection, "/v1/essentials", 2 * 1024 * 1024, args)
+            case "entities":
+                return bridge.request_json(connection, "/v1/world-entities", 256 * 1024, args)
+            case "archive":
+                return tools.archive_profile(connection, bridge.OfflinePlayer(args["name"], args["uuid"]), args["archived"])
+            case "clear":
+                return bridge.clear_inventory(connection, args["uuid"], args["revision"])
             case "bans":
                 return bridge.fetch_bans(connection)
             case "moderate":
-                return bridge.moderate_player(connection, args["action"], args["uuid"], args.get("reason", ""))
+                return bridge.moderate_player(connection, args["action"], args["uuid"],
+                                              FormattedReason(args.get("reason", "")), args.get("minutes"))
             case "action":
                 return bridge.manage_player(connection, args["action"], args["uuid"], args.get("options", {}))
             case "batch":
@@ -338,6 +378,7 @@ class Runtime:
         (self.path / "exports").mkdir(parents=True, exist_ok=True)
         self.finder = Finder(self.path)
         self.operator = Operator(self.path)
+        self.updates = AndroidUpdates(self.path / "updates")
 
     def dispatch(self, method, encoded):
         finder, op = self.finder, self.operator
@@ -349,12 +390,14 @@ class Runtime:
             "javaChange": finder.java_change, "javaExport": finder.java_export,
             "connect": op.connect, "disconnect": op.disconnect, "profiles": op.profiles,
             "forget": op.forget, "operator": op.request,
+            "checkUpdate": self.updates.check, "downloadUpdate": self.updates.download, "calendarDate": calendar_date,
+            "profileIcon": lambda file: profile_icon(self.path, file),
         }
         try:
             value = services[method](**json.loads(encoded))
             return json.dumps({"value": value}, default=json_value, ensure_ascii=False, allow_nan=False)
-        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, MinecraftImportError) as error:
-            message = str(error) if isinstance(error, (ValueError, MinecraftImportError)) else "The selected data is unavailable."
+        except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, MinecraftImportError, UpdateError) as error:
+            message = str(error) if isinstance(error, (ValueError, MinecraftImportError, UpdateError)) else "The selected data is unavailable."
             return json.dumps({"error": message}, ensure_ascii=False)
 
     def close(self):
@@ -367,3 +410,16 @@ class Runtime:
 
 def create_runtime(directory):
     return Runtime(directory)
+
+
+def calendar_date(value, jalali=False):
+    value = value.strip().translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")).replace("/", "-")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}", value):
+        raise ValueError("Enter a date in YYYY-MM-DD format.")
+    year, month, day = map(int, value.split("-"))
+    if jalali:
+        if not 1 <= year <= 3177 or not Jalaali.is_valid_jalaali_date(year, month, day):
+            raise ValueError("Enter a valid Solar Hijri date.")
+        converted = Jalaali.to_gregorian(year, month, day)
+        year, month, day = (converted[key] for key in ("gy", "gm", "gd"))
+    return date(year, month, day).isoformat()

@@ -40,3 +40,36 @@ jobs:
           name: minecraft-server-finder-android-unsigned
           path: android/app/build/outputs/apk/release/app-release-unsigned.apk
           if-no-files-found: error
+  device-smoke:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 17
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: minecraft-server-finder-android-unsigned
+          path: candidate
+      - name: Exercise phone and tablet layouts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          sdkmanager_path="$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)"
+          tools="$(dirname "$sdkmanager_path")"
+          "$sdkmanager_path" --sdk_root="$ANDROID_HOME" --install emulator 'system-images;android-35;google_apis;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/finder-avds"
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          mkdir -p "$ANDROID_AVD_HOME"
+          "$tools/avdmanager" create avd --name finder-smoke --package 'system-images;android-35;google_apis;x86_64' --device pixel_2 --path "$ANDROID_AVD_HOME/finder-smoke.avd" --force </dev/null
+          keytool -genkeypair -keystore "$RUNNER_TEMP/smoke.p12" -storepass changeit -alias ci-test -keyalg RSA -dname 'CN=CI smoke test' -validity 7
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/smoke.p12" --ks-pass pass:changeit --out candidate/smoke.apk candidate/app-release-unsigned.apk
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" -avd finder-smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader -no-metrics >"$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" = 1 ]; do kill -0 "$1" || exit 1; sleep 3; done' _ "$emulator_pid" || { cat "$RUNNER_TEMP/emulator.log"; exit 1; }
+          python3 android/tests/smoke_apk.py candidate/smoke.apk || { adb logcat -d -s AndroidRuntime python chromium; exit 1; }

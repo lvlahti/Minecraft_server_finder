@@ -357,7 +357,7 @@ def player_metadata(row: dict) -> tuple[str, str, int | None, int | None]:
     remaining = row.get("remainingMillis")
     return (plain_text(row.get("lastLogin"), 40), plain_text(row.get("role"), 80),
             number_field(ticks) if ticks is not None else None,
-            remaining if type(remaining) is int and 0 <= remaining < 2**63 else None)
+            remaining if type(remaining) is int and -1 <= remaining < 2**63 else None)
 
 
 def fetch_roster(connection: BridgeConnection) -> OperatorRoster:

@@ -4,15 +4,21 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebView;
+import android.webkit.WebChromeClient;
 import android.webkit.WebViewClient;
 import androidx.webkit.WebViewAssetLoader;
+import androidx.core.content.FileProvider;
 import com.chaquo.python.PyObject;
 import com.chaquo.python.Python;
 import com.chaquo.python.android.AndroidPlatform;
@@ -24,6 +30,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.UUID;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
@@ -33,12 +41,14 @@ public final class FinderActivity extends Activity {
     private static final String HOME = "https://" + APP_HOST + "/assets/index.html";
     private static final long FILE_LIMIT = 256L * 1024 * 1024;
     private static final int FILE_REQUEST = 7;
+    private static final int INSTALL_SETTINGS = 8;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private WebView web;
     private PyObject runtime;
     private CredentialVault vault;
     private PendingFile pending;
+    private Integer pendingInstall;
     private volatile boolean closed;
 
     private record PendingFile(int id, String kind, File outgoing) {}
@@ -74,6 +84,7 @@ public final class FinderActivity extends Activity {
             }
         });
         var settings = web.getSettings();
+        web.setWebChromeClient(new WebChromeClient());
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setJavaScriptEnabled(true);
@@ -154,14 +165,18 @@ public final class FinderActivity extends Activity {
 
         @JavascriptInterface public void chooseFile(int id, String kind) {
             runOnUiThread(() -> {
-                if (!kind.equals("servers") && !kind.equals("scan") && !kind.equals("icons") && !kind.equals("key")) {
+                if (!kind.equals("servers") && !kind.equals("scan") && !kind.equals("icons") && !kind.equals("key") && !kind.equals("png")) {
                     reply(id, result("error", "Unknown file type."));
                     return;
                 }
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType(kind.equals("png") ? "image/png" : "*/*")
                         .addCategory(Intent.CATEGORY_OPENABLE);
                 pickFile(new PendingFile(id, kind, null), intent);
             });
+        }
+
+        @JavascriptInterface public void installUpdate(int id) {
+            runOnUiThread(() -> installUpdateInternal(id, true));
         }
 
         @JavascriptInterface public void saveFile(int id, String path) {
@@ -184,6 +199,58 @@ public final class FinderActivity extends Activity {
         }
     }
 
+    private static Signature[] signers(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= 28) {
+            return info.signingInfo == null ? new Signature[0] : info.signingInfo.getApkContentsSigners();
+        }
+        return info.signatures == null ? new Signature[0] : info.signatures;
+    }
+
+    private static long versionCode(PackageInfo info) {
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
+    private void installUpdateInternal(int id, boolean canAsk) {
+        if (pendingInstall != null) {
+            reply(id, result("error", "Finish the open Android installation settings first."));
+            return;
+        }
+        var file = new File(getFilesDir(), "updates/update.apk");
+        if (!file.isFile()) {
+            reply(id, result("error", "Download the update first."));
+            return;
+        }
+        try {
+            var manager = getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+            var installed = manager.getPackageInfo(getPackageName(), flags);
+            var update = manager.getPackageArchiveInfo(file.getAbsolutePath(), flags);
+            var current = signers(installed);
+            if (update == null || !getPackageName().equals(update.packageName) || versionCode(update) <= versionCode(installed)
+                    || current.length == 0 || !new HashSet<>(Arrays.asList(current)).equals(new HashSet<>(Arrays.asList(signers(update))))) {
+                reply(id, result("error", "The APK must be a newer Minecraft Server Finder signed by the same publisher."));
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= 26 && !manager.canRequestPackageInstalls()) {
+                if (!canAsk) {
+                    reply(id, result("error", "Android installation permission was not granted."));
+                    return;
+                }
+                pendingInstall = id;
+                startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + getPackageName())), INSTALL_SETTINGS);
+                return;
+            }
+            var uri = FileProvider.getUriForFile(this, getPackageName() + ".updates", file);
+            startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            reply(id, result("value", true));
+        } catch (PackageManager.NameNotFoundException | RuntimeException denied) {
+            pendingInstall = null;
+            reply(id, result("error", "Android could not start the package installer."));
+        }
+    }
+
     private void pickFile(PendingFile request, Intent intent) {
         if (pending != null) {
             reply(request.id(), result("error", "Finish the open file picker first."));
@@ -200,6 +267,12 @@ public final class FinderActivity extends Activity {
 
     @Override protected void onActivityResult(int requestCode, int code, Intent data) {
         super.onActivityResult(requestCode, code, data);
+        if (requestCode == INSTALL_SETTINGS && pendingInstall != null) {
+            int id = pendingInstall;
+            pendingInstall = null;
+            installUpdateInternal(id, false);
+            return;
+        }
         if (requestCode != FILE_REQUEST || pending == null) {
             return;
         }
@@ -231,6 +304,7 @@ public final class FinderActivity extends Activity {
                     case "servers" -> "servers.dat";
                     case "scan" -> "scan.fnd";
                     case "icons" -> "client.zip";
+                    case "png" -> "server-icon.png";
                     default -> "ssh-key";
                 };
                 imported = new File(directory, name);

@@ -1,17 +1,93 @@
 """Form controls for TimeLimit quotas, weekly hours, date exceptions, and messages."""
 
 from datetime import date
+import re
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from zoneinfo import available_timezones
 
+from jalaali import Jalaali
+
 from .confirmation import confirm_reset
-from .operator_bridge import BridgeError, request_json
+from .minecraft_window import when_finished
+from .operator_bridge import OFFLINE_PAGE_SIZE, BridgeError, fetch_offline, request_json
+from .operator_ssh import SSHError
 from .operator_tools import duration
 
 DAYS = ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY")
 ALL_DAY = "00:00-24:00"
 FILES = {"Quota & refill": "config.yml", "Weekly hours & dates": "schedule.yml", "Messages": "messages.yml"}
+DIGITS = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+GROUPS = {"All": "all", "Online": "online", "Offline": "offline"}
+
+
+def player_choices(players):
+    choices = {label: (group, None) for label, group in GROUPS.items()}
+    pairs = {player.uuid: player.name for player in players if player.name}
+    counts = {}
+    for name in pairs.values():
+        counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+    for uuid, name in sorted(pairs.items(), key=lambda item: (item[1].casefold(), item[0])):
+        label = f"{name} ({uuid})" if counts[name.casefold()] > 1 or name.title() in GROUPS else name
+        choices[label] = (uuid, name)
+    return choices
+
+
+def offline_choices(connection):
+    first = fetch_offline(connection, 0, "")
+    players = list(first.players)
+    for offset in range(OFFLINE_PAGE_SIZE, first.total, OFFLINE_PAGE_SIZE):
+        players.extend(fetch_offline(connection, offset, "").players)
+    return players
+
+
+def exception_date(value, jalali=False):
+    clean = value.strip().translate(DIGITS).replace("/", "-")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}", clean):
+        raise ValueError("Enter a valid date in YYYY-MM-DD format.")
+    year, month, day = map(int, clean.split("-"))
+    if not jalali:
+        return date(year, month, day).isoformat()
+    if not 1 <= year <= 3177 or not Jalaali.is_valid_jalaali_date(year, month, day):
+        raise ValueError("Enter a valid Solar Hijri date.")
+    converted = Jalaali.to_gregorian(year, month, day)
+    return date(converted["gy"], converted["gm"], converted["gd"]).isoformat()
+
+
+def display_date(iso):
+    try:
+        day = date.fromisoformat(iso)
+    except ValueError:
+        return iso
+    if not 622 <= day.year <= 3797:
+        return iso
+    value = Jalaali.to_jalaali(day.year, day.month, day.day)
+    return f"{iso} / {value['jy']:04d}-{value['jm']:02d}-{value['jd']:02d} SH"
+
+
+class ExceptionDateDialog(simpledialog.Dialog):
+    def body(self, panel):
+        self.calendar = tk.StringVar(panel, "Gregorian")
+        self.value = tk.StringVar(panel)
+        self.error = tk.StringVar(panel)
+        ttk.Combobox(panel, textvariable=self.calendar, values=("Gregorian", "Solar Hijri (Shamsi)"),
+                     state="readonly", width=22).pack(anchor="w", pady=(0, 4))
+        ttk.Label(panel, text="Date (YYYY-MM-DD or YYYY/MM/DD)").pack(anchor="w")
+        entry = ttk.Entry(panel, textvariable=self.value, width=22)
+        entry.pack(anchor="w")
+        ttk.Label(panel, textvariable=self.error, wraplength=265).pack(anchor="w")
+        return entry
+
+    def validate(self):
+        try:
+            self.iso = exception_date(self.value.get(), self.calendar.get() != "Gregorian")
+        except ValueError as error:
+            self.error.set(str(error))
+            return False
+        return True
+
+    def apply(self):
+        self.result = self.iso
 
 
 def time_limit_request(connection, request):
@@ -152,6 +228,9 @@ class QuotaForm(ttk.Frame):
         self.day = tk.StringVar(self, fields["refill.day"].title())
         self.amount = tk.StringVar(self, str(fields["refill.minutes"]))
         self.warning = tk.StringVar(self, ", ".join(map(str, fields["warning-minutes"])))
+        self.access_supported = "unlimited-for-all" in fields
+        self.everyone = tk.BooleanVar(self, fields.get("unlimited-for-all", False))
+        self.exempt = tk.StringVar(self, ", ".join(fields.get("exempt-players", [])))
         ttk.Label(self, text="Initial quota (minutes)").grid(row=0, column=0, sticky="w")
         ttk.Spinbox(self, from_=0, to=1440, textvariable=self.default, width=10).grid(row=0, column=1, sticky="w")
         ttk.Label(self, text="Warn at (minutes remaining)").grid(row=1, column=0, sticky="w")
@@ -173,6 +252,15 @@ class QuotaForm(ttk.Frame):
             ttk.Label(box, text=title).grid(row=0, column=column, sticky="w")
         mode.bind("<<ComboboxSelected>>", self.controls)
         self.controls()
+        if self.access_supported:
+            access = ttk.LabelFrame(self, text="Time access", padding=6)
+            access.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(3, 0))
+            ttk.Checkbutton(access, text="Unlimited playtime for everyone", variable=self.everyone).grid(
+                row=0, column=0, columnspan=2, sticky="w")
+            ttk.Label(access, text="Exempt usernames").grid(row=1, column=0, sticky="w", padx=(0, 6))
+            ttk.Entry(access, textvariable=self.exempt, width=32).grid(row=1, column=1, sticky="ew")
+            ttk.Label(access, text="Separate names with commas. Exempt players can join outside scheduled hours.",
+                      wraplength=425).grid(row=2, column=0, columnspan=2, sticky="w")
 
     def controls(self, _event=None):
         self.day_box.config(state="readonly" if self.mode.get() == "Weekly" else "disabled")
@@ -186,9 +274,13 @@ class QuotaForm(ttk.Frame):
             raise ValueError("Quota must be non-negative and warning times must be positive.")
         clock = self.clock.get()
         old_clock = self.fields["refill.time"]
-        return {"default-time": default, "warning-minutes": warnings, "check-updates": self.check.get(),
-                "refill.mode": self.mode.get().lower(), "refill.day": self.day.get().upper(),
-                "refill.time": old_clock if old_clock.startswith(clock) else clock, "refill.minutes": amount}
+        values = {"default-time": default, "warning-minutes": warnings, "check-updates": self.check.get(),
+                  "refill.mode": self.mode.get().lower(), "refill.day": self.day.get().upper(),
+                  "refill.time": old_clock if old_clock.startswith(clock) else clock, "refill.minutes": amount}
+        if self.access_supported:
+            values["unlimited-for-all"] = self.everyone.get()
+            values["exempt-players"] = [name.strip() for name in self.exempt.get().split(",") if name.strip()]
+        return values
 
 
 class CalendarForm(ttk.Frame):
@@ -242,18 +334,11 @@ class CalendarForm(ttk.Frame):
     def show_dates(self):
         self.overrides.delete(0, "end")
         for day, spans in sorted(self.exceptions.items()):
-            self.overrides.insert("end", f"{day}   {', '.join(map(range_label, spans)) or 'Closed'}")
+            self.overrides.insert("end", f"{display_date(day)}   {', '.join(map(range_label, spans)) or 'Closed'}")
 
     def add_date(self):
-        value = simpledialog.askstring("Date exception", "Date (YYYY-MM-DD)", parent=self)
-        if value is None:
-            return
-        try:
-            day = date.fromisoformat(value).isoformat()
-        except ValueError:
-            messagebox.showerror("Date exception", "Use a valid date such as 2027-01-01.", parent=self)
-            return
-        self.edit_date(day)
+        if day := ExceptionDateDialog(self, "Date exception").result:
+            self.edit_date(day)
 
     def selected_date(self):
         selected = self.overrides.curselection()
@@ -335,12 +420,19 @@ class TimeLimitPanel:
         ttk.Button(bottom, text="Save & Apply", command=self.save).pack(side="right", padx=4)
         balances = ttk.LabelFrame(bottom, text="Player balance", padding=5)
         balances.pack(side="left", fill="x", expand=True)
-        self.target, self.minutes = tk.StringVar(parent), tk.StringVar(parent)
+        self.target, self.minutes = tk.StringVar(parent, "All"), tk.StringVar(parent)
+        self.choices = player_choices(())
+        self.offline_players = ()
+        self.names_task = None
+        self.online_names = None
         self.operation = tk.StringVar(parent, value="View")
-        ttk.Label(balances, text="Player / UUID / all").grid(row=0, column=0, sticky="w")
-        ttk.Entry(balances, textvariable=self.target, width=22).grid(row=1, column=0, padx=(0, 6), sticky="w")
-        ttk.Combobox(balances, textvariable=self.operation, values=("View", "Set", "Add", "Remove", "Reset"),
-                     state="readonly", width=8).grid(row=1, column=1, padx=(0, 6))
+        ttk.Label(balances, text="Players").grid(row=0, column=0, sticky="w")
+        self.targets = ttk.Combobox(balances, textvariable=self.target, values=tuple(self.choices),
+                                    width=26, state="readonly", postcommand=self.refresh_players)
+        self.targets.grid(row=1, column=0, padx=(0, 6), sticky="w")
+        ttk.Combobox(balances, textvariable=self.operation,
+                     values=("View", "Set", "Add", "Remove", "Reset", "Unlimited", "Limited", "Exempt", "Unexempt"),
+                     state="readonly", width=10).grid(row=1, column=1, padx=(0, 6))
         ttk.Label(balances, text="Minutes").grid(row=0, column=2, sticky="w")
         ttk.Entry(balances, textvariable=self.minutes, width=7).grid(row=1, column=2, padx=(0, 6))
         ttk.Button(balances, text="Apply", command=self.change_balance).grid(row=1, column=3)
@@ -348,8 +440,38 @@ class TimeLimitPanel:
         parent.bind("<Map>", self.shown, add="+")
 
     def shown(self, event):
-        if event.widget is self.window and self.file is None:
-            self.window.after_idle(self.refresh)
+        if event.widget is self.window:
+            self.refresh_players()
+            if self.file is None:
+                self.window.after_idle(self.refresh)
+
+    def update_players(self, *, force=False):
+        online = self.owner.roster.players
+        names = tuple((player.uuid, player.name) for player in online)
+        if not force and names == self.online_names:
+            return
+        self.online_names = names
+        choices = player_choices((*self.offline_players, *online))
+        if choices != self.choices:
+            previous = self.choices.get(self.target.get())
+            self.choices = choices
+            self.targets.configure(values=tuple(choices))
+            self.target.set(next((label for label, value in choices.items() if value == previous), "All"))
+
+    def refresh_players(self):
+        self.update_players()
+        if self.names_task is None and self.owner.roster.offline_players:
+            self.names_task = self.owner.io.submit(offline_choices, self.owner.connection)
+            when_finished(self.window, self.names_task, self.receive_players)
+
+    def receive_players(self, task):
+        self.names_task = None
+        try:
+            self.offline_players = tuple(task.result())
+        except (BridgeError, SSHError) as error:
+            self.owner.status.set(str(error))
+            return
+        self.update_players(force=True)
 
     def refresh(self):
         self.load(self.file or "config.yml")
@@ -407,26 +529,40 @@ class TimeLimitPanel:
         self.owner.start("Saving TimeLimit…", time_limit_request, saved, request)
 
     def change_balance(self):
-        target = self.target.get().strip()
+        choice = self.choices.get(self.target.get())
         operation = self.operation.get().lower()
-        if not target or (target.casefold() == "all" and operation == "view"):
-            self.owner.status.set("Enter one player for View, or a player or all for edits.")
+        if choice is None:
+            self.owner.status.set("Choose a player or group.")
+            return
+        target, name = choice
+        if name is None and operation in ("view", "exempt", "unexempt"):
+            self.owner.status.set("Choose one username for this operation.")
             return
         request = {"action": "timelimit-balance", "target": target,
                    "operation": "left" if operation == "view" else operation}
+        if operation in ("exempt", "unexempt"):
+            request["target"] = name
         if operation in ("set", "add", "remove"):
             minutes = self.minutes.get().strip()
             if not minutes.isascii() or not minutes.isdecimal() or len(minutes) > 15:
                 self.owner.status.set("Enter non-negative whole minutes.")
                 return
             request["minutes"] = minutes
-        if operation == "reset" and target.casefold() == "all":
-            if not confirm_reset(self.window, "Reset the TimeLimit balances of every registered player?"):
+        if operation == "reset" and name is None:
+            if not confirm_reset(self.window, f"Reset the TimeLimit balances of {self.target.get().lower()} players?"):
                 return
 
         def done(reply):
             remaining = reply.get("remainingMillis")
-            self.balance.set(duration((remaining + 999) // 1000) if remaining is not None else "Saved")
+            self.balance.set("Unlimited" if remaining == -1 else
+                             duration((remaining + 999) // 1000) if remaining is not None else "Saved")
             self.owner.status.set("TimeLimit balance read." if remaining is not None else "TimeLimit balance updated.")
+            if operation in ("exempt", "unexempt", "unlimited", "limited") and self.file == "config.yml":
+                try:
+                    unchanged = self.form.values() == self.baseline
+                except ValueError:
+                    unchanged = False
+                if unchanged:
+                    self.window.after_idle(self.refresh)
 
         self.owner.start("Updating TimeLimit…", time_limit_request, done, request)

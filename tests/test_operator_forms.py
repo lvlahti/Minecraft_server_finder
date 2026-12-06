@@ -7,12 +7,31 @@ from PIL import Image
 
 from finder.confirmation import confirm_reset
 from finder.operator_profile import png_image
-from finder.operator_timelimit import ALL_DAY, DAYS, CalendarForm, ClockInput, QuotaForm, weekly_payload
+from finder.operator_timelimit import ALL_DAY, DAYS, CalendarForm, ClockInput, exception_date, player_choices, weekly_payload
+from finder.operator_bridge import OfflinePlayer
 from finder.reason_editor import ReasonEditor
 from tkinter import ttk
 
 
 class OperatorFormTests(TestCase):
+    def test_dates_support_both_calendars_and_persian_digits(self):
+        self.assertEqual(exception_date("۱۴۰۳/۱۲/۳۰", jalali=True), "2025-03-20")
+        self.assertEqual(exception_date("۱۴۰۴/۰۱/۰۱", jalali=True), "2025-03-21")
+        self.assertEqual(exception_date("۲۰۲۵/۳/۲۱"), "2025-03-21")
+        with self.assertRaises(ValueError):
+            exception_date("۱۴۰۲/۱۲/۳۰", jalali=True)
+
+    def test_player_groups_appear_first_and_duplicate_names_keep_their_identity(self):
+        entries = [OfflinePlayer("Alex", "uuid-1"), OfflinePlayer("alex", "uuid-2"),
+                   OfflinePlayer("Online", "uuid-3"), OfflinePlayer("Bea", "uuid-4")]
+        choices = player_choices(entries)
+        self.assertEqual(list(choices)[:3], ["All", "Online", "Offline"])
+        self.assertEqual(choices["Online"], ("online", None))
+        self.assertEqual(choices["Alex (uuid-1)"], ("uuid-1", "Alex"))
+        self.assertEqual(choices["alex (uuid-2)"], ("uuid-2", "alex"))
+        self.assertEqual(choices["Online (uuid-3)"], ("uuid-3", "Online"))
+        self.assertEqual(choices["Bea"], ("uuid-4", "Bea"))
+
     def test_selected_days_without_custom_hours_open_for_the_full_day(self):
         checked = dict.fromkeys(DAYS, True)
         checked["TUESDAY"] = False

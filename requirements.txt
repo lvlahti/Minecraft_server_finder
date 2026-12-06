@@ -5,3 +5,4 @@ pillow==13.0.0
 PyNBT==3.2.0
 mutf8==1.1.0
 paramiko==5.1.0
+jalaali==0.0.1

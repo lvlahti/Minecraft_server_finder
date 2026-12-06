@@ -171,6 +171,7 @@ class PluginsPanel:
 
     def update_roster(self, roster: OperatorRoster) -> None:
         self.roster = roster
+        self.time_panel.update_players()
         self.can_ban, self.can_time_ban = roster.moderation, roster.extended_actions
         worlds = tuple(world.name for world in roster.worlds)
         if self.world_box.cget("values") != worlds:

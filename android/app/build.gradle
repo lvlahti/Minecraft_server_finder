@@ -15,8 +15,8 @@ android {
         applicationId 'io.github.lvlahti.finder'
         minSdk 24
         targetSdk 35
-        versionCode 1
-        versionName '1.12.0-preview.1'
+        versionCode 2
+        versionName '1.18.0-preview.1'
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'
         }
@@ -42,12 +42,19 @@ android {
 }
 
 def shared = layout.buildDirectory.dir('sharedPython')
+def licenseAssets = layout.buildDirectory.dir('calendarLicenseAssets')
+def copyCalendarLicense = tasks.register('copyCalendarLicense', Sync) {
+    from(rootProject.file('../assets/Jalaali-LICENSE.txt'))
+    into licenseAssets
+}
+android.sourceSets.main.assets.srcDir(licenseAssets)
 def copySharedPython = tasks.register('copySharedPython', Sync) {
     from(rootProject.file('../finder')) {
         into 'finder'
         include '__init__.py', 'models.py', 'protocols.py', 'scanner.py', 'usage.py', 'storage.py'
         include 'results.py', 'snapshots.py', 'library.py', 'images.py', 'inspection.py', 'monitoring.py'
         include 'minecraft.py', 'operator_bridge.py', 'operator_ssh.py', 'item_icons.py'
+        include 'moderation_text.py', 'operator_tools.py', 'operator_luckperms.py', 'updates.py'
     }
     into shared
 }
@@ -62,6 +69,7 @@ chaquopy {
             install 'Pillow>=11.0,<14'
             install 'paramiko==5.1.0'
             install 'PyNBT==3.2.0'
+            install 'jalaali==0.0.1'
             install './mutf8-portable'
         }
     }
@@ -76,8 +84,12 @@ tasks.configureEach {
     if (name == 'preBuild' || name.endsWith('PythonSources')) {
         dependsOn copySharedPython
     }
+    if (name == 'preBuild') {
+        dependsOn copyCalendarLicense
+    }
 }
 
 dependencies {
     implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.core:core:1.15.0'
 }

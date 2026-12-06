@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.18.0-preview.1
+
+- Updated the Android Operator Panel with the classic layout, adaptive phone/tablet views, server profiles, TimeLimit and plugin controls, and verified APK updates.
+
+- TimeLimit date exceptions accept Gregorian or Solar Hijri dates, including Persian digits, and display both dates.
+- Player Balance lists **All**, **Online**, **Offline**, and individual players. TimeLimit 1.4.0 adds per-player unlimited playtime, username exemptions and an unlimited-for-everyone switch.
+
 ## v1.17.0-preview.1
 
 - Replaced the TimeLimit YAML editor with forms for quota, refill, weekdays, multiple time ranges, date exceptions, and messages. Requires TimeLimit 1.3.0.

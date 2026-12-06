@@ -126,6 +126,8 @@ def duration(seconds: int) -> str:
 
 def remaining_time(player: OperatorPlayer | OfflinePlayer) -> str:
     millis = player.remaining_millis
+    if millis == -1:
+        return "Unlimited"
     return "—" if millis is None else duration((millis + 999) // 1000)
 
 

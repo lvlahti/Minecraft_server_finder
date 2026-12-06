@@ -19,6 +19,10 @@ function showOperator(screen) {
     const form = node("div");
     const panel = node("div");
     const heading = node("p");
+    const profile = node("div", null, "profile-card");
+    profile.hidden = true;
+    const serverHeader = node("div", null, "operator-header");
+    serverHeader.append(heading, profile);
     const contents = node("div");
     const search = field("Search players");
     const profilesBox = choices("Saved server", [["", "New server"]]);
@@ -30,7 +34,8 @@ function showOperator(screen) {
     const port = field("SSH port", "22", "number");
     const bridgePort = field("Bridge port", "8765", "number");
     const method = choices("SSH authentication", [["Password", "Password"], ["Private key", "Private key"]], "Password");
-    const remember = check("Remember passwords on this device");
+    const remember = check("Remember SSH credential on this device");
+    const archived = check("Archived players");
     const keyStatus = node("span");
     let keyPath = "";
     const advanced = node("details");
@@ -42,12 +47,14 @@ function showOperator(screen) {
     const connect = button("Connect", connectServer);
     form.append(section("SSH Connection", body(profilesBox.label, fields(host, user, password, operator),
         advanced, group(remember.label, connect, button("Forget server", forget)))));
-    panel.append(heading, group(button("Disconnect", disconnect),
-        ...["Online", "Offline", "Bans", "Server"].map(name => button(name, () => {
+    const tabs = group(button("Disconnect", disconnect),
+        ...["Online", "Offline", "Bans", "Server", "Plugins"].map(name => button(name, () => {
             tab = name;
             offset = 0;
             redraw();
-        }))), search.label, contents);
+        })));
+    tabs.classList.add("operator-tabs");
+    panel.append(serverHeader, tabs, group(search.label, archived.label), contents);
     panel.hidden = true;
     screen.append(form, panel);
 
@@ -72,7 +79,8 @@ function showOperator(screen) {
         keyStatus.textContent = keyPath ? "Private key selected" : "";
         remember.input.checked = !!(profile && AndroidFinder.getCredentials(profile.identity));
         password.input.value = operator.input.value = "";
-        password.input.placeholder = operator.input.placeholder = remember.input.checked ? "Saved" : "";
+        password.input.placeholder = remember.input.checked ? "Saved" : "";
+        operator.input.placeholder = "";
     }
 
     profilesBox.input.addEventListener("change", () => applyProfile(profiles.find(p => p.identity === profilesBox.input.value)));
@@ -81,6 +89,7 @@ function showOperator(screen) {
         password.label.firstChild.textContent = method.input.value === "Private key" ? "Key passphrase" : "SSH password";
     });
     search.input.addEventListener("input", () => { offset = 0; redraw(); });
+    archived.input.addEventListener("change", () => { offset = 0; redraw(); });
 
     const initialise = run(async () => {
         profiles = await request("profiles");
@@ -112,7 +121,6 @@ function showOperator(screen) {
                 if (protectedValues) {
                     const secrets = JSON.parse(protectedValues);
                     details.ssh ||= secrets.ssh;
-                    details.password ||= secrets.password;
                 }
             }
             status("Connecting via SSH…");
@@ -127,7 +135,7 @@ function showOperator(screen) {
             roster = result.roster;
             const identity = result.profile.identity;
             const secure = AndroidFinder.rememberCredentials(identity, remember.input.checked
-                ? JSON.stringify({ssh: details.ssh, password: details.password}) : "");
+                ? JSON.stringify({ssh: details.ssh}) : "");
             profiles = await request("profiles");
             showProfiles(identity);
             applyProfile(result.profile);
@@ -135,7 +143,13 @@ function showOperator(screen) {
             avatars = {};
             form.hidden = true;
             panel.hidden = false;
-            status(secure ? "Connected via SSH" : "Connected via SSH. Android could not save the passwords.");
+            status(secure ? "Connected via SSH" : "Connected via SSH. Android could not save the SSH credential.");
+            if (roster.server_profile) {
+                const session = connections;
+                op("profile", {action: "profile-read"}).then(data => {
+                    if (session === connections && active) renderProfile(data);
+                }).catch(error => { if (active && session === connections) status(error.message); });
+            }
             redraw();
         } finally {
             connect.disabled = false;
@@ -147,6 +161,7 @@ function showOperator(screen) {
         connections++;
         roster = null;
         lastView = "";
+        profile.hidden = true;
         panel.hidden = true;
         form.hidden = false;
         status("Disconnected.");
@@ -162,7 +177,9 @@ function showOperator(screen) {
             if (!active || session !== connections) return;
             roster = next;
             heading.textContent = `${roster.server} · ${roster.minecraft} · ${roster.players.length}/${roster.maximum} online`;
-            search.label.hidden = view === "Server" || view === "Bans";
+            search.label.hidden = view !== "Online" && view !== "Offline";
+            archived.label.hidden = view !== "Offline" || !roster.offline_archive;
+            [...tabs.children].forEach(item => item.classList.toggle("active", item.textContent === view));
             let data;
             if (view === "Online") {
                 const term = search.input.value.toLowerCase();
@@ -170,17 +187,20 @@ function showOperator(screen) {
                 const needed = data.slice(offset, offset + 40).filter(p => p.texture && !(p.texture in avatars)).map(p => p.texture);
                 if (needed.length) Object.assign(avatars, await op("avatars", {ids: [...new Set(needed)]}));
             } else if (view === "Offline") {
-                data = roster.offline_players ? await op("offline", {offset, query: search.input.value}) : null;
+                data = roster.offline_players ? await op("offline", {offset, query: search.input.value, archived: archived.input.checked}) : null;
             } else if (view === "Bans") {
                 data = roster.moderation ? await op("bans") : null;
-            } else {
+            } else if (view === "Server") {
                 data = roster.server_settings ? await op("settings") : null;
+            } else {
+                data = [roster.time_limit_admin, roster.plugin_controls, roster.luckperms_admin, roster.essentials];
             }
             if (!active || session !== connections || tab !== view) return;
             const current = JSON.stringify([view, offset, data]);
             if (current === lastView) return;
             lastView = current;
             if (view === "Server") renderSettings(data);
+            else if (view === "Plugins") renderPluginTabs(contents, roster);
             else if (view === "Bans") renderBans(data);
             else if (view === "Offline") renderOffline(data);
             else renderOnline(data);
@@ -189,6 +209,13 @@ function showOperator(screen) {
         } finally {
             reader = false;
         }
+    }
+
+    function renderProfile(data) {
+        const text = node("div", null, "motd");
+        formatRuns(text, data.motd);
+        profile.replaceChildren(icon(data.icon, 64, "—"), body(text, button("Edit Profile…", () => profileEditor(renderProfile))));
+        profile.hidden = false;
     }
 
     function paging(total) {
@@ -201,8 +228,10 @@ function showOperator(screen) {
 
     function renderOnline(players) {
         if (offset >= players.length && offset) offset = Math.max(0, Math.floor((players.length - 1) / 40) * 40);
-        const table = makeTable(["Avatar", "Player", "Ping", "Game mode", "Actions"], players.slice(offset, offset + 40).map(player => [
-            icon(avatars[player.texture], 20, "▧"), player.name, String(player.ping), player.mode, button("Actions", () => playerMenu(player)),
+        const table = makeTable(["Avatar", "Player", "UUID", "Ping", "Game mode", "Time Left", "Last login", "Role", "Playtime", "Actions"], players.slice(offset, offset + 40).map(player => [
+            icon(avatars[player.texture], 20, "▧"), player.name, player.uuid, String(player.ping), player.mode, remainingLabel(player),
+            player.last_login || "—", player.role || "—", player.play_ticks == null ? "—" : Math.floor(player.play_ticks / 1200) + "m",
+            button("Actions", () => playerMenu(player)),
         ]));
         contents.replaceChildren(group(button("All online players", () => playerMenu(null))), table, paging(players.length));
     }
@@ -210,8 +239,9 @@ function showOperator(screen) {
     function renderOffline(data) {
         if (!data) { contents.textContent = "Update Bridge to view offline players."; return; }
         offset = data.offset;
-        contents.replaceChildren(makeTable(["Player", "UUID", "Actions"], data.players.map(p =>
-            [p.name || "Unknown name", p.uuid, button("Actions", () => playerMenu(p, true))])), paging(data.total));
+        contents.replaceChildren(makeTable(["Player", "UUID", "Time Left", "Last login", "Role", "Playtime", "Actions"], data.players.map(p =>
+            [p.name || "Unknown name", p.uuid, remainingLabel(p), p.last_login || "—", p.role || "—",
+                p.play_ticks == null ? "—" : Math.floor(p.play_ticks / 1200) + "m", button("Actions", () => playerMenu(p, true))])), paging(data.total));
     }
 
     function renderBans(data) {
@@ -239,6 +269,24 @@ function showOperator(screen) {
             if (offline ? roster.offline_inventory : roster.inventory_read) {
                 add(offline ? "Saved inventory" : "Open inventory", () => inventoryView(player, offline, roster));
             }
+            if (offline && roster.offline_archive && player.name) add(archived.input.checked ? "Restore profile" : "Archive profile", () => {
+                if (confirm(archived.input.checked ? "Restore this player profile?" : "Archive this player profile?")) {
+                    return act("archive", {name: player.name, uuid: player.uuid, archived: !archived.input.checked});
+                }
+            });
+            if (roster.luckperms_admin) {
+                add("Permissions…", () => permissionsView(null, player));
+                add("Change role…", async () => {
+                    const data = await op("luckperms", {action: "catalog"});
+                    const selection = choices("Role", data.groups.map(g => [g.name, g.name]), player.role);
+                    const popup = dialog("Primary group", body(selection.label, button("Apply", async () => {
+                        const current = await op("luckperms", {action: "read-user", uuid: player.uuid, offset: 0});
+                        await op("luckperms", {action: "set-primary", uuid: player.uuid, group: selection.input.value, expected: current.primary});
+                        popup.close();
+                        redraw();
+                    })));
+                });
+            }
         } else {
             add("Copy UUIDs", () => AndroidFinder.copy(roster.players.map(p => p.uuid).join("\n")));
             if (roster.inventory_read) add("Browse inventories", () => {
@@ -247,19 +295,49 @@ function showOperator(screen) {
         }
         if (roster.moderation && (player || roster.bulk_actions)) {
             for (const action of offline ? ["ban"] : ["kick", "ban"]) {
-                add(action === "kick" ? "Kick" : "Ban", () => player
-                    ? act("moderate", {action, uuid: player.uuid}) : act("batch", {action, options: {}}));
+                add(action === "kick" ? "Kick" : "Ban", () => moderationDialog(action, player, options => player
+                    ? act("moderate", {action, uuid: player.uuid, ...options}) : act("batch", {action, options})));
             }
         }
         if (!offline && roster.player_management && (player || roster.bulk_actions)) {
             add("Game Mode", () => dialog("Game Mode", group(...["SURVIVAL", "CREATIVE", "ADVENTURE", "SPECTATOR"].map(mode =>
                 button(mode, async () => { await send("gamemode", {mode}); document.querySelector("dialog[open]").close(); })))));
             add("Teleport", () => teleportView(player, roster, send));
+            if (roster.essentials) {
+                add("Teleport to warp…", async () => {
+                    const data = await op("essentials", {action: "locations"});
+                    const select = choices("Warp", data.warps.map(w => [w.name, w.name]));
+                    const window = dialog("Teleport to warp", body(select.label, button("Teleport", async () => {
+                        if (!select.input.value) throw new Error("Choose a warp.");
+                        await send("teleport-warp", {warp: select.input.value});
+                        window.close();
+                    })));
+                });
+                add("Teleport home…", async () => {
+                    const homes = player ? (await op("essentials", {action: "homes", uuid: player.uuid})).homes : [];
+                    const select = choices("Home", [["", "Default home"], ...homes.map(h => [h.name, h.name + " · " + pointText(h)])]);
+                    const window = dialog("Teleport home", body(select.label, button("Teleport", async () => {
+                        await send("teleport-home", {home: select.input.value});
+                        window.close();
+                    })));
+                });
+                if (roster.jail_admin) add("Jail…", async () => {
+                    const data = await op("essentials", {action: "locations"});
+                    const select = choices("Jail", data.jails.map(j => [j.name, j.name]));
+                    const minutes = field("Minutes", "10", "number");
+                    const modal = dialog("Jail", body(fields(select, minutes), button("Apply", async () => {
+                        if (!select.input.value || !/^\d+$/.test(minutes.input.value)) throw new Error("Choose a jail and enter whole minutes.");
+                        await send("jail", {jail: select.input.value, minutes: Number(minutes.input.value)});
+                        modal.close();
+                    })));
+                });
+            }
             add("Heal & Feed", () => send("heal"));
             add("Kill", () => send("kill"));
             if (!player?.frozen || !player) add("Freeze", () => send("freeze", {value: true}));
             if (player?.frozen || !player) add("Unfreeze", () => send("freeze", {value: false}));
             add("Attributes", () => attributesView(player, roster, send));
+            if (roster.extended_actions) add("Burn…", () => timedPlayerAction("Burn", "seconds", seconds => send("burn", {seconds})));
         }
         if (player?.name && roster.authme_admin) add("AuthMe", () => authView(player));
         else if (player?.name && roster.plugins.some(entry => entry[0] === "AuthMe")) {
@@ -272,6 +350,8 @@ function showOperator(screen) {
         const rate = field("Tick rate", String(data.tick_rate), "number");
         const world = choices("World", data.worlds.map(w => [w.uuid, w.name]), selectedWorld || data.worlds[0]?.uuid);
         const enabled = check("Enable whitelist", data.whitelist_enabled === true);
+        const gameMode = choices("Default game mode", ["SURVIVAL", "CREATIVE", "ADVENTURE", "SPECTATOR"].map(x => [x, x]), data.default_game_mode);
+        gameMode.input.addEventListener("change", run(() => change("default-game-mode", gameMode.input.value)));
         const name = field("Java username");
         const worldPanel = node("div");
 
@@ -296,12 +376,26 @@ function showOperator(screen) {
             const keep = check("Keep inventory", selected.keep_inventory);
             const weather = choices("Weather", ["clear", "rain", "thunder"].map(x => [x, x]), selected.weather);
             const difficulty = choices("Difficulty", ["PEACEFUL", "EASY", "NORMAL", "HARD"].map(x => [x, x]), selected.difficulty);
-            const time = choices("Time", [["", `${selected.time} ticks`], ["1000", "Day"], ["6000", "Noon"], ["13000", "Night"], ["18000", "Midnight"]], "");
+            const time = choices("Time", [["", "Choose a time"], ["1000", "Day"], ["6000", "Noon"], ["13000", "Night"], ["18000", "Midnight"]], "");
             for (const [field, key] of [[pvp, "pvp"], [keep, "keep-inventory"], [weather, "weather"], [difficulty, "difficulty"], [time, "time"]]) {
                 field.input.addEventListener("change", run(() => change(key, field.input.type === "checkbox"
                     ? field.input.checked : key === "time" ? Number(field.input.value) : field.input.value, selected.uuid)));
             }
-            worldPanel.replaceChildren(group(pvp.label, keep.label), fields(weather, difficulty, time));
+            const custom = button("Custom time…", () => {
+                const clock = field("Local Minecraft time", "17:20", "time");
+                const popup = dialog("Set time", body(clock.label, button("Apply", async () => {
+                    if (!clock.input.value) throw new Error("Choose a time.");
+                    const [hour, minute] = clock.input.value.split(":").map(Number);
+                    await change("time", Math.floor(((hour * 60 + minute + 1080) % 1440) * 1000 / 60), selected.uuid);
+                    popup.close();
+                })));
+            });
+            const spawn = button("Set world spawn…", () => {
+                const location = locationFields({worlds: [selected]});
+                const popup = dialog("World spawn", body(node("p", selected.spawn ? pointText(selected.spawn) : ""), location.controls,
+                    button("Save spawn", async () => { await op("settings", {change: {setting: "world-spawn", ...location.read()}}); popup.close(); lastView = ""; redraw(); })));
+            });
+            worldPanel.replaceChildren(group(pvp.label, keep.label), fields(weather, difficulty, time), group(custom, spawn));
         }
 
         world.input.addEventListener("change", drawWorld);
@@ -313,7 +407,7 @@ function showOperator(screen) {
         contents.replaceChildren(
             section("Server ticks", body(fields(rate), group(button("Apply tick rate", () => change("tick-rate", Number(rate.input.value))),
                 button(data.frozen ? "Resume ticks" : "Freeze ticks", () => change("freeze-ticks", !data.frozen))))),
-            section("World", body(world.label, worldPanel)),
+            section("World", body(world.label, gameMode.label, worldPanel)),
             section("Whitelist", body(enabled.label, data.whitelist_enabled == null
                 ? node("p", "Install Bridge 1.4.0 or later to use Whitelist.")
                 : body(group(name.label, add), makeTable(["Allowed player", "Action"], data.whitelisted.map(row =>
@@ -382,6 +476,7 @@ async function attributesView(player, roster, send) {
                     await send("attribute", {attribute: row.key, value: Number(value.input.value)});
                     await refresh();
                 }), button("Reset", async () => {
+                    if (!player && !confirmTwice("Reset this attribute for all online players?")) return;
                     await send("attribute", player ? {attribute: row.key, value: row.default} : {attribute: row.key, reset: true});
                     await refresh();
                 }))];
@@ -513,6 +608,20 @@ async function inventoryView(player, offline, roster) {
             trash.addEventListener("dragover", event => event.preventDefault());
             trash.addEventListener("drop", run(() => move(null)));
             surface.append(trash);
+        }
+        if (writable && roster.inventory_clear && current.slots.length) {
+            surface.append(button("Clear inventory…", async () => {
+                const revision = current.revision;
+                if (!confirmTwice("Delete all items and equipment in this inventory?") || writing || current.revision !== revision) return;
+                writing = true;
+                try {
+                    current = await op("clear", {uuid: player.uuid, revision});
+                    selection = null;
+                    render();
+                } finally {
+                    writing = false;
+                }
+            }));
         }
     }
 

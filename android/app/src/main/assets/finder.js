@@ -3,6 +3,7 @@
 let rememberedRange;
 
 function showFinder(screen) {
+    screen.className = "finder-view";
     const first = field("Start IP or CIDR", "127.0.0.1");
     const last = field("End IP", "127.0.0.1");
     const java = check("Java", true);
