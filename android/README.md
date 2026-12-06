@@ -16,6 +16,7 @@ The Android project uses the desktop status, storage and SSH Bridge engines with
 Use Android SDK platform 35, build tools 35.0.0, JDK 17 or newer, Python 3.13 and Gradle 8.13. Open the `android` directory in Android Studio or run the following from the repository root.
 
 ```sh
+python -m pip wheel --no-deps --wheel-dir android/app/calendar-wheels jalaali==0.0.1
 gradle -p android :app:assembleRelease
 ```
 

@@ -34,7 +34,9 @@ jobs:
           python -m unittest discover -s android/tests
           for file in android/app/src/main/assets/*.js; do node --check "$file"; done
       - name: Build unsigned release APK
-        run: gradle -p android :app:assembleRelease --no-daemon
+        run: |
+          python -m pip wheel --no-deps --wheel-dir android/app/calendar-wheels jalaali==0.0.1
+          gradle -p android :app:assembleRelease --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: minecraft-server-finder-android-unsigned

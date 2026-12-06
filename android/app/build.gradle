@@ -69,7 +69,7 @@ chaquopy {
             install 'Pillow>=11.0,<14'
             install 'paramiko==5.1.0'
             install 'PyNBT==3.2.0'
-            install 'jalaali==0.0.1'
+            install './calendar-wheels/jalaali-0.0.1-py3-none-any.whl'
             install './mutf8-portable'
         }
     }
