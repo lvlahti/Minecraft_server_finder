@@ -45,16 +45,10 @@ final class EssentialsAccess {
         }
     }
 
-    private record JailRules(Method send, Method setJail, Method setTimeout, Method setOnlineTime) {
-        static JailRules detect(Class<?> jails, Class<?> user) {
+    private record JailRules(Method setJail, Method setTimeout, Method setOnlineTime) {
+        static JailRules detect(Class<?> user) {
             try {
-                var send = java.util.Arrays.stream(jails.getMethods())
-                        .filter(method -> method.getName().equals("sendToJail") && method.getParameterCount() == 3)
-                        .filter(method -> method.getParameterTypes()[0].isAssignableFrom(user)
-                                && method.getParameterTypes()[1] == String.class
-                                && method.getParameterTypes()[2] == java.util.concurrent.CompletableFuture.class)
-                        .findFirst().orElseThrow(NoSuchMethodException::new);
-                return new JailRules(send, user.getMethod("setJail", String.class),
+                return new JailRules(user.getMethod("setJail", String.class),
                         user.getMethod("setJailTimeout", long.class), user.getMethod("setOnlineJailedTime", long.class));
             } catch (ReflectiveOperationException | LinkageError unavailable) {
                 return null;
@@ -92,7 +86,7 @@ final class EssentialsAccess {
         jails = points(api.getMethod("getJails"), "getJail", "setJail", true);
         spawn = SpawnAccess.detect(spawnPlugin);
         jailAdmin = JailAdmin.detect(api, user);
-        jailRules = JailRules.detect(jails.getter().getReturnType(), user);
+        jailRules = JailRules.detect(user);
     }
 
     private static Points points(Method getter, String get, String set, boolean reload) throws ReflectiveOperationException {
@@ -165,16 +159,34 @@ final class EssentialsAccess {
             if (names(points.names(), service).stream().anyMatch(name::equalsIgnoreCase)) {
                 throw new BridgeHttp.Failure(409, "location-exists");
             }
-            call(points.save(), service, name, point);
             if (points.reload()) {
-                try {
-                    call(service.getClass().getMethod("reloadConfig"), service);
-                } catch (NoSuchMethodException unavailable) {
-                    throw new BridgeHttp.Failure(503, "essentials-api");
-                }
+                saveJail(points, service, name, point);
+            } else {
+                call(points.save(), service, name, point);
             }
         }
         return locations();
+    }
+
+    private static void saveJail(Points points, Object service, String name, Location location) {
+        try {
+            var reload = service.getClass().getMethod("reloadConfig");
+            try {
+                var begin = service.getClass().getMethod("startTransaction");
+                var end = service.getClass().getMethod("stopTransaction", boolean.class);
+                call(begin, service);
+                try {
+                    call(points.save(), service, name, location);
+                } finally {
+                    call(end, service, true);
+                }
+            } catch (NoSuchMethodException legacy) {
+                call(points.save(), service, name, location);
+            }
+            call(reload, service);
+        } catch (NoSuchMethodException unavailable) {
+            throw new BridgeHttp.Failure(503, "essentials-api");
+        }
     }
 
     JsonObject deleteLocation(Server server, String action, JsonObject request) {
@@ -268,7 +280,7 @@ final class EssentialsAccess {
     }
 
     void applyRuleJail(Server server, Player player, String jail, int minutes) {
-        validateRuleJail(jail);
+        Location destination = requiredLocation(jails.location(), call(jails.getter(), plugin), jail, "jail-unavailable");
         Object account = user(player.getUniqueId());
         if (!Boolean.TRUE.equals(call(isJailed, account))) {
             if (minutes > 0) jailCommand(server, player, player.getName(), jail, minutes + "m");
@@ -276,15 +288,19 @@ final class EssentialsAccess {
             return;
         }
         if (minutes > 0 || ((Number) call(jailAdmin.timeout(), account)).longValue() <= 0) return;
-        var future = new java.util.concurrent.CompletableFuture<Boolean>();
-        future.thenAccept(success -> {
-            if (success && Boolean.TRUE.equals(call(isJailed, account))) {
-                call(jailRules.setJail(), account, jail);
-                call(jailRules.setTimeout(), account, 0L);
-                call(jailRules.setOnlineTime(), account, 0L);
-            }
-        });
-        call(jailRules.send(), call(jails.getter(), plugin), account, jail, future);
+        // Essentials redirects a jailed player's teleports to their recorded jail.
+        String previous = (String) call(jailAdmin.location(), account);
+        call(jailRules.setJail(), account, jail);
+        player.teleportAsync(destination, org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN)
+                .whenComplete((success, error) -> {
+                    if (!Boolean.TRUE.equals(call(isJailed, account)) || !jail.equals(call(jailAdmin.location(), account))) return;
+                    if (error == null && Boolean.TRUE.equals(success)) {
+                        call(jailRules.setTimeout(), account, 0L);
+                        call(jailRules.setOnlineTime(), account, 0L);
+                    } else {
+                        call(jailRules.setJail(), account, previous);
+                    }
+                });
     }
 
     JsonObject manageJail(Server server, String action, JsonObject request) {
