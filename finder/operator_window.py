@@ -37,6 +37,7 @@ from .operator_bridge import (
 )
 from .operator_inventory import InventoryWindow
 from .operator_plugins import PluginsPanel
+from .operator_profile import ServerProfileCard
 from .operator_role import RoleWindow
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
@@ -137,7 +138,11 @@ class OperatorDialog:
             self.start_ssh, self.disconnect,
         )
 
-        ttk.Label(panel, textvariable=self.summary, anchor="w", wraplength=690).grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        heading = ttk.Frame(panel)
+        heading.grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        self.profile_card = ServerProfileCard(heading, self.io)
+        self.profile_card.frame.pack(side="right", padx=(8, 0))
+        ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380).pack(side="left", fill="x", expand=True)
         self.tabs = ttk.Notebook(panel)
         self.tabs.grid(row=2, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
@@ -360,6 +365,7 @@ class OperatorDialog:
         self.connection = connection
         self.ssh_defaults = replace(login, secret="")
         issue = self.ssh_setup.remember_success(login)
+        self.profile_card.connected(connection, roster.server_profile)
         self.show_roster(roster)
         self.show_ssh_form(False)
         self.status.set(f"Connected via SSH · {issue}" if issue else "Connected via SSH · Live")
@@ -412,6 +418,8 @@ class OperatorDialog:
         except (BridgeError, SSHError) as error:
             self.live_failed = True
             self.status.set(f"{error} Showing the last update.")
+        if self.roster is not None:
+            self.profile_card.live(not self.live_failed, len(self.roster.players), self.roster.maximum)
         self.update_controls()
         self.schedule_live(LIVE_MS if view == self.poll_view() else 0)
 
@@ -421,6 +429,7 @@ class OperatorDialog:
         detected = ", ".join(f"{name} {version}" for name, version in roster.plugins)
         text = f"{roster.server} · {roster.minecraft} · {len(roster.players):,} / {roster.maximum:,} online"
         self.summary.set(text + (f"\nDetected plugins: {detected}" if detected else ""))
+        self.profile_card.live(True, len(roster.players), roster.maximum)
         if not roster.moderation:
             self.show_bans(())
         if self.settings is None and roster.server_settings and self.connection is not None:
@@ -526,6 +535,7 @@ class OperatorDialog:
             self.connection.close()
         self.connection = None
         self.roster = None
+        self.profile_card.disconnected()
         self.live_failed = False
         self.avatar_future = None
         self.photos.clear()
@@ -539,7 +549,7 @@ class OperatorDialog:
         self.search.set("")
 
     def update_restart_blocker(self) -> str:
-        if self.busy or (self.inventory is not None and self.inventory.move_task is not None):
+        if self.busy or self.profile_card.pending or (self.inventory is not None and self.inventory.move_task is not None):
             return "Wait for the current operator action to finish before updating."
         return ""
 

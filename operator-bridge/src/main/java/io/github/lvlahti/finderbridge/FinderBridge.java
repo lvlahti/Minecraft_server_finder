@@ -69,6 +69,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private EssentialsAccess essentials;
     private WorldEntities entities;
     private PluginControls pluginControls;
+    private ServerProfile profile;
     private LuckPermsAccess luckPerms;
     private boolean luckPermsAdmin;
     private boolean inventoryRead;
@@ -122,6 +123,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     moderation ? this::moderate : null);
             if (serverSettings) {
                 try {
+                    profile = new ServerProfile(getServer(), base);
+                    plugins.registerEvents(profile, this);
+                } catch (Exception error) {
+                    getLogger().warning("The server profile could not be loaded. Check server-profile.json.");
+                }
+            }
+            if (serverSettings) {
+                try {
                     entities = new WorldEntities(this, base.resolve("saved-entities.json"));
                     plugins.registerEvents(entities, this);
                 } catch (IOException invalid) {
@@ -145,7 +154,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     playerManagement ? action -> onServer(() -> archive(action)) : null,
                     essentials != null ? action -> onServer(() -> essentialsAction(action)) : null,
                     entities != null ? action -> onServer(() -> entities.execute(action)) : null,
-                    action -> onServer(() -> pluginControls.execute(action)),
+                    action -> onServer(() -> {
+                        String name = BridgeHttp.text(action, "action", 24);
+                        if (name.equals("profile-read") || name.equals("profile-save")) {
+                            if (profile == null) throw new BridgeHttp.Failure(403);
+                            return profile.execute(action);
+                        }
+                        return pluginControls.execute(action);
+                    }),
                     inventoryWrite ? (id, action) -> onServer(() -> clearInventory(id, action)) : null,
                     luckPermsAdmin ? this::luckPermsAction : null));
             plugins.registerEvents(this, this);
@@ -288,6 +304,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("entityControls", entities != null);
         result.addProperty("pluginControls", pluginControls.available());
         result.addProperty("timeLimitAdmin", pluginControls.timeLimitAvailable());
+        result.addProperty("serverProfile", profile != null);
         if (playerManagement || serverSettings) {
             JsonArray worlds = new JsonArray();
             for (var world : getServer().getWorlds()) {

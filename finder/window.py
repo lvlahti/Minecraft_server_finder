@@ -1073,6 +1073,9 @@ class FinderWindow:
 
     def reset_settings(self) -> None:
         if self.session is None:
+            from .confirmation import confirm_reset
+            if not confirm_reset(self.root, "Reset all scan settings to their defaults?"):
+                return
             loopback = IPv4Address("127.0.0.1")
             self.set_settings(ScanOptions(loopback, loopback, DEFAULT_JAVA_PORT, DEFAULT_BEDROCK_PORT,
                                           DEFAULT_TIMEOUT_MS, DEFAULT_WORKERS))

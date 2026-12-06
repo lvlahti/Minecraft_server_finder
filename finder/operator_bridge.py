@@ -137,6 +137,7 @@ class OperatorRoster:
     luckperms_admin: bool = False
     jail_admin: bool = False
     time_limit_admin: bool = False
+    server_profile: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -411,6 +412,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("luckPermsAdmin") is True,
             data.get("jailAdmin") is True,
             data.get("timeLimitAdmin") is True,
+            data.get("serverProfile") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None

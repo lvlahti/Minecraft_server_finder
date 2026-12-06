@@ -6,6 +6,7 @@ import re
 import tkinter as tk
 from tkinter import ttk
 
+from .confirmation import confirm_reset
 from .minecraft_window import when_finished
 from .operator_actions import GAME_MODES, clock_time_dialog, point_dialog
 from .operator_bridge import (
@@ -410,6 +411,9 @@ class AttributeWindow:
     def apply(self, reset: bool = False) -> None:
         row = self.selected()
         if row is None or self.busy:
+            return
+        if reset and self.player is None and not confirm_reset(
+                self.window, f"Reset {row.key} for all online players?"):
             return
         try:
             value = row.default if reset else float(self.value.get().strip())

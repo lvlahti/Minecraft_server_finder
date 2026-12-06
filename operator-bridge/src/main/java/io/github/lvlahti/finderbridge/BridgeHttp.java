@@ -158,6 +158,14 @@ final class BridgeHttp implements AutoCloseable {
             }
             return allowed(operations.plugins()).apply(payload);
         }
+        if (path.equals("/v1/server-profile")) {
+            requireMethod(request, "POST");
+            var payload = body(request, 96 * 1024);
+            if (!java.util.Set.of("profile-read", "profile-save").contains(text(payload, "action", 24))) {
+                throw new Failure(400);
+            }
+            return allowed(operations.plugins()).apply(payload);
+        }
         if (path.equals("/v1/offline-archive") || path.equals("/v1/essentials")
                 || path.equals("/v1/world-entities") || path.equals("/v1/plugins") || path.equals("/v1/luckperms")) {
             requireMethod(request, "POST");

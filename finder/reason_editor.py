@@ -4,12 +4,13 @@ from collections.abc import Iterator
 import tkinter as tk
 from tkinter import font, ttk
 
-from .moderation_text import COLORS, REASON_LIMIT, STYLES, FormattedReason, encode_reason
+from .moderation_text import COLORS, REASON_LIMIT, STYLES, FormattedReason, encode_reason, reason_runs
 
 
 class ReasonEditor:
-    def __init__(self, parent: ttk.Frame) -> None:
-        ttk.Label(parent, text="Reason").pack(anchor="w")
+    def __init__(self, parent: ttk.Frame, *, title="Reason", limit=REASON_LIMIT) -> None:
+        self.limit = limit
+        ttk.Label(parent, text=title).pack(anchor="w")
         self.entry = tk.Text(parent, width=48, height=4, wrap="word", relief="sunken", borderwidth=2,
                              highlightthickness=0, padx=6, pady=5, undo=True, exportselection=False,
                              background="#252525", foreground="#ffffff", insertbackground="#ffffff",
@@ -88,9 +89,15 @@ class ReasonEditor:
         self.entry.mark_set("insert", last)
         self.entry.focus_set()
 
+    def set(self, value: str) -> None:
+        self.entry.delete("1.0", "end")
+        for text, style in reason_runs(value):
+            self.entry.insert("end", text, (self.tag_for(style),) if style else ())
+        self.entry.edit_reset()
+
     def get(self) -> FormattedReason:
         reason = encode_reason((self.entry.get(start, end), style)
                                for start, end, style in self.ranges("1.0", "end-1c"))
-        if len(reason.text.encode("utf-16-le")) > REASON_LIMIT * 2:
-            raise ValueError("Shorten the reason or use fewer color and style changes.")
+        if len(reason.text.encode("utf-16-le")) > self.limit * 2:
+            raise ValueError("Shorten the text or use fewer color and style changes.")
         return reason

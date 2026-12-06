@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.17.0-preview.1
+
+- Replaced the TimeLimit YAML editor with forms for quota, refill, weekdays, multiple time ranges, date exceptions, and messages. Requires TimeLimit 1.3.0.
+- Added the Minecraft server-list profile to the Operator Panel header. Edit the styled description and 64 × 64 PNG icon with Bridge 1.10.0.
+- Added two confirmations for bulk quota and attribute resets, clearing a full inventory, and restoring scan settings.
+
 ## v1.16.0-preview.1
 
 - Added **Plugins → TimeLimit** for editing the quota and refill policy, weekly calendar and date overrides, and player messages. The tab also reads and adjusts individual player balances.

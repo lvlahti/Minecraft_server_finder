@@ -8,6 +8,7 @@ from tkinter import filedialog, ttk
 
 from PIL import Image, ImageTk
 
+from .confirmation import confirm_reset
 from .item_icons import ItemIcons
 from .minecraft_window import when_finished
 from .operator_bridge import (
@@ -276,6 +277,11 @@ class InventoryWindow:
     def clear_all(self) -> None:
         snapshot = self.snapshot
         if not self.can_clear or self.move_task is not None or not snapshot or not snapshot.revision or not self.slots:
+            return
+        if not confirm_reset(self.window, "Delete all items and equipment in this inventory?"):
+            return
+        if not self.snapshot or self.snapshot.revision != snapshot.revision or self.move_task is not None:
+            self.status.set("The inventory changed. Review it before clearing again.")
             return
         self.generation += 1
         self.drag = None
