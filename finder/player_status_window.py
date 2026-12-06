@@ -269,6 +269,8 @@ class PlayerStatusPanel(ttk.Frame):
                 else:
                     self.render(view, data, live, token)
             except (BridgeError, SSHError) as error:
+                if self.header.get() == "Reading selected player…":
+                    self.header.set("Could not load the selected player.")
                 self.status.set(str(error))
         if self.pending is not None and self.loading is None:
             self.start()

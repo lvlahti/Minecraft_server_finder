@@ -255,7 +255,8 @@ async def read_body(response: aiohttp.ClientResponse, limit: int) -> bytes:
     return bytes(body)
 
 
-def request_json(connection: BridgeConnection, path: str, limit: int, payload: dict | None = None) -> dict:
+def request_json(connection: BridgeConnection, path: str, limit: int, payload: dict | None = None,
+                 *, protocol: int = 1) -> dict:
     credentials = base64.b64encode(f"finder:{connection.password}".encode("utf-8")).decode("ascii")
     headers = {"Authorization": f"Basic {credentials}", "Accept": "application/json", "Accept-Encoding": "identity"}
     method, request_body = "GET", b""
@@ -321,7 +322,7 @@ def request_json(connection: BridgeConnection, path: str, limit: int, payload: d
         data = json.loads(body)
     except (ValueError, RecursionError):
         raise BridgeError("The bridge returned invalid data.") from None
-    if not isinstance(data, dict) or type(data.get("protocol")) is not int or data["protocol"] != 1:
+    if not isinstance(data, dict) or type(data.get("protocol")) is not int or data["protocol"] != protocol:
         raise BridgeError("The bridge uses an unsupported protocol version.")
     return data
 

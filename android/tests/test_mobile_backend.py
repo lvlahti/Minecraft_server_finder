@@ -10,7 +10,7 @@ sys.path.insert(0, str(REPO / "android" / "app" / "src" / "main" / "python"))
 
 from finder.models import ServerStatus
 from mobile import create_runtime
-from test_operator_ssh import BRIDGE_PASSWORD, SSH_PASSWORD, ssh_bridge_fixture
+from test_operator_ssh import BRIDGE_PASSWORD, PLAYER, SSH_PASSWORD, ssh_bridge_fixture
 
 
 class AndroidBackendTest(TestCase):
@@ -66,5 +66,9 @@ class AndroidBackendTest(TestCase):
                 updated = request("operator", action="settings", args={"change": {"setting": "whitelist-enabled", "value": True}})
                 self.assertTrue(updated["whitelist_enabled"])
                 self.assertEqual(request("operator", action="offline", args={"offset": 0, "query": "return"})["total"], 1)
+                capabilities = request("operator", action="player-status", args={"query": {"action": "capabilities"}})
+                self.assertEqual((capabilities["protocol"], capabilities["status"]), (2, "ready"))
+                live = request("operator", action="player-status", args={"query": {"action": "live", "player": PLAYER}})
+                self.assertIn(["Health", "20"], live["display"])
             finally:
                 runtime.close()

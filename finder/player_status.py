@@ -6,7 +6,7 @@ from functools import lru_cache
 from math import isfinite
 
 from .images import load_png
-from .operator_bridge import BridgeError, fetch_textures, request_json, skin_head
+from .operator_bridge import fetch_textures, request_json, skin_head
 
 
 @dataclass(frozen=True)
@@ -121,10 +121,7 @@ EVENT_ITEMS = {"tntplace": "tnt", "tntprime": "tnt", "tntexplode": "tnt", "flint
 
 
 def fetch_status(connection, request):
-    result = request_json(connection, "/v1/player-status", 192 * 1024, request)
-    if result.get("protocol") != 2:
-        raise BridgeError("PlayerStatus API is not supported.")
-    return result
+    return request_json(connection, "/v1/player-status", 192 * 1024, request, protocol=2)
 
 
 def category_view(name, data, capability):

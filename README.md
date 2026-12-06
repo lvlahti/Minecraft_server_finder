@@ -8,8 +8,8 @@ Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Pur
 
 | Platform | Download |
 | --- | --- |
-| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.19.0-preview.1/Minecraft-Server-Finder.exe) |
-| Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.19.0-preview.1/Minecraft-Server-Finder-Android.apk) |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.19.0-preview.2/Minecraft-Server-Finder.exe) |
+| Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.19.0-preview.2/Minecraft-Server-Finder-Android.apk) |
 | Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.11.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.

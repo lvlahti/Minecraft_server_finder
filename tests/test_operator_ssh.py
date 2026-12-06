@@ -15,9 +15,10 @@ import paramiko
 from finder.operator_bridge import (
     BridgeError, authme_account, connect_ssh, fetch_bans, fetch_inventory, fetch_offline, fetch_offline_inventory,
     fetch_roster, get_attributes, get_server_settings, manage_online_players, manage_player, moderate_player,
-    move_inventory, trash_inventory,
+    move_inventory, request_json, trash_inventory,
 )
 from finder.operator_ssh import PASSWORD, SSHError, SSHHostKeyNeeded, SSHLogin
+from finder.player_status import fetch_status
 
 BRIDGE_PASSWORD = "fixture:نمونه"
 SSH_PASSWORD = "test-only-password"
@@ -92,6 +93,18 @@ class FixtureSSHServer(paramiko.ServerInterface):
             data = {"uuid": OFFLINE_PLAYER, "slots": [
                 {"section": "Hotbar", "slot": "1", "index": 0, "item": "minecraft:bread", "amount": 2}
             ]}
+        elif path == "/v1/player-status" and method == "POST":
+            action = args["action"]
+            if action == "capabilities":
+                data = {"protocol": 2, "status": "ready", "metrics": ["kill"], "auditAllowed": False}
+            else:
+                assert args["player"] == PLAYER
+                data = {"protocol": 2, "uuid": PLAYER, "name": "Miner"}
+                if action == "live":
+                    data.update(online=True, health=20, world="world")
+                else:
+                    assert action == "summary"
+                    data.update(found=True, stats={"kill": 3})
         elif path == "/v1/authme" and method == "POST":
             player, action = args["uuid"], args["action"]
             assert (player, args["name"]) in ((PLAYER, "Miner"), (OFFLINE_PLAYER, "Returning"))
@@ -384,6 +397,25 @@ class OperatorSSHTest(unittest.TestCase):
                 removed = get_server_settings(connection, {"setting": "whitelist-remove", "value": OFFLINE_PLAYER})
                 self.assertEqual(removed.whitelisted, ())
                 self.assertFalse(get_server_settings(connection, {"setting": "whitelist-enabled", "value": False}).whitelist_enabled)
+            finally:
+                connection.close()
+
+    def test_player_status_protocol_is_scoped_to_its_authenticated_endpoint(self):
+        with TemporaryDirectory() as directory, ssh_bridge_fixture() as (login, _stub):
+            trust = Path(directory) / "known-hosts"
+            with self.assertRaises(SSHHostKeyNeeded) as first:
+                connect_ssh(login, BRIDGE_PASSWORD, trust)
+            connection, _ = connect_ssh(login, BRIDGE_PASSWORD, trust, first.exception)
+            try:
+                capabilities = {"action": "capabilities"}
+                self.assertEqual(fetch_status(connection, capabilities)["status"], "ready")
+                live = fetch_status(connection, {"action": "live", "player": PLAYER})
+                self.assertEqual((live["online"], live["health"]), (True, 20))
+                summary = fetch_status(connection, {"action": "summary", "player": PLAYER})
+                self.assertEqual(summary["stats"], {"kill": 3})
+                with self.assertRaisesRegex(BridgeError, "unsupported protocol"):
+                    request_json(connection, "/v1/player-status", 4096, capabilities)
+                self.assertFalse(get_server_settings(connection).whitelist_enabled)
             finally:
                 connection.close()
 
