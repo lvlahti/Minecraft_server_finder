@@ -28,6 +28,7 @@ from finder.minecraft import (
 from finder.models import ScanOptions, bounded_int
 from finder.monitoring import AlertSettings, Monitor
 from finder.operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
+from finder import player_status as player_stats
 from finder.results import ResultFilters, ResultStore, SORT_KEYS
 from finder.scanner import ScanSession
 from finder.snapshots import load_scan, save_scan
@@ -329,6 +330,32 @@ class Operator:
                 return bridge.request_json(connection, "/v1/server-health", 16 * 1024, {"action": "server-health"})
             case "login-teleport":
                 return bridge.request_json(connection, "/v1/login-teleport", 512 * 1024, args)
+            case "dimensions":
+                return bridge.request_json(connection, "/v1/dimensions", 224 * 1024, args)
+            case "player-status":
+                query = args["query"]
+                result = player_stats.fetch_status(connection, query)
+                if query["action"] == "capabilities":
+                    result.update(categories=player_stats.CATEGORIES, periods=player_stats.PERIODS,
+                                  labels=player_stats.HISTORY_LABELS, states=player_stats.STATUS_LABELS)
+                elif query["action"] == "summary" and args.get("category"):
+                    result["display"] = player_stats.category_view(args["category"], result, args["capabilities"])
+                elif query["action"] == "live":
+                    result["display"] = player_stats.live_view(result, "position" in result or args.get("auditAllowed", False))
+                elif query["action"] == "details":
+                    for row in result.get("rows", []):
+                        row["display"] = player_stats.display_counter(query["metric"], row["value"])
+                return result
+            case "player-status-skin":
+                skin, avatar = player_stats.skin_images(args["texture"])
+                return {"skin": png(skin), "avatar": png(avatar)}
+            case "player-status-icons":
+                source = imported(self.path, args["file"], "client.zip") if args.get("file") else None
+                if self.artwork is None or self.artwork.source != source:
+                    self.artwork = ItemIcons(self.path / "imports", args["version"], source)
+                items = player_stats.minecraft_items(args["metric"], args["keys"][:50])
+                images = self.artwork.load(items)
+                return [png(images.get(item)) for item in items]
             case "plugin":
                 key = args.get("action")
                 if key not in ("overview", "authme-settings", "essentials-settings", "authme-accounts",

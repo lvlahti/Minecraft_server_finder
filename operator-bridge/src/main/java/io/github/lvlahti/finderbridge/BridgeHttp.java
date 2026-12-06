@@ -34,7 +34,7 @@ final class BridgeHttp implements AutoCloseable {
                       Function<JsonObject, JsonObject> authMe, Function<JsonObject, JsonObject> offlineArchive,
                       Function<JsonObject, JsonObject> essentials, Function<JsonObject, JsonObject> entities,
                       Function<JsonObject, JsonObject> plugins, BiFunction<UUID, JsonObject, JsonObject> clearInventory,
-                      Function<JsonObject, JsonObject> luckPerms) {
+                      Function<JsonObject, JsonObject> luckPerms, Function<JsonObject, JsonObject> playerStatus) {
         Operations(Supplier<JsonObject> roster, Function<UUID, JsonObject> inventory,
                    Supplier<JsonObject> bans, Function<JsonObject, JsonObject> moderate,
                    BiFunction<UUID, JsonObject, JsonObject> move, Function<JsonObject, JsonObject> playerAction,
@@ -43,7 +43,7 @@ final class BridgeHttp implements AutoCloseable {
                    Function<UUID, JsonObject> offlineInventory, BiFunction<UUID, JsonObject, JsonObject> trash,
                    Function<JsonObject, JsonObject> batch, Function<JsonObject, JsonObject> authMe) {
             this(roster, inventory, bans, moderate, move, playerAction, attributes, serverSettings, serverAction,
-                    offline, offlineInventory, trash, batch, authMe, null, null, null, null, null, null);
+                    offline, offlineInventory, trash, batch, authMe, null, null, null, null, null, null, null);
         }
     }
 
@@ -166,14 +166,21 @@ final class BridgeHttp implements AutoCloseable {
             }
             return allowed(operations.plugins()).apply(payload);
         }
-        if (path.equals("/v1/server-health") || path.equals("/v1/login-teleport")) {
+        if (path.equals("/v1/server-health") || path.equals("/v1/login-teleport") || path.equals("/v1/dimensions")) {
             requireMethod(request, "POST");
             var payload = body(request);
             String action = text(payload, "action", 24);
-            boolean matching = path.equals("/v1/server-health") ? action.equals("server-health")
-                    : action.equals("login-teleport-read") || action.equals("login-teleport-write");
+            boolean matching = switch (path) {
+                case "/v1/server-health" -> action.equals("server-health");
+                case "/v1/dimensions" -> action.equals("dimension-read") || action.equals("dimension-write");
+                default -> action.equals("login-teleport-read") || action.equals("login-teleport-write");
+            };
             if (!matching) throw new Failure(400);
             return allowed(operations.plugins()).apply(payload);
+        }
+        if (path.equals("/v1/player-status")) {
+            requireMethod(request, "POST");
+            return allowed(operations.playerStatus()).apply(body(request));
         }
         if (path.equals("/v1/offline-archive") || path.equals("/v1/essentials")
                 || path.equals("/v1/world-entities") || path.equals("/v1/plugins") || path.equals("/v1/luckperms")) {

@@ -138,6 +138,7 @@ class OperatorRoster:
     jail_admin: bool = False
     time_limit_admin: bool = False
     server_profile: bool = False
+    player_status: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -413,6 +414,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("jailAdmin") is True,
             data.get("timeLimitAdmin") is True,
             data.get("serverProfile") is True,
+            data.get("playerStatus") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
@@ -653,6 +655,10 @@ def skin_head(png: bytes) -> Image.Image | None:
 
 
 def fetch_heads(textures: tuple[str, ...]) -> dict[str, Image.Image | None]:
+    return fetch_textures(textures, skin_head)
+
+
+def fetch_textures(textures: tuple[str, ...], decode) -> dict[str, Image.Image | None]:
     async def load() -> dict[str, Image.Image | None]:
         results = dict.fromkeys(texture for texture in textures if TEXTURE_PATTERN.fullmatch(texture))
         limit = asyncio.Semaphore(5)
@@ -665,7 +671,7 @@ def fetch_heads(textures: tuple[str, ...]) -> dict[str, Image.Image | None]:
                     try:
                         async with session.get(url, allow_redirects=False) as response:
                             if response.status == 200:
-                                results[texture] = skin_head(await read_body(response, MAX_PNG_BYTES))
+                                results[texture] = decode(await read_body(response, MAX_PNG_BYTES))
                     except (OSError, TimeoutError, aiohttp.ClientError, BridgeError):
                         pass
 

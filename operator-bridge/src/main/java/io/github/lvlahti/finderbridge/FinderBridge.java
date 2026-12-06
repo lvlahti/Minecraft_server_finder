@@ -71,6 +71,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private PluginControls pluginControls;
     private ServerProfile profile;
     private LoginTeleport loginTeleport;
+    private PlayerStatusAccess playerStatus;
+    private DimensionAccess dimensions;
     private LuckPermsAccess luckPerms;
     private boolean luckPermsAdmin;
     private boolean inventoryRead;
@@ -120,6 +122,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             luckPermsAdmin = getConfig().getBoolean("luckperms-admin", true) && luckPerms != null;
             metadata = new PlayerMetadata(this, directory, authMeReader, luckPerms);
             essentials = EssentialsAccess.detect(plugins.getPlugin("Essentials"), plugins.getPlugin("EssentialsSpawn"));
+            playerStatus = new PlayerStatusAccess(plugins.getPlugin("lvl_PlayerStatus"),
+                    getConfig().getBoolean("player-status-audit", false));
             pluginControls = new PluginControls(getServer(), directory, authMe, essentials, serverSettings,
                     moderation ? this::moderate : null);
             if (serverSettings) {
@@ -131,6 +135,12 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     loginTeleport.registerAuthentication();
                 } catch (IOException | RuntimeException error) {
                     getLogger().warning("Post-login teleport could not read login-teleport.json.");
+                }
+                try {
+                    dimensions = new DimensionAccess(getServer(), luckPerms, base.resolve("dimension-access.json"));
+                    plugins.registerEvents(dimensions, this);
+                } catch (IOException | RuntimeException error) {
+                    getLogger().warning("Dimension controls could not read dimension-access.json.");
                 }
             }
             if (serverSettings) {
@@ -181,11 +191,16 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                                 if (loginTeleport == null) throw new BridgeHttp.Failure(403);
                                 return loginTeleport.execute(action);
                             }
+                            if (name.equals("dimension-read") || name.equals("dimension-write")) {
+                                if (dimensions == null) throw new BridgeHttp.Failure(403);
+                                return dimensions.execute(action);
+                            }
                             return pluginControls.execute(action);
                         });
                     },
                     inventoryWrite ? (id, action) -> onServer(() -> clearInventory(id, action)) : null,
-                    luckPermsAdmin ? this::luckPermsAction : null));
+                    luckPermsAdmin ? this::luckPermsAction : null,
+                    this::playerStatusAction));
             plugins.registerEvents(this, this);
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
             if (authMeAdmin && authMePlugin != null && authMe == null) {
@@ -303,6 +318,25 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         }
     }
 
+    private JsonObject playerStatusAction(JsonObject action) {
+        String kind = BridgeHttp.text(action, "action", 16);
+        if (kind.equals("live")) return onServer(() -> playerStatus.live(getServer(), directory, action));
+        var result = playerStatus.fetch(action);
+        if (kind.equals("audit") && result.has("events") && !result.getAsJsonArray("events").isEmpty()) {
+            var worldKeys = onServer(() -> {
+                var keys = new HashMap<String, String>();
+                for (var world : getServer().getWorlds()) keys.put(world.getUID().toString(), world.getKey().toString());
+                return keys;
+            });
+            for (var row : result.getAsJsonArray("events")) {
+                var event = row.getAsJsonObject();
+                String dimension = worldKeys.get(event.get("world").getAsString());
+                if (dimension != null) event.addProperty("dimension", dimension);
+            }
+        }
+        return result;
+    }
+
     private JsonObject roster() {
         JsonObject result = new JsonObject();
         result.addProperty("protocol", 1);
@@ -329,6 +363,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("pluginControls", pluginControls.available());
         result.addProperty("timeLimitAdmin", pluginControls.timeLimitAvailable());
         result.addProperty("serverProfile", profile != null);
+        result.addProperty("playerStatus", true);
         if (playerManagement || serverSettings) {
             JsonArray worlds = new JsonArray();
             for (var world : getServer().getWorlds()) {

@@ -226,15 +226,17 @@ final class BridgeHttpTest {
                 }, body -> {
                     actions.incrementAndGet();
                     return roster();
-                });
+                }, new PlayerStatusAccess(null, false)::fetch);
         try (var server = new BridgeHttp(0, PASSWORD, operations)) {
             String clear = "/v1/inventory/" + PLAYER + "/clear";
             for (String route : new String[]{"/v1/offline-archive", "/v1/essentials", "/v1/world-entities",
-                    "/v1/plugins", "/v1/luckperms", clear}) {
+                    "/v1/plugins", "/v1/luckperms", "/v1/player-status", clear}) {
                 assertEquals(401, request(server, "POST", route, null, "{}").statusCode());
                 assertEquals(405, request(server, "GET", route, SECRET).statusCode());
             }
             assertEquals(0, actions.get());
+            assertEquals(403, request(server, "POST", "/v1/player-status", SECRET, "{\"action\":\"audit\"}").statusCode());
+            assertEquals(200, request(server, "POST", "/v1/player-status", SECRET, "{\"action\":\"capabilities\"}").statusCode());
             var conflict = request(server, "POST", "/v1/offline-archive", SECRET, "{}");
             assertEquals(409, conflict.statusCode());
             assertEquals("{\"error\":\"profile-online\"}", conflict.body());

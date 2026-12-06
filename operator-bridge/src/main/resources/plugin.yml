@@ -3,7 +3,7 @@ main: io.github.lvlahti.finderbridge.FinderBridge
 version: '${project.version}'
 api-version: '${bridge.api-version}'
 description: Live players, inventory, and moderation for Minecraft Server Finder
-softdepend: [OpenInv, AuthMe, LuckPerms, Essentials, EssentialsSpawn, lvl-timelimit]
+softdepend: [OpenInv, AuthMe, LuckPerms, Essentials, EssentialsSpawn, lvl-timelimit, lvl_PlayerStatus]
 commands:
   finderbridge:
     description: Show Minecraft Finder Bridge help or check for updates

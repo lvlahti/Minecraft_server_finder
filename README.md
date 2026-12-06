@@ -8,9 +8,9 @@ Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Pur
 
 | Platform | Download |
 | --- | --- |
-| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Server-Finder.exe) |
-| Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Server-Finder-Android.apk) |
-| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/latest/download/Minecraft-Finder-Bridge-Paper-26.3.jar) |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.19.0-preview.1/Minecraft-Server-Finder.exe) |
+| Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.19.0-preview.1/Minecraft-Server-Finder-Android.apk) |
+| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.11.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
@@ -132,6 +132,12 @@ Right-click the main **Players** tab header for actions on all online players. T
 With Bridge 1.11.0, **Health** shows Paper's TPS and average tick time, Java heap usage, free disk space on the world volume, and recent tagged plugin warnings and errors from the server log. The table shows plugin, level, and time. The tab reads live measurements while open.
 
 **Server → Teleport after login…** sets a server-wide destination or overrides it for individual usernames. Choose **Last position**, **Home**, **Custom coordinates**, or **Warp**. Home and Warp use EssentialsX. **Use server default** removes an individual override. If an assigned destination is unavailable, the player remains at their normal position. With AuthMe, teleport waits until successful authentication. Players jailed through EssentialsX stay in jail.
+
+**Server → Dimension access…** controls entry to each loaded world through portals, commands, and plugin teleports. Clear **Allow everyone to enter** to grant entry only to listed usernames, UUIDs, and effective LuckPerms groups. Leave a destination open to allow all players. World loading, respawning, and the server's own portal requirements remain governed by Minecraft.
+
+**Plugins → PlayerStatus** requires the Finder panel API (protocol 2) in [PlayerStatus 0.1.0-finder.1](https://github.com/lvlahti/lvl_PlayerStatus/releases/tag/v0.1.0-finder.1). Choose an online player or enter a username or UUID. The date filters use UTC days. **Switch server** opens the connection controls so you can select another saved server. Categories load when selected; detailed tables and stored activity are paginated. Only **Live Status** refreshes automatically while the player is connected and that view is open. Item art comes from an installed Minecraft client or a selected client archive.
+
+To allow administrators using the Bridge operator password to view stored activity and exact coordinates, set `player-status-audit: true` in the Bridge config and restart the server. With the default disabled setting, the response omits those fields. This is separate from the plugin's in-game `lvlplayerstatus.audit` permission.
 
 Use **Default Game Mode** to change the Minecraft server's default. **Set Spawn** shows and updates the selected world's spawn. Beside **Set time**, click **Custom…** and enter a clock time such as `5:20 PM` for the selected world.
 

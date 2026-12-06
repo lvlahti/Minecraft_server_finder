@@ -19,13 +19,14 @@ from .operator_tools import (
     plugin_overview, update_plugin,
 )
 from .operator_world import EntityWindow, EssentialsLocationsWindow, add_scrollbars
+from .player_status_window import PlayerStatusPanel
 
 JAIL_DESTINATIONS = {"Previous location": "back", "Spawn": "spawn", "Stay in place": "off"}
 
 
 class PluginsPanel:
     def __init__(self, parent: ttk.Frame, io: ThreadPoolExecutor, connection: BridgeConnection,
-                 roster: OperatorRoster) -> None:
+                 roster: OperatorRoster, switch_server=lambda: None) -> None:
         self.io, self.connection = io, connection
         self.roster = roster
         self.can_ban = roster.moderation
@@ -62,6 +63,10 @@ class PluginsPanel:
         self.luck_tab = ttk.Frame(self.tabs, padding=5)
         self.time_tab = ttk.Frame(self.tabs, padding=5)
         self.time_panel = TimeLimitPanel(self.time_tab, self)
+        self.status_tab = ttk.Frame(self.tabs)
+        self.player_status = PlayerStatusPanel(self.status_tab, io, connection, switch_server)
+        self.player_status.pack(fill="both", expand=True)
+        self.tabs.bind("<<NotebookTabChanged>>", self.plugin_tab_changed)
         self.build_authme()
         self.build_essentials()
         self.update_roster(roster)
@@ -172,6 +177,7 @@ class PluginsPanel:
     def update_roster(self, roster: OperatorRoster) -> None:
         self.roster = roster
         self.time_panel.update_players()
+        self.player_status.update_roster(roster)
         self.can_ban, self.can_time_ban = roster.moderation, roster.extended_actions
         worlds = tuple(world.name for world in roster.worlds)
         if self.world_box.cget("values") != worlds:
@@ -185,8 +191,14 @@ class PluginsPanel:
         if event.widget is self.window and self.overview is None and not self.busy:
             self.refresh()
 
+    def plugin_tab_changed(self, _event=None):
+        if self.tabs.select() == str(self.status_tab):
+            self.player_status.activate()
+
     def refresh(self) -> None:
-        if self.tabs.select() == str(self.time_tab):
+        if self.tabs.select() == str(self.status_tab):
+            self.player_status.refresh()
+        elif self.tabs.select() == str(self.time_tab):
             self.time_panel.refresh()
         elif self.luck_panel and self.overview is not None and self.tabs.select() == str(self.luck_tab):
             self.luck_panel.refresh()
@@ -200,7 +212,8 @@ class PluginsPanel:
         essentials = self.roster.server_settings and (self.roster.essentials or self.roster.entity_controls)
         for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials),
                                     (self.luck_tab, "LuckPerms", self.roster.luckperms_admin),
-                                    (self.time_tab, "TimeLimit", self.roster.time_limit_admin)):
+                                    (self.time_tab, "TimeLimit", self.roster.time_limit_admin),
+                                    (self.status_tab, "PlayerStatus", self.roster.player_status)):
             if visible and str(tab) not in self.tabs.tabs():
                 self.tabs.insert(0 if tab == self.auth_tab and self.tabs.tabs() else "end", tab, text=label)
             elif not visible and str(tab) in self.tabs.tabs():

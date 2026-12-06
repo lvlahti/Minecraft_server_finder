@@ -364,7 +364,7 @@ function timedPlayerAction(title, unit, submit) {
     })));
 }
 
-function renderPluginTabs(host, roster) {
+function renderPluginTabs(host, roster, switchServer) {
     const links = group();
     const inner = node("div");
     host.replaceChildren(links, inner);
@@ -376,6 +376,7 @@ function renderPluginTabs(host, roster) {
     }
     if (roster.essentials) options.push(["EssentialsX", view => pluginSettings(view, "essentials", roster)]);
     if (roster.luckperms_admin) options.push(["LuckPerms", view => luckPermsPanel(view)]);
+    if (roster.player_status) options.push(["PlayerStatus", view => showPlayerStatus(view, roster, switchServer)]);
     const open = ([name, mount]) => {
         const current = ++generation;
         for (const item of links.children) item.classList.toggle("active", item.textContent === name);
@@ -563,6 +564,51 @@ async function loginTeleportView(roster) {
     updatePlayers("*");
     load();
     dialog("Teleport after login", body(fields(known, name), controls, note, saveStatus));
+}
+
+async function dimensionsView() {
+    let data = await op("dimensions", {action: "dimension-read"});
+    const world = choices("Destination", data.worlds.map(row => [row.uuid, row.name + " · " + row.dimension]));
+    const settings = node("div");
+    const note = node("p");
+    let saving = false;
+    async function send(change) {
+        if (saving) return;
+        saving = true;
+        world.input.disabled = true;
+        try {
+            data = await op("dimensions", {action: "dimension-write", world: world.input.value, ...change});
+            note.textContent = "Saved.";
+        } finally {
+            saving = false;
+            world.input.disabled = false;
+            draw();
+        }
+    }
+
+    function draw() {
+        const row = data.worlds.find(item => item.uuid === world.input.value);
+        if (!row) { settings.textContent = "No loaded dimensions."; return; }
+        const allowed = check("Allow everyone to enter", row.allowed);
+        allowed.input.addEventListener("change", run(() => send({setting: "allowed", value: allowed.input.checked})));
+        const person = field("Minecraft username or UUID");
+        const groupName = choices("LuckPerms group", data.availableGroups.map(value => [value, value]));
+        const addGroup = button("Add group", () => send({setting: "add", kind: "group", value: groupName.input.value}));
+        addGroup.disabled = !data.availableGroups.length;
+        const rows = kind => row[kind + "s"].map(value => [value,
+            button("Remove", () => send({setting: "remove", kind, value}))]);
+        settings.replaceChildren(allowed.label,
+            node("p", "When unchecked, only listed players and LuckPerms groups can enter."),
+            group(person.label, button("Add player", () => {
+                if (!person.input.value.trim()) throw new Error("Enter a Minecraft username or UUID.");
+                return send({setting: "add", kind: "player", value: person.input.value.trim()});
+            })),
+            makeTable(["Allowed player", "Action"], rows("player")), group(groupName.label, addGroup),
+            makeTable(["Allowed group", "Action"], rows("group")));
+    }
+    world.input.addEventListener("change", draw);
+    draw();
+    dialog("Dimension access", body(world.label, settings, note));
 }
 
 async function essentialLocations(roster) {

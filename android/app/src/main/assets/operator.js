@@ -193,14 +193,14 @@ function showOperator(screen) {
                 lastView = "health";
                 return;
             } else {
-                data = [roster.time_limit_admin, roster.plugin_controls, roster.luckperms_admin, roster.essentials];
+                data = [roster.time_limit_admin, roster.plugin_controls, roster.luckperms_admin, roster.essentials, roster.player_status];
             }
             if (!active || session !== connections || tab !== view) return;
             const current = JSON.stringify([view, offset, data]);
             if (current === lastView) return;
             lastView = current;
             if (view === "Server") renderSettings(data);
-            else if (view === "Plugins") renderPluginTabs(contents, roster);
+            else if (view === "Plugins") renderPluginTabs(contents, roster, disconnect);
             else if (view === "Bans") renderBans(data);
             else if (view === "Offline") renderOffline(data);
             else renderOnline(data);
@@ -421,7 +421,8 @@ function showOperator(screen) {
             section("Server ticks", body(fields(rate), group(button("Apply tick rate", () => change("tick-rate", Number(rate.input.value))),
                 button(data.frozen ? "Resume ticks" : "Freeze ticks", () => change("freeze-ticks", !data.frozen))))),
             section("World", body(world.label, gameMode.label, worldPanel)),
-            section("Login destination", body(button("Teleport after login…", () => loginTeleportView(roster)))),
+            section("Travel", body(group(button("Teleport after login…", () => loginTeleportView(roster)),
+                button("Dimension access…", dimensionsView)))),
             section("Whitelist", body(enabled.label, data.whitelist_enabled == null
                 ? node("p", "Install Bridge 1.4.0 or later to use Whitelist.")
                 : body(group(name.label, add), makeTable(["Allowed player", "Action"], data.whitelisted.map(row =>

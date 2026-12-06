@@ -12,6 +12,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -30,6 +31,7 @@ import net.luckperms.api.node.types.InheritanceNode;
 import net.luckperms.api.node.types.WeightNode;
 import net.luckperms.api.track.Track;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.entity.Player;
 
 /** Typed LuckPerms operations. Storage futures run outside the Minecraft server thread. */
 final class LuckPermsAccess {
@@ -54,6 +56,23 @@ final class LuckPermsAccess {
 
     boolean enabled() {
         return plugin.isEnabled();
+    }
+
+    Set<String> activeGroups(Player player) {
+        if (!enabled()) return Set.of();
+        try {
+            var adapter = api.getPlayerAdapter(Player.class);
+            return adapter.getUser(player).getInheritedGroups(adapter.getQueryOptions(player)).stream()
+                    .map(Group::getName).collect(java.util.stream.Collectors.toUnmodifiableSet());
+        } catch (IllegalStateException unavailable) {
+            return Set.of();
+        }
+    }
+
+    Set<String> groupNames() {
+        if (!enabled()) return Set.of();
+        return api.getGroupManager().getLoadedGroups().stream()
+                .map(Group::getName).collect(java.util.stream.Collectors.toUnmodifiableSet());
     }
 
     Plugin plugin() {

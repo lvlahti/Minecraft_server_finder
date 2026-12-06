@@ -36,6 +36,7 @@ from .operator_bridge import (
     moderate_player,
 )
 from .operator_inventory import InventoryWindow
+from .operator_dimensions import DimensionDialog
 from .operator_health import ServerHealthPanel
 from .operator_login_teleport import LoginTeleportDialog
 from .operator_plugins import PluginsPanel
@@ -154,8 +155,10 @@ class OperatorDialog:
         self.server_hint = ttk.Label(self.server_tab, text="Connect to a server to view its settings.")
         self.server_hint.pack(anchor="nw", padx=6, pady=6)
         self.login_destination = None
-        self.login_destination_button = ttk.Button(self.server_tab, text="Teleport after login…",
-                                                   command=self.open_login_destination)
+        self.dimension_dialog = None
+        self.server_tools = ttk.Frame(self.server_tab)
+        ttk.Button(self.server_tools, text="Teleport after login…", command=self.open_login_destination).pack(side="left")
+        ttk.Button(self.server_tools, text="Dimension access…", command=self.open_dimensions).pack(side="left", padx=(5, 0))
         self.health_tab = ttk.Frame(self.tabs)
         self.tabs.add(self.health_tab, text="Health")
         self.health = ServerHealthPanel(self.health_tab, self.io, lambda: self.connection,
@@ -446,14 +449,14 @@ class OperatorDialog:
             self.show_bans(())
         if self.settings is None and roster.server_settings and self.connection is not None:
             self.server_hint.pack_forget()
-            self.login_destination_button.pack(anchor="w", padx=6, pady=(6, 0))
+            self.server_tools.pack(anchor="w", padx=6, pady=(6, 0))
             self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection)
         elif not roster.server_settings:
             self.clear_settings("Server settings are disabled in this server's Bridge.")
-        if roster.plugin_controls or roster.entity_controls or roster.luckperms_admin:
+        if roster.plugin_controls or roster.entity_controls or roster.luckperms_admin or roster.player_status:
             if self.plugins is None and self.connection is not None:
                 self.plugins_hint.pack_forget()
-                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster)
+                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster, self.disconnect)
             elif self.plugins is not None and changed:
                 self.plugins.update_roster(roster)
         else:
@@ -1068,10 +1071,11 @@ class OperatorDialog:
             self.status.set("The icon folder is available for this session.")
 
     def clear_settings(self, message: str) -> None:
-        self.login_destination_button.pack_forget()
-        if self.login_destination and self.login_destination.window.winfo_exists():
-            self.login_destination.window.destroy()
-        self.login_destination = None
+        self.server_tools.pack_forget()
+        for dialog in (self.login_destination, self.dimension_dialog):
+            if dialog and dialog.window.winfo_exists():
+                dialog.window.destroy()
+        self.login_destination = self.dimension_dialog = None
         if self.settings is not None and self.settings.window.winfo_exists():
             self.settings.close()
         self.settings = None
@@ -1085,6 +1089,14 @@ class OperatorDialog:
             self.login_destination.window.lift()
         else:
             self.login_destination = LoginTeleportDialog(self.window, self.io, self.connection, self.roster)
+
+    def open_dimensions(self) -> None:
+        if not self.connection:
+            return
+        if self.dimension_dialog and self.dimension_dialog.window.winfo_exists():
+            self.dimension_dialog.window.lift()
+        else:
+            self.dimension_dialog = DimensionDialog(self.window, self.io, self.connection)
 
     def clear_plugins(self, message: str) -> None:
         if self.plugins is not None and self.plugins.window.winfo_exists():
