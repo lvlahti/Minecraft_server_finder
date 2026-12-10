@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.22.0-preview.4
+
+- Windows map terrain is cached locally as reusable world-coordinate tiles with multiple zoom levels.
+- Import a PNG world map export as a coordinate-aligned layer below live markers.
+
 ## v1.22.0-preview.3
 
 - Map panning moves the canvas immediately. Terrain frames are compressed and unchanged images are skipped.

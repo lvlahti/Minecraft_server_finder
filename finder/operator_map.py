@@ -2,36 +2,42 @@
 
 from base64 import b64decode
 from binascii import Error as Base64Error
+from collections import OrderedDict
 from math import ceil, floor, log2
+import sqlite3
 from time import monotonic
-from uuid import uuid4
+from uuid import uuid4, uuid5
 import zlib
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image
 from .minecraft_window import when_finished
 from .operator_bridge import BridgeError, request_json
 from .operator_ssh import SSHError
 
-MAX_WIDTH, MAX_HEIGHT = 384, 256
 MIN_SCALE, MAX_SCALE = 1 / 32, 16
 WORLD_LIMIT = 29_999_984
-UNLOADED = (36, 43, 49)
 MARKER_COLORS = {"spawn": "#fff2a8", "warp": "#7bd5ef", "jail": "#f8998f",
                  "player": "#9cf090", "event": "#f6a2e9"}
 
 
 class OperatorMap(ttk.Frame):
-    def __init__(self, parent, io, connection):
+    def __init__(self, parent, io, connection, cache_path):
         super().__init__(parent, padding=6)
         self.io, self.connection = io, connection
         self.connected = None
         self.job = None
-        self.viewer = str(uuid4())
-        self.frame_key = None
-        self.revision = ""
+        self.viewer = uuid4()
+        self.store = MapStore(cache_path)
+        self.tiles = OrderedDict()
+        self.checked = {}
+        self.disk_view = None
+        self.overlay = None
+        self.overlay_loaded = False
+        self.show_overlay = tk.BooleanVar(self, True)
         self.drag_offset = 0.0, 0.0
         self.timer = None
         self.generation = 0
@@ -43,13 +49,9 @@ class OperatorMap(ttk.Frame):
         self.markers = []
         self.event = None
         self.target = None
-        self.terrain = None
-        self.terrain_at = 0
         self.marker_at = 0
         self.image = None
         self.image_key = None
-        self.terrain_pending = False
-        self.terrain_visible = False
         self.event_error = None
         self.drag = None
         self.world_name = tk.StringVar(self)
@@ -67,6 +69,9 @@ class OperatorMap(ttk.Frame):
         ttk.Label(bar, textvariable=self.zoom, width=15).pack(side="left")
         ttk.Button(bar, text="Go to Spawn", command=self.go_to_spawn).pack(side="left")
         ttk.Button(bar, text="Refresh", command=self.refresh).pack(side="right")
+        self.import_button = ttk.Button(bar, text="Import PNG…", command=self.import_png, state="disabled")
+        self.import_button.pack(side="right", padx=(0, 4))
+        ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay, command=self.draw).pack(side="right")
         self.canvas = tk.Canvas(self, background="#242b31", highlightthickness=0, relief="sunken", borderwidth=2,
                                 takefocus=True)
         self.canvas.pack(fill="both", expand=True)
@@ -109,8 +114,9 @@ class OperatorMap(ttk.Frame):
             self.generation += 1
             self.worlds.clear()
             self.worlds_dirty = True
-            self.world_id = self.terrain = self.event = self.target = self.frame_key = None
-            self.revision = ""
+            self.world_id = self.event = self.target = None
+            self.clear_tiles()
+            self.import_button.state(["disabled"])
             self.markers = []
             self.event_error = None
             self.world_box.configure(values=())
@@ -152,11 +158,11 @@ class OperatorMap(ttk.Frame):
         self.world_id = world["world"]
         self.center = (world["x"], world["z"])
         self.generation += 1
-        self.terrain = self.event = self.event_error = self.frame_key = None
-        self.revision = ""
+        self.event = self.event_error = None
+        self.clear_tiles()
+        self.import_button.state(["!disabled"])
         self.markers = []
-        self.marker_at = self.terrain_at = 0
-        self.terrain_pending = self.terrain_visible = False
+        self.marker_at = 0
         self.draw()
         self.schedule(0)
 
@@ -167,13 +173,57 @@ class OperatorMap(ttk.Frame):
             self.draw()
             self.schedule(0)
 
+    def namespace(self):
+        ssh = self.connected.ssh
+        return f"{ssh.host.lower()}:{ssh.bridge_port}", self.world_id
+
+    def clear_tiles(self):
+        self.tiles.clear()
+        self.checked.clear()
+        self.disk_view = None
+        self.overlay = None
+        self.overlay_loaded = False
+
     def refresh(self):
         self.generation += 1
         self.worlds_dirty = True
-        self.frame_key = None
-        self.revision = ""
-        self.marker_at = self.terrain_at = 0
+        self.marker_at = 0
+        self.checked.clear()
         self.schedule(0)
+
+    def import_png(self):
+        if not self.world_id:
+            return
+        filename = filedialog.askopenfilename(parent=self, title="Import a world map PNG",
+                                              filetypes=[("PNG image", "*.png")])
+        if not filename:
+            return
+        coordinate = dict(parent=self, minvalue=-WORLD_LIMIT, maxvalue=WORLD_LIMIT)
+        x = simpledialog.askinteger("Import Map PNG", "World X at the image's left edge", **coordinate)
+        if x is None:
+            return
+        z = simpledialog.askinteger("Import Map PNG", "World Z at the image's top edge", **coordinate)
+        if z is None:
+            return
+        step = simpledialog.askfloat("Import Map PNG", "Blocks per image pixel", initialvalue=1,
+                                     minvalue=.03125, maxvalue=128, parent=self)
+        if step is None:
+            return
+        token = self.generation
+        task = self.io.submit(self.store.import_overlay, self.namespace(), filename, x, z, step)
+
+        def finish(job):
+            if token != self.generation:
+                return
+            try:
+                self.overlay = job.result()
+                self.overlay_loaded = True
+                self.show_overlay.set(True)
+                self.draw()
+            except (OSError, ValueError, sqlite3.Error, Image.DecompressionBombError) as error:
+                self.status.set(str(error))
+
+        when_finished(self, task, finish)
 
     def tick(self):
         self.timer = None
@@ -182,25 +232,34 @@ class OperatorMap(ttk.Frame):
         if self.drag and self.drag[2]:
             self.schedule(250)
             return
+        requests = []
         now = monotonic()
-        key = self.terrain_key()
         if self.worlds_dirty:
-            requests = [{"action": "map-worlds"}]
+            requests.append({"action": "map-worlds"})
+            visible = ()
         else:
-            requests = []
+            visible = self.visible_tiles()
+            if self.disk_view != frozenset(visible) or not self.overlay_loaded:
+                self.restore_tiles(visible)
+                return
             if now - self.marker_at >= 3:
                 requests.append({"action": "map-markers", "world": self.world_id})
-            delay = .55 if self.terrain_pending else 12
-            if self.frame_key != key or now - self.terrain_at >= delay:
-                requests.append(dict(zip(("x", "z", "step", "width", "height"), key))
-                                | {"action": "map-image", "world": self.world_id, "viewer": self.viewer,
-                                   "known": self.revision if self.frame_key == key else ""})
+            for tile in sorted(visible, key=lambda key: self.checked.get(key, 0)):
+                cached = self.tiles.get(tile)
+                wait = .7 if cached and cached.pending else 30
+                if tile not in self.checked or now - self.checked[tile] >= wait:
+                    x, z, step = tile
+                    requests.append({"action": "map-image", "world": self.world_id, "x": x, "z": z, "step": step,
+                                     "width": TILE_SIZE, "height": TILE_SIZE, "viewer": str(uuid5(self.viewer, str(tile))),
+                                     "known": cached.revision if cached else ""})
+                    break
         if not requests:
-            self.schedule(1000)
+            self.schedule(600)
             return
 
         token, connection = self.generation, self.connected
-        self.job = self.io.submit(self.fetch, connection, requests)
+        namespace = self.namespace() if self.world_id else None
+        self.job = self.io.submit(self.fetch, connection, requests, self.store, namespace)
 
         def finish(job):
             self.job = None
@@ -223,7 +282,9 @@ class OperatorMap(ttk.Frame):
                             self.schedule(0)
                         else:
                             self.world_name.set("")
-                            self.world_id = self.terrain = self.event = None
+                            self.world_id = self.event = None
+                            self.clear_tiles()
+                            self.import_button.state(["disabled"])
                             self.markers = []
                             self.draw()
                             self.status.set("No loaded worlds.")
@@ -233,30 +294,25 @@ class OperatorMap(ttk.Frame):
                         redraw |= self.markers != data["markers"]
                         self.markers = data["markers"]
                         self.marker_at = monotonic()
-                    if ("revision" in data or "image" in data) and key == self.terrain_key():
-                        self.terrain_pending = bool(data["pending"])
-                        self.terrain_visible = data["available"] > 0
-                        self.frame_key = key
-                        self.revision = data.get("revision", "")
+                    if (key := data.get("tile")) is not None:
+                        self.checked[key] = monotonic()
                         if (frame := data.get("frame")) is not None:
-                            if self.terrain_visible or not self.terrain_pending or self.terrain is None:
-                                self.terrain = (key, frame)
-                                redraw = True
-                            else:
-                                self.revision = ""
-                        self.terrain_at = monotonic()
+                            self.remember(key, frame)
+                            redraw = True
+                        elif key in self.tiles:
+                            previous = self.tiles[key]
+                            self.remember(key, Tile(previous.image, previous.revision, data["pending"]))
+                        elif data["pending"]:
+                            self.checked[key] = monotonic() - 29.3
                 if redraw and (not self.drag or not self.drag[2]):
                     self.draw()
                 if self.event_error:
                     self.status.set(self.event_error)
+                elif any(key not in self.checked or self.tiles.get(key) and self.tiles[key].pending for key in visible):
+                    self.status.set("Loading map tiles…")
                 else:
-                    if self.terrain_pending:
-                        self.status.set("Reading explored terrain…")
-                    elif self.terrain_visible:
-                        self.status.set("Live · Dark areas have no visible terrain.")
-                    else:
-                        self.status.set("No explored terrain found in this view.")
-                self.schedule(550 if self.terrain_pending else 1000)
+                    self.status.set("Live · Saved terrain is cached on this computer.")
+                self.schedule(200)
             except (BridgeError, SSHError, Base64Error, zlib.error) as error:
                 self.status.set("The map requires Bridge 1.15.0 and server-settings enabled."
                                 if isinstance(error, BridgeError) and error.status in (400, 403, 404) else str(error))
@@ -265,8 +321,40 @@ class OperatorMap(ttk.Frame):
 
         when_finished(self, self.job, finish)
 
+    def remember(self, key, tile):
+        self.tiles[key] = tile
+        self.tiles.move_to_end(key)
+        while len(self.tiles) > 160:
+            self.tiles.popitem(last=False)
+        if len(self.checked) > 500:
+            oldest = min(self.checked, key=self.checked.get)
+            self.checked.pop(oldest)
+
+    def restore_tiles(self, view):
+        token = self.generation
+        step = view[0][2] if view else 128
+        keys = tuple(dict.fromkeys((*view, *self.visible_tiles(step * 2), *self.visible_tiles(max(1, step // 2)))))
+        self.job = self.io.submit(self.store.read, self.namespace(),
+                                  tuple(key for key in keys if key not in self.tiles), not self.overlay_loaded)
+
+        def finish(job):
+            self.job = None
+            if token == self.generation:
+                cached, overlay = job.result()
+                for key, tile in cached.items():
+                    self.remember(key, tile)
+                if not self.overlay_loaded:
+                    self.overlay = overlay
+                    self.overlay_loaded = True
+                self.disk_view = frozenset(view)
+                if not self.drag or not self.drag[2]:
+                    self.draw()
+            self.schedule(0)
+
+        when_finished(self, self.job, finish)
+
     @staticmethod
-    def fetch(connection, requests):
+    def fetch(connection, requests, store, namespace):
         responses = []
         for payload in requests:
             data = request_json(connection, "/v1/server-map", 512 * 1024, payload)
@@ -282,21 +370,36 @@ class OperatorMap(ttk.Frame):
                     pixels = b64decode(data["image"], validate=True)
                 if len(pixels) != expected:
                     raise BridgeError("Bridge returned an incomplete map image.")
-                data["frame"] = Image.frombytes("RGB", size, pixels)
+                tile = Tile(terrain_image(Image.frombytes("RGB", size, pixels)),
+                            data.get("revision", ""), data["pending"])
+                if data["available"] or not data["pending"]:
+                    data["frame"] = tile
+                    if data["available"]:
+                        store.write(namespace, (payload["x"], payload["z"], payload["step"]), tile)
+            if payload["action"] == "map-image":
+                data["tile"] = payload["x"], payload["z"], payload["step"]
             responses.append(data)
         return responses
 
-    def terrain_key(self):
+    def visible_tiles(self, step=None):
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
-        minimum = max(1, width / ((MAX_WIDTH - 2) * self.scale), height / ((MAX_HEIGHT - 2) * self.scale))
-        step = min(128, 2 ** ceil(log2(minimum)))
+        if step is None:
+            minimum = max(1, width / (TILE_SIZE * 2.5 * self.scale),
+                          height / (TILE_SIZE * 1.8 * self.scale))
+            step = min(128, 2 ** ceil(log2(minimum)))
+        if step > 128:
+            return ()
+        span = TILE_SIZE * step
         left, top = self.to_world(0, 0)
-        x = min(WORLD_LIMIT, max(-WORLD_LIMIT, floor(left / step) * step))
-        z = min(WORLD_LIMIT, max(-WORLD_LIMIT, floor(top / step) * step))
-        columns = min(MAX_WIDTH, ceil(width / (step * self.scale)) + 1)
-        rows = min(MAX_HEIGHT, ceil(height / (step * self.scale)) + 1)
-        return x, z, step, columns, rows
+        right, bottom = self.to_world(width, height)
+        keys = [(max(-WORLD_LIMIT, x), max(-WORLD_LIMIT, z), step)
+                for z in range(floor(top / span) * span, ceil(bottom / span) * span, span)
+                for x in range(floor(left / span) * span, ceil(right / span) * span, span)
+                if -WORLD_LIMIT - span < x <= WORLD_LIMIT and -WORLD_LIMIT - span < z <= WORLD_LIMIT]
+        keys.sort(key=lambda key: (key[0] + span / 2 - self.center[0]) ** 2
+                                  + (key[1] + span / 2 - self.center[1]) ** 2)
+        return tuple(keys)
 
     def to_canvas(self, x, z):
         return ((x - self.center[0]) * self.scale + self.canvas.winfo_width() / 2,
@@ -311,17 +414,33 @@ class OperatorMap(ttk.Frame):
         canvas.delete("all")
         self.drag_offset = 0.0, 0.0
         self.zoom.set(f"{self.scale:g} px / block")
-        if self.terrain:
-            (x, z, step, *_), frame = self.terrain
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        frames = [(x, z, step, tile.image) for (x, z, step), tile in
+                  sorted(self.tiles.items(), key=lambda entry: -entry[0][2])]
+        if self.overlay and self.show_overlay.get():
+            overlay = self.overlay
+            frames.append((overlay.x, overlay.z, overlay.step, overlay.image))
+        layers = []
+        for x, z, step, image in frames:
             left, top = self.to_canvas(x, z)
-            width, height = canvas.winfo_width(), canvas.winfo_height()
             scale = self.scale * step
-            key = (frame, left, top, width, height, scale)
+            right, bottom = left + image.width * scale, top + image.height * scale
+            if left < width and top < height and right > 0 and bottom > 0:
+                layers.append((left, top, right, bottom, scale, image))
+        if layers:
+            key = (width, height, tuple((*layer[:5], id(layer[5])) for layer in layers))
             if self.image_key != key:
-                image = frame.transform((width, height), Image.Transform.AFFINE,
-                                        (1 / scale, 0, -left / scale, 0, 1 / scale, -top / scale),
-                                        Image.Resampling.BILINEAR, fillcolor=UNLOADED)
-                self.image = ImageTk.PhotoImage(image, master=self)
+                frame = Image.new("RGBA", (width, height), (*BACKGROUND, 255))
+                for left, top, right, bottom, scale, image in layers:
+                    x, y = max(0, floor(left)), max(0, floor(top))
+                    end_x, end_y = min(width, ceil(right)), min(height, ceil(bottom))
+                    if x >= end_x or y >= end_y:
+                        continue
+                    part = image.transform((end_x - x, end_y - y), Image.Transform.AFFINE,
+                                           (1 / scale, 0, (x - left) / scale, 0, 1 / scale, (y - top) / scale),
+                                           Image.Resampling.NEAREST if scale >= 1 else Image.Resampling.BICUBIC)
+                    frame.alpha_composite(part, (x, y))
+                self.image = ImageTk.PhotoImage(frame, master=self)
                 self.image_key = key
             canvas.create_image(0, 0, anchor="nw", image=self.image, tags=("map-content",))
         visible = [*self.markers, self.event] if self.event else self.markers

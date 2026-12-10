@@ -167,7 +167,7 @@ class OperatorDialog:
         self.server_tools = ttk.Frame(self.server_tab)
         ttk.Button(self.server_tools, text="Teleport after login…", command=self.open_login_destination).pack(side="left")
         ttk.Button(self.server_tools, text="Dimension access…", command=self.open_dimensions).pack(side="left", padx=(5, 0))
-        self.map_panel = OperatorMap(self.tabs, self.io, lambda: self.connection)
+        self.map_panel = OperatorMap(self.tabs, self.io, lambda: self.connection, trust_file.with_name("operator-map.sqlite3"))
         self.tabs.add(self.map_panel, text="Map")
         self.health_tab = ttk.Frame(self.tabs)
         self.tabs.add(self.health_tab, text="Health")
