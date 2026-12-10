@@ -4,6 +4,8 @@ from base64 import b64decode
 from binascii import Error as Base64Error
 from math import ceil, floor, log2
 from time import monotonic
+from uuid import uuid4
+import zlib
 import tkinter as tk
 from tkinter import ttk
 
@@ -27,6 +29,10 @@ class OperatorMap(ttk.Frame):
         self.io, self.connection = io, connection
         self.connected = None
         self.job = None
+        self.viewer = str(uuid4())
+        self.frame_key = None
+        self.revision = ""
+        self.drag_offset = 0.0, 0.0
         self.timer = None
         self.generation = 0
         self.worlds = {}
@@ -103,7 +109,8 @@ class OperatorMap(ttk.Frame):
             self.generation += 1
             self.worlds.clear()
             self.worlds_dirty = True
-            self.world_id = self.terrain = self.event = self.target = None
+            self.world_id = self.terrain = self.event = self.target = self.frame_key = None
+            self.revision = ""
             self.markers = []
             self.event_error = None
             self.world_box.configure(values=())
@@ -145,7 +152,8 @@ class OperatorMap(ttk.Frame):
         self.world_id = world["world"]
         self.center = (world["x"], world["z"])
         self.generation += 1
-        self.terrain = self.event = self.event_error = None
+        self.terrain = self.event = self.event_error = self.frame_key = None
+        self.revision = ""
         self.markers = []
         self.marker_at = self.terrain_at = 0
         self.terrain_pending = self.terrain_visible = False
@@ -162,6 +170,8 @@ class OperatorMap(ttk.Frame):
     def refresh(self):
         self.generation += 1
         self.worlds_dirty = True
+        self.frame_key = None
+        self.revision = ""
         self.marker_at = self.terrain_at = 0
         self.schedule(0)
 
@@ -181,9 +191,10 @@ class OperatorMap(ttk.Frame):
             if now - self.marker_at >= 3:
                 requests.append({"action": "map-markers", "world": self.world_id})
             delay = .55 if self.terrain_pending else 12
-            if self.terrain is None or self.terrain[0] != key or now - self.terrain_at >= delay:
+            if self.frame_key != key or now - self.terrain_at >= delay:
                 requests.append(dict(zip(("x", "z", "step", "width", "height"), key))
-                                | {"action": "map-image", "world": self.world_id})
+                                | {"action": "map-image", "world": self.world_id, "viewer": self.viewer,
+                                   "known": self.revision if self.frame_key == key else ""})
         if not requests:
             self.schedule(1000)
             return
@@ -197,6 +208,7 @@ class OperatorMap(ttk.Frame):
                 self.schedule(0)
                 return
             try:
+                redraw = False
                 for data in job.result():
                     if "worlds" in data:
                         self.worlds = {row["worldName"]: row for row in data["worlds"] if "world" in row}
@@ -218,19 +230,23 @@ class OperatorMap(ttk.Frame):
                             self.schedule(3000)
                         return
                     if "markers" in data:
+                        redraw |= self.markers != data["markers"]
                         self.markers = data["markers"]
                         self.marker_at = monotonic()
-                    if "image" in data and key == self.terrain_key():
+                    if ("revision" in data or "image" in data) and key == self.terrain_key():
                         self.terrain_pending = bool(data["pending"])
                         self.terrain_visible = data["available"] > 0
-                        frame = data["image"]
-                        if self.terrain is None or self.terrain[0] != key or self.terrain[2] != frame:
-                            pixels = b64decode(frame, validate=True)
-                            if len(pixels) != key[3] * key[4] * 3:
-                                raise BridgeError("Bridge returned an incomplete map image.")
-                            self.terrain = (key, Image.frombytes("RGB", key[3:], pixels), frame)
+                        self.frame_key = key
+                        self.revision = data.get("revision", "")
+                        if (frame := data.get("frame")) is not None:
+                            if self.terrain_visible or not self.terrain_pending or self.terrain is None:
+                                self.terrain = (key, frame)
+                                redraw = True
+                            else:
+                                self.revision = ""
                         self.terrain_at = monotonic()
-                self.draw()
+                if redraw and (not self.drag or not self.drag[2]):
+                    self.draw()
                 if self.event_error:
                     self.status.set(self.event_error)
                 else:
@@ -241,7 +257,7 @@ class OperatorMap(ttk.Frame):
                     else:
                         self.status.set("No explored terrain found in this view.")
                 self.schedule(550 if self.terrain_pending else 1000)
-            except (BridgeError, SSHError, Base64Error) as error:
+            except (BridgeError, SSHError, Base64Error, zlib.error) as error:
                 self.status.set("The map requires Bridge 1.15.0 and server-settings enabled."
                                 if isinstance(error, BridgeError) and error.status in (400, 403, 404) else str(error))
                 if not isinstance(error, BridgeError) or error.status not in (400, 403, 404):
@@ -251,7 +267,24 @@ class OperatorMap(ttk.Frame):
 
     @staticmethod
     def fetch(connection, requests):
-        return [request_json(connection, "/v1/server-map", 512 * 1024, payload) for payload in requests]
+        responses = []
+        for payload in requests:
+            data = request_json(connection, "/v1/server-map", 512 * 1024, payload)
+            if "compressed" in data or "image" in data:
+                size = (payload["width"], payload["height"])
+                expected = size[0] * size[1] * 3
+                if "compressed" in data:
+                    stream = zlib.decompressobj()
+                    pixels = stream.decompress(b64decode(data["compressed"], validate=True), expected + 1)
+                    if not stream.eof or stream.unused_data:
+                        raise BridgeError("Bridge returned an incomplete map image.")
+                else:
+                    pixels = b64decode(data["image"], validate=True)
+                if len(pixels) != expected:
+                    raise BridgeError("Bridge returned an incomplete map image.")
+                data["frame"] = Image.frombytes("RGB", size, pixels)
+            responses.append(data)
+        return responses
 
     def terrain_key(self):
         width = self.canvas.winfo_width()
@@ -276,9 +309,10 @@ class OperatorMap(ttk.Frame):
     def draw(self):
         canvas = self.canvas
         canvas.delete("all")
+        self.drag_offset = 0.0, 0.0
         self.zoom.set(f"{self.scale:g} px / block")
         if self.terrain:
-            (x, z, step, *_), frame, _ = self.terrain
+            (x, z, step, *_), frame = self.terrain
             left, top = self.to_canvas(x, z)
             width, height = canvas.winfo_width(), canvas.winfo_height()
             scale = self.scale * step
@@ -289,7 +323,7 @@ class OperatorMap(ttk.Frame):
                                         Image.Resampling.BILINEAR, fillcolor=UNLOADED)
                 self.image = ImageTk.PhotoImage(image, master=self)
                 self.image_key = key
-            canvas.create_image(0, 0, anchor="nw", image=self.image)
+            canvas.create_image(0, 0, anchor="nw", image=self.image, tags=("map-content",))
         visible = [*self.markers, self.event] if self.event else self.markers
         for index, marker in enumerate(visible):
             x, y = self.to_canvas(marker["x"], marker["z"])
@@ -297,8 +331,8 @@ class OperatorMap(ttk.Frame):
                 continue
             color = MARKER_COLORS[marker["type"]]
             tag = f"point-{index}"
-            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="#11181d", tags=("marker", tag))
-            canvas.create_text(x + 7, y, text=marker["name"], anchor="w", fill=color, tags=("marker", tag))
+            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="#11181d", tags=("map-content", "marker", tag))
+            canvas.create_text(x + 7, y, text=marker["name"], anchor="w", fill=color, tags=("map-content", "marker", tag))
             canvas.tag_bind(tag, "<ButtonRelease-1>", lambda _event, item=marker: self.inspect_marker(item))
 
     def inspect_marker(self, marker):
@@ -329,13 +363,21 @@ class OperatorMap(ttk.Frame):
     def pan(self, event):
         if self.drag:
             x, y, _ = self.drag
-            scale = 1 / self.scale
-            self.shift((x - event.x) * scale, (y - event.y) * scale)
+            old_x, old_z = self.center
+            self.center = (min(WORLD_LIMIT, max(-WORLD_LIMIT, old_x + (x - event.x) / self.scale)),
+                           min(WORLD_LIMIT, max(-WORLD_LIMIT, old_z + (y - event.y) / self.scale)))
+            dx, dy = (old_x - self.center[0]) * self.scale, (old_z - self.center[1]) * self.scale
+            self.canvas.move("map-content", dx, dy)
+            self.drag_offset = self.drag_offset[0] + dx, self.drag_offset[1] + dy
+            if max(map(abs, self.drag_offset)) > 180:
+                self.draw()
             self.drag = (event.x, event.y, True)
+            self.motion(event)
 
     def end_drag(self, _event):
         if self.drag and self.drag[2]:
-            self.schedule(160)
+            self.draw()
+            self.schedule(0)
         self.drag = None
 
     def motion(self, event):

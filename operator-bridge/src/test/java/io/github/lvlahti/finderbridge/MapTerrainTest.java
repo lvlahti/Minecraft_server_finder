@@ -22,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class MapTerrainTest {
     @Test
-    void readsUnloadedSavedSurfacesWithoutRequestingGenerationAndCachesPixels() {
+    void readsUnloadedSavedSurfacesWithoutRequestingGenerationAndCachesPixels() throws Exception {
         var color = proxy(BlockData.class, (name, args) -> switch (name) {
             case "getMaterial" -> Material.GRASS_BLOCK;
             case "getMapColor" -> Color.fromRGB(0x558033);
@@ -43,6 +43,7 @@ final class MapTerrainTest {
         });
         target[0] = proxy(World.class, (name, args) -> switch (name) {
             case "getUID" -> id;
+            case "getLoadedChunks" -> new Chunk[0];
             case "getMinHeight" -> -64;
             case "getMaxHeight" -> 320;
             case "isChunkLoaded" -> false;
@@ -59,12 +60,22 @@ final class MapTerrainTest {
         var map = new MapTerrain();
         var view = new MapTerrain.View(0, 0, 1, 2, 2);
         int[] saved = {1, 1, 1, 1};
-        assertTrue(map.render(target[0], view, saved).get("pending").getAsBoolean());
-        var image = map.render(target[0], view, saved);
-        assertFalse(image.get("pending").getAsBoolean());
-        assertEquals(4, image.get("available").getAsInt());
-        byte[] pixels = Base64.getDecoder().decode(image.get("image").getAsString());
-        assertArrayEquals(new byte[]{0x55, (byte) 0x80, 0x33}, java.util.Arrays.copyOf(pixels, 3));
+        var state = map.capture(target[0]);
+        var frame = map.frame(state, view, saved);
+        assertFalse(frame.missing().isEmpty());
+        map.offer("test", target[0], map.order(state, view, frame.missing()));
+        map.pump();
+        var updated = map.frame(map.capture(target[0]), view, saved);
+        assertTrue(updated.missing().isEmpty());
+        assertEquals(4, updated.available());
+        assertArrayEquals(new byte[]{0x55, (byte) 0x80, 0x33}, java.util.Arrays.copyOf(updated.rgb(), 3));
+        var full = MapTerrain.reply(updated, "", true);
+        assertTrue(full.has("compressed"));
+        var packed = Base64.getDecoder().decode(full.get("compressed").getAsString());
+        try (var input = new java.util.zip.InflaterInputStream(new java.io.ByteArrayInputStream(packed))) {
+            assertArrayEquals(updated.rgb(), input.readAllBytes());
+        }
+        assertFalse(MapTerrain.reply(updated, full.get("revision").getAsString(), true).has("compressed"));
         assertEquals(1, reads.get());
     }
 
@@ -79,6 +90,18 @@ final class MapTerrainTest {
         int code = reader.candidates(world, new MapTerrain.View(-64, -64, 64, 1, 1))[0];
         assertEquals(1, (code >> 6) - 16);
         assertEquals(1, (code & 63) - 16);
+    }
+
+    @Test
+    void persistsSeparateChunksAndWorldsInTheMapCache(@TempDir Path path) throws Exception {
+        var key = new MapTerrain.Key(UUID.randomUUID(), -1, -1);
+        var other = new MapTerrain.Key(key.world(), -2, -1);
+        var colors = new int[256];
+        java.util.Arrays.fill(colors, 0xAABBCC);
+        new MapSurfaceStore(path).write(key, colors);
+        assertArrayEquals(colors, new MapSurfaceStore(path).read(key));
+        assertNull(new MapSurfaceStore(path).read(other));
+        assertNull(new MapSurfaceStore(path).read(new MapTerrain.Key(UUID.randomUUID(), -1, -1)));
     }
 
     private static <T> T proxy(Class<T> type, BiFunction<String, Object[], Object> call) {

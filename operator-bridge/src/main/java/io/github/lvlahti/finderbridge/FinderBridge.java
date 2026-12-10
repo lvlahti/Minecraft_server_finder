@@ -198,7 +198,21 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             var world = onServer(() -> BridgeLocations.world(getServer(), action));
                             var directory = onServer(world::getWorldPath);
                             int[] candidates = mapRegionIndex.candidates(directory, view);
-                            return onServer(() -> mapTerrain.render(world, view, candidates));
+                            var state = onServer(() -> mapTerrain.capture(world));
+                            var frame = mapTerrain.frame(state, view, candidates);
+                            var wanted = mapTerrain.order(state, view, frame.missing());
+                            boolean compact = action.has("viewer");
+                            String viewer = compact ? BridgeHttp.text(action, "viewer", 36) : "legacy";
+                            String known = action.has("known") ? BridgeHttp.text(action, "known", 12) : "";
+                            onServer(() -> {
+                                mapTerrain.offer(viewer, world, wanted);
+                                return null;
+                            });
+                            try {
+                                return MapTerrain.reply(frame, known, compact);
+                            } catch (IOException failed) {
+                                throw new IllegalStateException(failed);
+                            }
                         }
                         return onServer(() -> {
                             if (name.startsWith("map-")) {
@@ -229,6 +243,11 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     this::playerStatusAction));
             plugins.registerEvents(this, this);
             if (pvpRules != null) plugins.registerEvents(pvpRules, this);
+            if (serverSettings) {
+                mapTerrain.enable(this, base.resolve("map-cache"));
+                getServer().getScheduler().runTaskTimer(this, mapTerrain::pump, 2, 2);
+                getServer().getScheduler().runTaskTimer(this, mapTerrain::recordVisits, 20, 20);
+            }
             getLogger().info("Listening on 127.0.0.1:" + bridge.port());
             if (authMeAdmin && authMePlugin != null && authMe == null) {
                 getLogger().warning("AuthMe administration is unavailable. Check that AuthMeReloaded is enabled and supports the v3 API.");
@@ -285,6 +304,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        mapTerrain.close();
         if (bridge != null) {
             bridge.close();
         }

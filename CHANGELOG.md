@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.22.0-preview.3
+
+- Map panning moves the canvas immediately. Terrain frames are compressed and unchanged images are skipped.
+- Bridge 1.16.0 reads saved terrain in bounded batches independently of the app's refresh and preserves chunk surfaces in a server-side cache.
+
 ## v1.22.0-preview.2
 
 - Map zoom scales the terrain smoothly and preserves the view during loading. Close zoom shows individual blocks.
