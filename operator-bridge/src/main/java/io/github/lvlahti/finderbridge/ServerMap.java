@@ -78,7 +78,7 @@ final class ServerMap {
         return result;
     }
 
-    private static int shade(int rgb, double light) {
+    static int shade(int rgb, double light) {
         return channel(rgb >> 16, light) << 16 | channel(rgb >> 8, light) << 8 | channel(rgb, light);
     }
 

@@ -62,6 +62,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
     private final Set<UUID> frozenPlayers = new HashSet<>();
     private BridgeHttp bridge;
+    private final MapTerrain mapTerrain = new MapTerrain();
+    private final MapRegionIndex mapRegionIndex = new MapRegionIndex();
     private PlayerDirectory directory;
     private OpenInvAccess openInv;
     private AuthMeAccess authMe;
@@ -189,6 +191,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             ServerHealth.addStorage(result, getServer().getWorldContainer().toPath(),
                                     java.nio.file.Path.of("logs", "latest.log"), names);
                             return result;
+                        }
+                        if (name.equals("map-image")) {
+                            if (!serverSettings) throw new BridgeHttp.Failure(403);
+                            var view = MapTerrain.View.read(action);
+                            var world = onServer(() -> BridgeLocations.world(getServer(), action));
+                            var directory = onServer(world::getWorldPath);
+                            int[] candidates = mapRegionIndex.candidates(directory, view);
+                            return onServer(() -> mapTerrain.render(world, view, candidates));
                         }
                         return onServer(() -> {
                             if (name.startsWith("map-")) {

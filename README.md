@@ -8,9 +8,9 @@ Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Pur
 
 | Platform | Download |
 | --- | --- |
-| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.22.0-preview.1/Minecraft-Server-Finder.exe) |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.22.0-preview.2/Minecraft-Server-Finder.exe) |
 | Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.20.0-preview.1/Minecraft-Server-Finder-Android.apk) |
-| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.14.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
+| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.15.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
@@ -143,7 +143,7 @@ On Windows, open **Delete History** in PlayerStatus. Select one or several playe
 
 To allow administrators using the Bridge operator password to view stored activity and exact coordinates, set `player-status-audit: true` in the Bridge config and restart the server. Fresh Bridge configurations enable audit management. Existing explicit settings are preserved. This is separate from the plugin's in-game `lvlplayerstatus.audit` permission.
 
-The Windows Operator Panel's **Map** tab shows a top-down view of the selected world. Pan by dragging and zoom with the mouse wheel or buttons. It shows the world spawn and online players, plus warps and jails when EssentialsX is available. Terrain comes from currently loaded chunks. Dark cells have no sampled surface and viewing them does not load or generate chunks. Map access requires Bridge 1.14.0 and its `server-settings` switch. From a selected PlayerStatus history row, **Open on Map** centers the recorded location if that world is loaded.
+The Windows Operator Panel's **Map** tab shows a top-down view of the selected world. Pan by dragging and zoom with the mouse wheel or buttons. It shows the world spawn and online players, plus warps and jails when EssentialsX is available. Terrain is progressively rendered from loaded and saved chunks. Bridge reads saved chunks asynchronously without generating new terrain. Map access requires Bridge 1.15.0 and its `server-settings` switch. From a selected PlayerStatus history row, **Open on Map** centers the recorded location if that world is loaded.
 
 **Server → Rules** on Windows configures timed jail after a PvP kill and permanent jail after a configurable kill threshold. Pick each jail from EssentialsX. Permanent jail takes priority and its release is handled by EssentialsX. Bridge counts PvP kills while either rule is enabled and stores the count in each player's saved data. Both rules start disabled.
 

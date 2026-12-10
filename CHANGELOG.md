@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.22.0-preview.2
+
+- Map zoom scales the terrain smoothly and preserves the view during loading. Close zoom shows individual blocks.
+- Bridge 1.15.0 progressively renders previously generated terrain even when those chunks are unloaded.
+
 ## v1.22.0-preview.1
 
 - Windows Operator Panel gained a live, zoomable world map with player, spawn, warp, and jail markers.

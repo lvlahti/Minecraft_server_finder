@@ -1,6 +1,8 @@
 """Read-only live world map for the Windows Operator Panel."""
 
-from math import ceil, floor
+from base64 import b64decode
+from binascii import Error as Base64Error
+from math import ceil, floor, log2
 from time import monotonic
 import tkinter as tk
 from tkinter import ttk
@@ -11,7 +13,8 @@ from .minecraft_window import when_finished
 from .operator_bridge import BridgeError, request_json
 from .operator_ssh import SSHError
 
-COLUMNS, ROWS = 40, 28
+MAX_WIDTH, MAX_HEIGHT = 384, 256
+MIN_SCALE, MAX_SCALE = 1 / 32, 16
 WORLD_LIMIT = 29_999_984
 UNLOADED = (36, 43, 49)
 MARKER_COLORS = {"spawn": "#fff2a8", "warp": "#7bd5ef", "jail": "#f8998f",
@@ -30,7 +33,7 @@ class OperatorMap(ttk.Frame):
         self.worlds_dirty = True
         self.world_id = None
         self.center = (0.0, 0.0)
-        self.step = 4
+        self.scale = 2
         self.markers = []
         self.event = None
         self.target = None
@@ -38,8 +41,9 @@ class OperatorMap(ttk.Frame):
         self.terrain_at = 0
         self.marker_at = 0
         self.image = None
-        self.image_colors = None
-        self.image_cell = None
+        self.image_key = None
+        self.terrain_pending = False
+        self.terrain_visible = False
         self.event_error = None
         self.drag = None
         self.world_name = tk.StringVar(self)
@@ -128,7 +132,7 @@ class OperatorMap(ttk.Frame):
                 self.select_world()
                 self.event = event
                 self.center = (event["x"] + .5, event["z"] + .5)
-                self.step = 2
+                self.scale = 4
                 self.draw()
                 return
         self.event_error = f"The event world ({event.get('worldName', event['world'])}) is not loaded on this server."
@@ -144,6 +148,7 @@ class OperatorMap(ttk.Frame):
         self.terrain = self.event = self.event_error = None
         self.markers = []
         self.marker_at = self.terrain_at = 0
+        self.terrain_pending = self.terrain_visible = False
         self.draw()
         self.schedule(0)
 
@@ -175,8 +180,10 @@ class OperatorMap(ttk.Frame):
             requests = []
             if now - self.marker_at >= 3:
                 requests.append({"action": "map-markers", "world": self.world_id})
-            if self.terrain is None or self.terrain[0] != key or now - self.terrain_at >= 12:
-                requests.append({"action": "map-terrain", "world": self.world_id, "x": key[0], "z": key[1], "step": key[2]})
+            delay = .55 if self.terrain_pending else 12
+            if self.terrain is None or self.terrain[0] != key or now - self.terrain_at >= delay:
+                requests.append(dict(zip(("x", "z", "step", "width", "height"), key))
+                                | {"action": "map-image", "world": self.world_id})
         if not requests:
             self.schedule(1000)
             return
@@ -213,21 +220,31 @@ class OperatorMap(ttk.Frame):
                     if "markers" in data:
                         self.markers = data["markers"]
                         self.marker_at = monotonic()
-                    if "colors" in data and key == self.terrain_key():
-                        self.terrain = (key, data["colors"])
+                    if "image" in data and key == self.terrain_key():
+                        self.terrain_pending = bool(data["pending"])
+                        self.terrain_visible = data["available"] > 0
+                        frame = data["image"]
+                        if self.terrain is None or self.terrain[0] != key or self.terrain[2] != frame:
+                            pixels = b64decode(frame, validate=True)
+                            if len(pixels) != key[3] * key[4] * 3:
+                                raise BridgeError("Bridge returned an incomplete map image.")
+                            self.terrain = (key, Image.frombytes("RGB", key[3:], pixels), frame)
                         self.terrain_at = monotonic()
                 self.draw()
-                loaded = self.terrain and any(color is not None for color in self.terrain[1])
                 if self.event_error:
                     self.status.set(self.event_error)
                 else:
-                    self.status.set("Live · Dark cells have no loaded terrain." if loaded else
-                                    "No loaded terrain in this view. Live markers can still appear.")
-                self.schedule(1000)
-            except (BridgeError, SSHError) as error:
-                self.status.set("The map requires Bridge 1.14.0 and server-settings enabled."
-                                if isinstance(error, BridgeError) and error.status in (403, 404) else str(error))
-                if not isinstance(error, BridgeError) or error.status not in (403, 404):
+                    if self.terrain_pending:
+                        self.status.set("Reading explored terrain…")
+                    elif self.terrain_visible:
+                        self.status.set("Live · Dark areas have no visible terrain.")
+                    else:
+                        self.status.set("No explored terrain found in this view.")
+                self.schedule(550 if self.terrain_pending else 1000)
+            except (BridgeError, SSHError, Base64Error) as error:
+                self.status.set("The map requires Bridge 1.15.0 and server-settings enabled."
+                                if isinstance(error, BridgeError) and error.status in (400, 403, 404) else str(error))
+                if not isinstance(error, BridgeError) or error.status not in (400, 403, 404):
                     self.schedule(3000)
 
         when_finished(self, self.job, finish)
@@ -236,41 +253,43 @@ class OperatorMap(ttk.Frame):
     def fetch(connection, requests):
         return [request_json(connection, "/v1/server-map", 512 * 1024, payload) for payload in requests]
 
-    def cell_size(self):
-        return max(10, ceil(self.canvas.winfo_width() / COLUMNS), ceil(self.canvas.winfo_height() / ROWS))
-
     def terrain_key(self):
-        step = self.step
-        x = min(WORLD_LIMIT, max(-WORLD_LIMIT, floor(self.center[0] / step - COLUMNS / 2) * step))
-        z = min(WORLD_LIMIT, max(-WORLD_LIMIT, floor(self.center[1] / step - ROWS / 2) * step))
-        return x, z, step
+        width = self.canvas.winfo_width()
+        height = self.canvas.winfo_height()
+        minimum = max(1, width / ((MAX_WIDTH - 2) * self.scale), height / ((MAX_HEIGHT - 2) * self.scale))
+        step = min(128, 2 ** ceil(log2(minimum)))
+        left, top = self.to_world(0, 0)
+        x = min(WORLD_LIMIT, max(-WORLD_LIMIT, floor(left / step) * step))
+        z = min(WORLD_LIMIT, max(-WORLD_LIMIT, floor(top / step) * step))
+        columns = min(MAX_WIDTH, ceil(width / (step * self.scale)) + 1)
+        rows = min(MAX_HEIGHT, ceil(height / (step * self.scale)) + 1)
+        return x, z, step, columns, rows
 
     def to_canvas(self, x, z):
-        scale = self.cell_size() / self.step
-        return ((x - self.center[0]) * scale + self.canvas.winfo_width() / 2,
-                (z - self.center[1]) * scale + self.canvas.winfo_height() / 2)
+        return ((x - self.center[0]) * self.scale + self.canvas.winfo_width() / 2,
+                (z - self.center[1]) * self.scale + self.canvas.winfo_height() / 2)
 
     def to_world(self, x, y):
-        scale = self.step / self.cell_size()
-        return (self.center[0] + (x - self.canvas.winfo_width() / 2) * scale,
-                self.center[1] + (y - self.canvas.winfo_height() / 2) * scale)
+        return (self.center[0] + (x - self.canvas.winfo_width() / 2) / self.scale,
+                self.center[1] + (y - self.canvas.winfo_height() / 2) / self.scale)
 
     def draw(self):
         canvas = self.canvas
         canvas.delete("all")
-        self.zoom.set(f"{self.step} blocks / cell")
-        if self.terrain and self.terrain[0][2] == self.step:
-            (x, z, _), colors = self.terrain
-            if len(colors) == COLUMNS * ROWS:
-                cell = self.cell_size()
-                if self.image_colors is not colors or self.image_cell != cell:
-                    data = [UNLOADED if color is None else (color >> 16, color >> 8 & 255, color & 255) for color in colors]
-                    image = Image.new("RGB", (COLUMNS, ROWS))
-                    image.putdata(data)
-                    self.image = ImageTk.PhotoImage(image.resize((COLUMNS * cell, ROWS * cell), Image.Resampling.NEAREST),
-                                                    master=self)
-                    self.image_colors, self.image_cell = colors, cell
-                canvas.create_image(*self.to_canvas(x, z), anchor="nw", image=self.image)
+        self.zoom.set(f"{self.scale:g} px / block")
+        if self.terrain:
+            (x, z, step, *_), frame, _ = self.terrain
+            left, top = self.to_canvas(x, z)
+            width, height = canvas.winfo_width(), canvas.winfo_height()
+            scale = self.scale * step
+            key = (frame, left, top, width, height, scale)
+            if self.image_key != key:
+                image = frame.transform((width, height), Image.Transform.AFFINE,
+                                        (1 / scale, 0, -left / scale, 0, 1 / scale, -top / scale),
+                                        Image.Resampling.BILINEAR, fillcolor=UNLOADED)
+                self.image = ImageTk.PhotoImage(image, master=self)
+                self.image_key = key
+            canvas.create_image(0, 0, anchor="nw", image=self.image)
         visible = [*self.markers, self.event] if self.event else self.markers
         for index, marker in enumerate(visible):
             x, y = self.to_canvas(marker["x"], marker["z"])
@@ -288,13 +307,13 @@ class OperatorMap(ttk.Frame):
         self.status.set(f"{marker['name']} · X {marker['x']:.1f}  Y {marker['y']:.1f}  Z {marker['z']:.1f}")
 
     def change_zoom(self, factor, x=None, y=None):
-        step = int(min(128, max(1, self.step * factor)))
-        if step == self.step:
+        scale = min(MAX_SCALE, max(MIN_SCALE, self.scale / factor))
+        if scale == self.scale:
             return
         x = self.canvas.winfo_width() / 2 if x is None else x
         y = self.canvas.winfo_height() / 2 if y is None else y
         before = self.to_world(x, y)
-        self.step = step
+        self.scale = scale
         after = self.to_world(x, y)
         self.shift(before[0] - after[0], before[1] - after[1])
         self.schedule(160)
@@ -310,7 +329,7 @@ class OperatorMap(ttk.Frame):
     def pan(self, event):
         if self.drag:
             x, y, _ = self.drag
-            scale = self.step / self.cell_size()
+            scale = 1 / self.scale
             self.shift((x - event.x) * scale, (y - event.y) * scale)
             self.drag = (event.x, event.y, True)
 
