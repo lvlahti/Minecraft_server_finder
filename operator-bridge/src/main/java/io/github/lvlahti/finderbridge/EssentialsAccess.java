@@ -128,11 +128,16 @@ final class EssentialsAccess {
         return account != null && Boolean.TRUE.equals(call(isJailed, account));
     }
 
-    JsonObject locations() {
-        JsonObject result = new JsonObject();
-        result.addProperty("protocol", 1);
+    JsonObject mapLocations() {
+        var result = new JsonObject();
         result.add("warps", points(warps));
         result.add("jails", points(jails));
+        return result;
+    }
+
+    JsonObject locations() {
+        JsonObject result = mapLocations();
+        result.addProperty("protocol", 1);
         result.addProperty("deleteWarps", command("delwarp") != null);
         result.addProperty("deleteJails", command("deljail") != null);
         result.addProperty("spawnControl", spawnEnabled());

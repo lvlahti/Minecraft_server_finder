@@ -19,9 +19,10 @@ from .player_status import (
 
 
 class PlayerStatusPanel(ttk.Frame):
-    def __init__(self, parent, io, connection, switch_server):
+    def __init__(self, parent, io, connection, switch_server, show_map=None):
         super().__init__(parent, padding=6)
         self.io, self.connection = io, connection
+        self.show_map = show_map
         self.roster = None
         self.capabilities = None
         self.identity = None
@@ -96,6 +97,9 @@ class PlayerStatusPanel(ttk.Frame):
         self.search_button.pack(side="left")
         self.copy = ttk.Button(searchbar, text="Copy Coordinates", command=self.copy_point)
         self.copy.pack(side="right")
+        self.map_button = ttk.Button(searchbar, text="Open on Map", command=self.open_map_point, state="disabled")
+        if show_map is not None:
+            self.map_button.pack(side="right", padx=(0, 4))
 
         self.results = ttk.Frame(self)
         self.results.grid(row=4, column=0, sticky="nsew", pady=4)
@@ -355,7 +359,7 @@ class PlayerStatusPanel(ttk.Frame):
                           [(HISTORY_LABELS.get(kind, kind), entry[0], data.get("serverId", self.roster.server), *entry[1:])
                            for kind, *entry in entries])
                 self.load_row_artwork("events", (event["metric"] for event in data["events"]), token)
-                self.points = {iid: entry[4] for iid, entry in zip(self.table.get_children(), entries)}
+                self.points = dict(zip(self.table.get_children(), data["events"]))
                 if "before" in data:
                     self.more = {"before": data["before"], "beforeId": data["beforeId"]}
                 if not entries:
@@ -462,7 +466,9 @@ class PlayerStatusPanel(ttk.Frame):
         self.previous.state(["!disabled"] if enable_prev else ["disabled"])
         self.next.state(["!disabled"] if self.more else ["disabled"])
         selection = self.table.selection()
-        self.copy.state(["!disabled"] if selection and selection[0] in self.points else ["disabled"])
+        point = self.points.get(selection[0]) if selection else None
+        self.copy.state(["!disabled"] if point else ["disabled"])
+        self.map_button.state(["!disabled"] if point and point.get("world") else ["disabled"])
 
     def move(self, by):
         if self.view.get() == "History":
@@ -474,8 +480,14 @@ class PlayerStatusPanel(ttk.Frame):
             self.offset = max(0, self.offset + by * 30)
         self.query()
 
+    def open_map_point(self):
+        selection = self.table.selection()
+        point = self.points.get(selection[0]) if selection else None
+        if self.show_map is not None and point and point.get("world"):
+            self.show_map(point, HISTORY_LABELS.get(point["metric"], point["metric"]))
+
     def copy_point(self):
         selection = self.table.selection()
         if selection and selection[0] in self.points:
             self.clipboard_clear()
-            self.clipboard_append(self.points[selection[0]])
+            self.clipboard_append(coordinates(self.points[selection[0]]))

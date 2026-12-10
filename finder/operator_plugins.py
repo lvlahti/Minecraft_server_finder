@@ -26,7 +26,7 @@ JAIL_DESTINATIONS = {"Previous location": "back", "Spawn": "spawn", "Stay in pla
 
 class PluginsPanel:
     def __init__(self, parent: ttk.Frame, io: ThreadPoolExecutor, connection: BridgeConnection,
-                 roster: OperatorRoster, switch_server=lambda: None) -> None:
+                 roster: OperatorRoster, switch_server=lambda: None, show_map=None) -> None:
         self.io, self.connection = io, connection
         self.roster = roster
         self.can_ban = roster.moderation
@@ -64,7 +64,7 @@ class PluginsPanel:
         self.time_tab = ttk.Frame(self.tabs, padding=5)
         self.time_panel = TimeLimitPanel(self.time_tab, self)
         self.status_tab = ttk.Frame(self.tabs)
-        self.player_status = PlayerStatusPanel(self.status_tab, io, connection, switch_server)
+        self.player_status = PlayerStatusPanel(self.status_tab, io, connection, switch_server, show_map)
         self.player_status.pack(fill="both", expand=True)
         self.tabs.bind("<<NotebookTabChanged>>", self.plugin_tab_changed)
         self.build_authme()

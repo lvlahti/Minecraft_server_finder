@@ -42,6 +42,7 @@ from .operator_login_teleport import LoginTeleportDialog
 from .operator_plugins import PluginsPanel
 from .operator_profile import ServerProfileCard
 from .operator_role import RoleWindow
+from .operator_map import OperatorMap
 from .operator_rules import PvpRulesPanel
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
@@ -166,6 +167,8 @@ class OperatorDialog:
         self.server_tools = ttk.Frame(self.server_tab)
         ttk.Button(self.server_tools, text="Teleport after login…", command=self.open_login_destination).pack(side="left")
         ttk.Button(self.server_tools, text="Dimension access…", command=self.open_dimensions).pack(side="left", padx=(5, 0))
+        self.map_panel = OperatorMap(self.tabs, self.io, lambda: self.connection)
+        self.tabs.add(self.map_panel, text="Map")
         self.health_tab = ttk.Frame(self.tabs)
         self.tabs.add(self.health_tab, text="Health")
         self.health = ServerHealthPanel(self.health_tab, self.io, lambda: self.connection,
@@ -445,10 +448,16 @@ class OperatorDialog:
         self.update_controls()
         self.schedule_live(LIVE_MS if view == self.poll_view() else 0)
 
+    def show_map_event(self, event, label):
+        self.tabs.select(self.map_panel)
+        self.map_panel.focus_event(event, label)
+
     def show_roster(self, roster: OperatorRoster) -> None:
         changed = roster != self.roster
         self.roster = roster
         self.rules.sync()
+        if self.tabs.select() == str(self.map_panel):
+            self.map_panel.sync()
         detected = ", ".join(f"{name} {version}" for name, version in roster.plugins)
         text = f"{roster.server} · {roster.minecraft} · {len(roster.players):,} / {roster.maximum:,} online"
         self.summary.set(text + (f"\nDetected plugins: {detected}" if detected else ""))
@@ -464,7 +473,7 @@ class OperatorDialog:
         if roster.plugin_controls or roster.entity_controls or roster.luckperms_admin or roster.player_status:
             if self.plugins is None and self.connection is not None:
                 self.plugins_hint.pack_forget()
-                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster, self.disconnect)
+                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster, self.disconnect, self.show_map_event)
             elif self.plugins is not None and changed:
                 self.plugins.update_roster(roster)
         else:
@@ -560,6 +569,7 @@ class OperatorDialog:
             self.connection.close()
         self.connection = None
         self.rules.sync(disconnected=True)
+        self.map_panel.sync()
         self.roster = None
         self.profile_card.disconnected()
         self.live_failed = False

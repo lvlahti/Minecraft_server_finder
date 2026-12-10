@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.22.0-preview.1
+
+- Windows Operator Panel gained a live, zoomable world map with player, spawn, warp, and jail markers.
+- PlayerStatus history can open recorded event coordinates directly on the map.
+- Bridge 1.14.0 supplies terrain from loaded chunks. This release ships the Windows app and Bridge.
+
 ## v1.21.0-preview.1
 
 - Windows PlayerStatus now opens **Delete History** separately from comparisons. Delete all event types for selected profiles or one recorded event type for selected profiles or all players.

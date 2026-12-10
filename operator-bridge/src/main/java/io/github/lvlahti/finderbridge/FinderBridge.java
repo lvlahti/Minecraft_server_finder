@@ -191,6 +191,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             return result;
                         }
                         return onServer(() -> {
+                            if (name.startsWith("map-")) {
+                                if (!serverSettings) throw new BridgeHttp.Failure(403);
+                                return ServerMap.read(getServer(), essentials, action);
+                            }
                             if (name.equals("profile-read") || name.equals("profile-save")) {
                                 if (profile == null) throw new BridgeHttp.Failure(403);
                                 return profile.execute(action);
