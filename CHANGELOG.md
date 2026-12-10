@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.23.0-preview.1
+
+- Windows Map actions add multi-player teleport with a surface preview and optional height, EssentialsX warp and jail creation and deletion, and searchable local markers with custom colors.
+- Follow online players across worlds, select a rectangular block area and copy its corners, or toggle and filter PlayerStatus events from the last 24 hours.
+- Map actions require Bridge 1.17.0. The event layer requires PlayerStatus 0.1.0-finder.4.
+
 ## v1.22.0-preview.4
 
 - Windows map terrain is cached locally as reusable world-coordinate tiles with multiple zoom levels.

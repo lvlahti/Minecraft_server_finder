@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PIL import Image
 
+from finder.map_controls import area_corners
 from finder.map_store import BACKGROUND, MapStore, Tile, terrain_image
 
 
@@ -32,3 +33,19 @@ class MapStoreTest(unittest.TestCase):
             _, overlay = MapStore(path).read(("server", "world"), (), True)
             self.assertEqual((overlay.x, overlay.z, overlay.step), (-129, 17, 0.5))
             self.assertEqual(overlay.image.getpixel((0, 0)), (29, 173, 50, 120))
+
+    def test_rectangle_coordinates_are_inclusive_regardless_of_drag_direction(self):
+        corners, width, length = area_corners((8, 10), (-2, 3))
+        self.assertEqual(corners, ((-2, 3), (8, 3), (8, 10), (-2, 10)))
+        self.assertEqual((width, length), (11, 8))
+        self.assertEqual(area_corners((0, 0), (0, 0))[1:], (1, 1))
+
+    def test_colored_markers_are_editable_and_scoped_to_a_world(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = MapStore(Path(folder) / "map.sqlite3")
+            scope = ("server", "world")
+            pin = {"id":"one", "name":"Mines", "color":"#6b3ccc", "x":-1, "z":24, "y":None}
+            self.assertEqual(store.markers(scope, pin)[0]["name"], "Mines")
+            self.assertFalse(store.markers(("server", "other")))
+            self.assertEqual(store.markers(scope, pin | {"color":"#40aa33"})[0]["color"], "#40aa33")
+            self.assertFalse(store.markers(scope, remove="one"))

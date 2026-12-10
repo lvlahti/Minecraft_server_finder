@@ -214,8 +214,12 @@ class SSHBridge:
                 channel.sendall(request.encode("ascii") + body)
                 with HTTPResponse(channel, method=method) as response:
                     response.begin()
-                    body = response.read(limit + 1) if response.status == 200 else b""
-                    return response.status, response.headers.get_content_type(), body
+                    content_type = response.headers.get_content_type()
+                    if response.status == 200:
+                        body = response.read(limit + 1)
+                    else:
+                        body = response.read(513) if content_type == "application/json" else b""
+                    return response.status, content_type, body
             except TimeoutError:
                 raise SSHError("The bridge did not respond in time over SSH.") from None
             except (HTTPException, OSError, paramiko.SSHException):

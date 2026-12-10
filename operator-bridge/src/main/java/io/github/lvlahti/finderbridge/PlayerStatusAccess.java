@@ -17,7 +17,7 @@ import org.bukkit.plugin.Plugin;
 
 final class PlayerStatusAccess {
     private static final Set<String> ACTIONS = Set.of("capabilities", "summary", "details", "series", "audit", "live", "compare",
-            "audit-policy", "audit-config", "audit-delete", "audit-prune");
+            "audit-map", "audit-policy", "audit-config", "audit-delete", "audit-prune");
     private static final int RESPONSE_LIMIT = 192 * 1024;
     private final Plugin plugin;
     private final Method panel;
@@ -73,6 +73,7 @@ final class PlayerStatusAccess {
                 result.addProperty("directory", true);
                 if (!allowAudit) {
                     result.remove("auditMetrics");
+                    result.remove("mapAudit");
                     result.remove("auditManagement");
                 }
             }

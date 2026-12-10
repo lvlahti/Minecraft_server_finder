@@ -34,6 +34,10 @@ class BridgeLoginError(BridgeError):
 
 
 ERROR_MESSAGES = {
+    "map-chunk-unavailable": "This map chunk is unavailable. Select explored terrain or try again.",
+    "map-no-surface": "No safe surface was found here. Choose another point or enter a Y coordinate.",
+    "map-height": "The Y coordinate is outside the usable height of this world.",
+    "map-border": "This destination is outside the world border.",
     "already-jailed": "The selected player is already jailed.",
     "ambiguous-profile": "Multiple UUIDs use this name. Review the Offline list and remove the old profile from that list.",
     "authme-api": "AuthMe could not complete the request. Check that AuthMe and its database are available.",

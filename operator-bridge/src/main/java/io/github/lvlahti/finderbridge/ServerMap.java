@@ -29,7 +29,9 @@ final class ServerMap {
             var markers = new JsonArray();
             add(markers, BridgeLocations.describe(world.getSpawnLocation()), "spawn", "Spawn");
             for (var player : world.getPlayers()) {
-                add(markers, BridgeLocations.describe(player.getLocation()), "player", player.getName());
+                var point = BridgeLocations.describe(player.getLocation());
+                point.addProperty("uuid", player.getUniqueId().toString());
+                add(markers, point, "player", player.getName());
             }
             if (essentials != null && essentials.enabled()) {
                 var locations = essentials.mapLocations();
@@ -43,6 +45,17 @@ final class ServerMap {
                 }
             }
             result.add("markers", markers);
+            if (request.has("follow")) {
+                var id = BridgeHttp.uuid(BridgeHttp.text(request, "follow", 36), 400);
+                var player = server.getPlayer(id);
+                if (player != null && player.isOnline()) {
+                    var point = BridgeLocations.describe(player.getLocation());
+                    point.addProperty("uuid", id.toString());
+                    point.addProperty("type", "player");
+                    point.addProperty("name", player.getName());
+                    result.add("followed", point);
+                }
+            }
             return result;
         }
 

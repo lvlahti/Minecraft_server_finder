@@ -60,6 +60,9 @@ class MapStore:
             db.execute("""CREATE TABLE IF NOT EXISTS overlays (
                 server TEXT, world TEXT, x INTEGER, z INTEGER, step REAL, image BLOB,
                 PRIMARY KEY (server, world))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS markers (
+                server TEXT, world TEXT, id TEXT, name TEXT, color TEXT, x REAL, z REAL, y REAL,
+                PRIMARY KEY (server, world, id))""")
             return db
         except sqlite3.Error:
             db.close()
@@ -105,3 +108,15 @@ class MapStore:
             db.execute("INSERT OR REPLACE INTO overlays VALUES(?,?,?,?,?,?)",
                        (*namespace, x, z, step, png(source.image)))
         return source
+
+    def markers(self, namespace, change=None, remove=None):
+        with closing(self.database()) as db, db:
+            if change:
+                db.execute("INSERT OR REPLACE INTO markers VALUES(?,?,?,?,?,?,?,?)",
+                           (*namespace, *(change[key] for key in ("id", "name", "color", "x", "z", "y"))))
+            if remove:
+                db.execute("DELETE FROM markers WHERE server=? AND world=? AND id=?", (*namespace, remove))
+            names = ("id", "name", "color", "x", "z", "y")
+            return [dict(zip(names, row, strict=True)) | {"type": "pin", "world": namespace[1]}
+                    for row in db.execute("SELECT id,name,color,x,z,y FROM markers WHERE server=? AND world=? ORDER BY name",
+                                          namespace)]

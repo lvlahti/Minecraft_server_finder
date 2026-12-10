@@ -192,6 +192,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                                     java.nio.file.Path.of("logs", "latest.log"), names);
                             return result;
                         }
+                        if (name.equals("map-point") || name.equals("map-teleport")) return mapAction(action, name);
                         if (name.equals("map-image")) {
                             if (!serverSettings) throw new BridgeHttp.Failure(403);
                             var view = MapTerrain.View.read(action);
@@ -217,7 +218,12 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                         return onServer(() -> {
                             if (name.startsWith("map-")) {
                                 if (!serverSettings) throw new BridgeHttp.Failure(403);
-                                return ServerMap.read(getServer(), essentials, action);
+                                var result = ServerMap.read(getServer(), essentials, action);
+                                if (name.equals("map-worlds")) {
+                                    result.addProperty("mapActions", playerManagement);
+                                    result.addProperty("essentials", essentials != null && essentials.enabled());
+                                }
+                                return result;
                             }
                             if (name.equals("profile-read") || name.equals("profile-save")) {
                                 if (profile == null) throw new BridgeHttp.Failure(403);
@@ -340,6 +346,34 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             held.setPitch(to.getPitch());
             event.setTo(held);
         }
+    }
+
+    private JsonObject mapAction(JsonObject request, String action) {
+        boolean teleport = action.equals("map-teleport");
+        if (!serverSettings || teleport && !playerManagement) throw new BridgeHttp.Failure(403);
+        var ids = teleport ? MapActions.players(request) : Set.<UUID>of();
+        int x = (int) Math.floor(BridgeLocations.coordinate(request, "x")) >> 4;
+        int z = (int) Math.floor(BridgeLocations.coordinate(request, "z")) >> 4;
+        var world = onServer(() -> BridgeLocations.world(getServer(), request));
+        var pending = onServer(() -> world.getChunkAtAsync(x, z, false, false));
+        try {
+            if (pending.get(2500, TimeUnit.MILLISECONDS) == null) {
+                throw new BridgeHttp.Failure(409, "map-chunk-unavailable");
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new BridgeHttp.Failure(503, "map-chunk-unavailable");
+        } catch (ExecutionException | TimeoutException unavailable) {
+            throw new BridgeHttp.Failure(503, "map-chunk-unavailable");
+        }
+        return onServer(() -> {
+            if (getServer().getWorld(world.getUID()) != world) throw new BridgeHttp.Failure(404, "world-unavailable");
+            Location point = MapActions.destination(world, request);
+            if (teleport) return MapActions.teleport(getServer(), point, ids);
+            var result = BridgeLocations.describe(point);
+            result.addProperty("protocol", 1);
+            return result;
+        });
     }
 
     private <T> T onServer(Callable<T> action) {

@@ -1,4 +1,4 @@
-"""Read-only live world map for the Windows Operator Panel."""
+"""Live world map for the Windows Operator Panel."""
 
 from base64 import b64decode
 from binascii import Error as Base64Error
@@ -13,6 +13,7 @@ from tkinter import filedialog, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+from .map_controls import MapTools, area_corners
 from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image
 from .minecraft_window import when_finished
 from .operator_bridge import BridgeError, request_json
@@ -21,7 +22,7 @@ from .operator_ssh import SSHError
 MIN_SCALE, MAX_SCALE = 1 / 32, 16
 WORLD_LIMIT = 29_999_984
 MARKER_COLORS = {"spawn": "#fff2a8", "warp": "#7bd5ef", "jail": "#f8998f",
-                 "player": "#9cf090", "event": "#f6a2e9"}
+                 "player": "#9cf090", "event": "#f6a2e9", "pin": "#ffce70", "preview": "#ffffff"}
 
 
 class OperatorMap(ttk.Frame):
@@ -58,6 +59,8 @@ class OperatorMap(ttk.Frame):
         self.status = tk.StringVar(self, "Connect to a server to open its map.")
         self.pointer = tk.StringVar(self)
         self.zoom = tk.StringVar(self)
+        self.tools = MapTools(self)
+        self.canvas_markers = {}
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 5))
         ttk.Label(bar, text="World").pack(side="left", padx=(0, 4))
@@ -72,6 +75,9 @@ class OperatorMap(ttk.Frame):
         self.import_button = ttk.Button(bar, text="Import PNG…", command=self.import_png, state="disabled")
         self.import_button.pack(side="right", padx=(0, 4))
         ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay, command=self.draw).pack(side="right")
+        actions = ttk.Frame(self)
+        actions.pack(fill="x", pady=(0, 5))
+        self.tools.build(actions)
         self.canvas = tk.Canvas(self, background="#242b31", highlightthickness=0, relief="sunken", borderwidth=2,
                                 takefocus=True)
         self.canvas.pack(fill="both", expand=True)
@@ -80,15 +86,19 @@ class OperatorMap(ttk.Frame):
         self.canvas.bind("<Leave>", lambda _event: self.pointer.set(""))
         self.canvas.bind("<MouseWheel>", lambda e: self.change_zoom(.5 if e.delta > 0 else 2, e.x, e.y))
         self.canvas.bind("<ButtonPress-1>", self.start_drag)
+        self.canvas.bind("<Button-3>", self.tools.menu)
         self.canvas.bind("<B1-Motion>", self.pan)
         self.canvas.bind("<ButtonRelease-1>", self.end_drag)
         self.canvas.tag_bind("marker", "<Enter>", lambda _event: self.canvas.configure(cursor="hand2"))
         self.canvas.tag_bind("marker", "<Leave>", lambda _event: self.canvas.configure(cursor=""))
         ttk.Label(self, textvariable=self.pointer).pack(anchor="e")
         ttk.Label(self, textvariable=self.status, wraplength=770).pack(anchor="w")
+        ttk.Label(self, textvariable=self.tools.info, wraplength=820).pack(anchor="w")
         legend = ttk.Frame(self)
         legend.pack(fill="x", pady=(4, 0))
         for kind, color in MARKER_COLORS.items():
+            if kind == "preview":
+                continue
             tk.Label(legend, text=kind.title(), background=color, foreground="#182024", padx=6).pack(side="left", padx=(0, 4))
         ttk.Label(legend, text="Drag to pan · Wheel to zoom · North is up").pack(side="right")
         self.bind("<Map>", lambda _event: self.sync(resume=True))
@@ -116,6 +126,9 @@ class OperatorMap(ttk.Frame):
             self.worlds_dirty = True
             self.world_id = self.event = self.target = None
             self.clear_tiles()
+            self.tools.reset()
+            self.tools.event_types = None
+            self.tools.event_filter.set("All events")
             self.import_button.state(["disabled"])
             self.markers = []
             self.event_error = None
@@ -151,7 +164,7 @@ class OperatorMap(ttk.Frame):
         self.event_error = f"The event world ({event.get('worldName', event['world'])}) is not loaded on this server."
         self.status.set(self.event_error)
 
-    def select_world(self, _event=None):
+    def select_world(self, _event=None, *, keep_follow=False):
         world = self.worlds.get(self.world_name.get())
         if not world:
             return
@@ -160,6 +173,8 @@ class OperatorMap(ttk.Frame):
         self.generation += 1
         self.event = self.event_error = None
         self.clear_tiles()
+        self.tools.reset(keep_follow)
+        self.tools.change_pins()
         self.import_button.state(["!disabled"])
         self.markers = []
         self.marker_at = 0
@@ -167,6 +182,7 @@ class OperatorMap(ttk.Frame):
         self.schedule(0)
 
     def go_to_spawn(self):
+        self.tools.stop_follow()
         world = self.worlds.get(self.world_name.get())
         if world:
             self.center = (world["x"], world["z"])
@@ -242,8 +258,12 @@ class OperatorMap(ttk.Frame):
             if self.disk_view != frozenset(visible) or not self.overlay_loaded:
                 self.restore_tiles(visible)
                 return
-            if now - self.marker_at >= 3:
-                requests.append({"action": "map-markers", "world": self.world_id})
+            self.tools.poll_events()
+            if now - self.marker_at >= (1 if self.tools.follow else 3):
+                marker_request = {"action": "map-markers", "world": self.world_id}
+                if self.tools.follow:
+                    marker_request["follow"] = self.tools.follow
+                requests.append(marker_request)
             for tile in sorted(visible, key=lambda key: self.checked.get(key, 0)):
                 cached = self.tiles.get(tile)
                 wait = .7 if cached and cached.pending else 30
@@ -270,6 +290,8 @@ class OperatorMap(ttk.Frame):
                 redraw = False
                 for data in job.result():
                     if "worlds" in data:
+                        self.tools.has_essentials = bool(data.get("essentials"))
+                        self.tools.can_teleport = bool(data.get("mapActions"))
                         self.worlds = {row["worldName"]: row for row in data["worlds"] if "world" in row}
                         self.world_box.configure(values=tuple(self.worlds))
                         self.worlds_dirty = not self.worlds
@@ -294,6 +316,12 @@ class OperatorMap(ttk.Frame):
                         redraw |= self.markers != data["markers"]
                         self.markers = data["markers"]
                         self.marker_at = monotonic()
+                        if any(request.get("follow") == self.tools.follow for request in requests):
+                            redraw |= self.tools.update_follow(data.get("followed"))
+                            if token != self.generation:
+                                self.draw()
+                                self.schedule(0)
+                                return
                     if (key := data.get("tile")) is not None:
                         self.checked[key] = monotonic()
                         if (frame := data.get("frame")) is not None:
@@ -443,21 +471,38 @@ class OperatorMap(ttk.Frame):
                 self.image = ImageTk.PhotoImage(frame, master=self)
                 self.image_key = key
             canvas.create_image(0, 0, anchor="nw", image=self.image, tags=("map-content",))
-        visible = [*self.markers, self.event] if self.event else self.markers
-        for index, marker in enumerate(visible):
+        self.draw_area()
+        self.canvas_markers.clear()
+        for index, marker in enumerate(self.tools.visible_points()):
             x, y = self.to_canvas(marker["x"], marker["z"])
             if not (-20 <= x <= canvas.winfo_width() + 20 and -20 <= y <= canvas.winfo_height() + 20):
                 continue
-            color = MARKER_COLORS[marker["type"]]
+            color = marker.get("color", MARKER_COLORS[marker["type"]])
             tag = f"point-{index}"
+            self.canvas_markers[tag] = marker
             canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="#11181d", tags=("map-content", "marker", tag))
             canvas.create_text(x + 7, y, text=marker["name"], anchor="w", fill=color, tags=("map-content", "marker", tag))
             canvas.tag_bind(tag, "<ButtonRelease-1>", lambda _event, item=marker: self.inspect_marker(item))
 
     def inspect_marker(self, marker):
-        if self.drag and self.drag[2]:
+        if self.drag and self.drag[2] or self.tools.selecting.get():
             return
-        self.status.set(f"{marker['name']} · X {marker['x']:.1f}  Y {marker['y']:.1f}  Z {marker['z']:.1f}")
+        if marker["type"] == "event":
+            self.tools.event_detail(marker)
+        else:
+            y = f"  Y {marker['y']:.1f}" if marker.get("y") is not None else ""
+            self.tools.info.set(f"{marker['name']} · X {marker['x']:.1f}{y}  Z {marker['z']:.1f}")
+
+    def draw_area(self):
+        canvas = self.canvas
+        canvas.delete("selection-area")
+        if self.tools.start is None or self.tools.end is None:
+            return
+        corners, _, _ = area_corners(self.tools.start, self.tools.end)
+        left, top = self.to_canvas(*corners[0])
+        right, bottom = self.to_canvas(corners[2][0] + 1, corners[2][1] + 1)
+        canvas.create_rectangle(left, top, right, bottom, outline="#fff2a8", dash=(4, 3), width=2,
+                                tags=("map-content", "selection-area"))
 
     def change_zoom(self, factor, x=None, y=None):
         scale = min(MAX_SCALE, max(MIN_SCALE, self.scale / factor))
@@ -477,10 +522,17 @@ class OperatorMap(ttk.Frame):
         self.draw()
 
     def start_drag(self, event):
+        if self.tools.selecting.get():
+            self.tools.selection_start(event)
+            return
         self.drag = (event.x, event.y, False)
 
     def pan(self, event):
+        if self.tools.selecting.get():
+            self.tools.selection_update(event)
+            return
         if self.drag:
+            self.tools.stop_follow()
             x, y, _ = self.drag
             old_x, old_z = self.center
             self.center = (min(WORLD_LIMIT, max(-WORLD_LIMIT, old_x + (x - event.x) / self.scale)),
@@ -493,7 +545,10 @@ class OperatorMap(ttk.Frame):
             self.drag = (event.x, event.y, True)
             self.motion(event)
 
-    def end_drag(self, _event):
+    def end_drag(self, event):
+        if self.tools.selecting.get():
+            self.tools.selection_update(event)
+            return
         if self.drag and self.drag[2]:
             self.draw()
             self.schedule(0)
