@@ -37,11 +37,29 @@ def choose_game_folder(window: tk.Toplevel, directory: tk.StringVar) -> bool:
 
 
 def when_finished[T](window: tk.Toplevel, future: Future[T], callback: Callable[[Future[T]], None]) -> None:
-    if window.winfo_exists():
+    if not window.winfo_exists():
+        return
+    if future.done():
+        callback(future)
+        return
+
+    pending: str | None = None
+
+    def cancel(event: tk.Event) -> None:
+        if event.widget is window and pending is not None:
+            window.after_cancel(pending)
+
+    def poll() -> None:
+        nonlocal pending
         if future.done():
+            pending = None
+            window.unbind("<Destroy>", binding)
             callback(future)
         else:
-            window.nametowidget(".").after(70, when_finished, window, future, callback)
+            pending = window.after(70, poll)
+
+    binding = window.bind("<Destroy>", cancel, add="+")
+    pending = window.after(70, poll)
 
 
 class MinecraftImportDialog:

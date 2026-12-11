@@ -73,7 +73,8 @@ class InventoryWindow:
         name = player.name or player.uuid
         self.window.title(f"Inventory — {name}")
         self.window.transient(parent)
-        self.window.resizable(False, False)
+        self.window.resizable(True, True)
+        self.window.minsize(420, 274)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Escape>", lambda _event: self.close())
         self.font_family = resolve_font_family(self.window)
@@ -82,13 +83,10 @@ class InventoryWindow:
         self.status = tk.StringVar(self.window, value="Reading inventory…")
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
-        ttk.Label(panel, text=name, style="Section.TLabel").pack(anchor="w")
+        ttk.Label(panel, text=name, style="Title.TLabel").pack(anchor="w")
         canvas_h = 304 if self.trash else 264
-        self.canvas = tk.Canvas(panel, width=604, height=canvas_h,
-                                background=FACE, highlightthickness=0)
-        self.canvas.pack(pady=(6, 4))
         tooltip_outer = tk.Frame(panel, background=TOOLTIP_BG, padx=2, pady=2)
-        tooltip_outer.pack(fill="x", pady=(0, 3))
+        tooltip_outer.pack(side="bottom", fill="x", pady=(3, 0))
         tooltip_border = tk.Frame(tooltip_outer, background=TOOLTIP_BORDER, padx=2, pady=2)
         tooltip_border.pack(fill="both", expand=True)
         tooltip_inner = tk.Frame(tooltip_border, background=TOOLTIP_BG, padx=8, pady=4)
@@ -98,9 +96,9 @@ class InventoryWindow:
             background=TOOLTIP_BG, foreground=TEXT, font=(self.font_family, 9),
             wraplength=545,
         ).pack(fill="x")
-        ttk.Label(panel, textvariable=self.status, wraplength=565, width=70).pack(fill="x", pady=(3, 0))
+        ttk.Label(panel, textvariable=self.status, wraplength=390).pack(side="bottom", fill="x", pady=(3, 0))
         controls = ttk.Frame(panel)
-        controls.pack(fill="x", pady=(8, 0))
+        controls.pack(side="bottom", fill="x", pady=(6, 0))
         ttk.Button(controls, text="Item Icons…", command=self.choose_icons).pack(side="left")
         ttk.Button(controls, text="Client JAR…", command=self.choose_client).pack(side="left", padx=5)
         self.clear_button = ttk.Button(controls, text="Clear Inventory", command=self.clear_all, state="disabled")
@@ -109,6 +107,18 @@ class InventoryWindow:
         if self.offline:
             ttk.Button(controls, text="Refresh", command=self.poll).pack(side="left")
         ttk.Button(controls, text="Close", command=self.close).pack(side="right")
+        viewport = ttk.Frame(panel)
+        viewport.pack(fill="both", expand=True, pady=(6, 4))
+        viewport.columnconfigure(0, weight=1)
+        viewport.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(viewport, width=604, height=canvas_h, scrollregion=(0, 0, 604, canvas_h),
+                                background=FACE, highlightthickness=0)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        vertical = ttk.Scrollbar(viewport, orient="vertical", command=self.canvas.yview)
+        horizontal = ttk.Scrollbar(viewport, orient="horizontal", command=self.canvas.xview)
+        vertical.grid(row=0, column=1, sticky="ns")
+        horizontal.grid(row=1, column=0, sticky="ew")
+        self.canvas.configure(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
         self.build_cells()
         self.canvas.bind("<Motion>", self.hover)
         self.canvas.bind("<Leave>", self.leave_canvas)
@@ -212,13 +222,14 @@ class InventoryWindow:
 
     def hover(self, event: tk.Event) -> None:
         self.canvas.delete("hover")
-        if self.hit_trash(event.x, event.y):
+        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        if self.hit_trash(x, y):
             left, top, right, bottom = TRASH_BOUNDS
             self.canvas.create_rectangle(left + 2, top + 2, right - 2, bottom - 2,
                                          outline="#FF5555", width=2, tags="hover")
             self.detail.set("Drop a stack here to permanently delete it.")
             return
-        index = self.hit(event.x, event.y)
+        index = self.hit(x, y)
         if index is not None:
             left, top = self.cells[index]
             self.canvas.create_rectangle(left + 2, top + 2, left + CELL - 2, top + CELL - 2,
@@ -244,10 +255,12 @@ class InventoryWindow:
             if image is not None:
                 self.canvas.create_image(left + CELL // 2, top + CELL // 2, image=image, tags="items")
             else:
-                self.canvas.create_text(left + CELL // 2 + 2, top + CELL // 2 + 2, text="?",
-                                        fill="#3F3F3F", font=count_font, tags="items")
-                self.canvas.create_text(left + CELL // 2, top + CELL // 2, text="?",
-                                        fill="#FFFFFF", font=count_font, tags="items")
+                kind = slot.item.split(":", 1)[-1]
+                initials = "".join(part[:1] for part in kind.split("_") if part)[:3].upper()
+                self.canvas.create_rectangle(left + 8, top + 8, left + CELL - 8, top + CELL - 8,
+                                             fill="#d2d9bf", outline="#394739", width=2, tags="items")
+                self.canvas.create_text(left + CELL // 2, top + CELL // 2, text=initials or "–",
+                                        fill="#354333", font=count_font, tags="items")
             if slot.amount > 1:
                 self.canvas.create_text(left + CELL - 2, top + CELL - 1, text=str(slot.amount),
                                         anchor="se", fill="#3F3F3F", font=count_font, tags="items")
@@ -342,7 +355,7 @@ class InventoryWindow:
 
     def begin_drag(self, event: tk.Event) -> None:
         self.drag = None
-        index = self.hit(event.x, event.y)
+        index = self.hit(self.canvas.canvasx(event.x), self.canvas.canvasy(event.y))
         if (self.writable and self.snapshot is not None and self.snapshot.revision is not None
                 and self.move_task is None and index in self.slots):
             self.drag = index, self.snapshot.revision
@@ -350,16 +363,17 @@ class InventoryWindow:
     def drag_item(self, event: tk.Event) -> None:
         if self.drag is None:
             return
+        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
         self.canvas.delete("drag")
         if self.trash:
-            self.canvas.itemconfigure("trash", fill="#B83B3B" if self.hit_trash(event.x, event.y) else "#8B7272")
+            self.canvas.itemconfigure("trash", fill="#B83B3B" if self.hit_trash(x, y) else "#8B7272")
         index, revision = self.drag
         if self.snapshot is not None and self.snapshot.revision == revision and index in self.slots:
             icon = self.icons.get(self.slots[index].item)
             if icon is not None:
-                self.canvas.create_image(event.x, event.y, image=icon, tags="drag")
+                self.canvas.create_image(x, y, image=icon, tags="drag")
             else:
-                self.canvas.create_rectangle(event.x - 14, event.y - 14, event.x + 14, event.y + 14,
+                self.canvas.create_rectangle(x - 14, y - 14, x + 14, y + 14,
                                              outline="#FFFF55", width=2, tags="drag")
 
     def drop(self, event: tk.Event) -> None:
@@ -367,8 +381,9 @@ class InventoryWindow:
         if self.trash:
             self.canvas.itemconfigure("trash", fill="#8B7272")
         drag, self.drag = self.drag, None
-        trash = self.hit_trash(event.x, event.y)
-        target = self.hit(event.x, event.y)
+        x, y = self.canvas.canvasx(event.x), self.canvas.canvasy(event.y)
+        trash = self.hit_trash(x, y)
+        target = self.hit(x, y)
         if drag is None or (not trash and (target is None or target == drag[0])):
             return
         source, revision = drag

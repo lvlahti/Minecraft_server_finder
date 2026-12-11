@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import gc
 from pathlib import Path
 import time
 import tkinter as tk
@@ -16,6 +17,13 @@ from finder.theme import apply_minecraft_theme
 
 
 class OperatorUIFeatureTests(unittest.TestCase):
+    def run(self, result=None):
+        # The suite creates and closes multiple Tk interpreters. Dispose of stale
+        # widget cycles on this thread before a worker starts the next fixture.
+        outcome = super().run(result)
+        gc.collect()
+        return outcome
+
     def test_give_item_options_allows_unlimited_enchantments_and_validates(self):
         payload = give_item_options("minecraft:diamond_sword", 1, {"minecraft:sharpness": 100, "minecraft:unbreaking": 255})
         self.assertEqual(payload, {

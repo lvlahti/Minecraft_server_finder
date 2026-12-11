@@ -16,12 +16,14 @@ from .operator_tools import player_details, remaining_time
 from .theme import (
     BORDER,
     GOLD,
+    PANEL_BG,
     ROW_ALT,
     ROW_BG,
     SELECTED,
     TEXT,
     TOOLTIP_BG,
     TOOLTIP_BORDER,
+    pixel_size,
     resolve_font_family,
 )
 
@@ -224,7 +226,7 @@ class OnlinePlayersTable(ttk.Frame):
             self.canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
 
     def _build_header(self) -> None:
-        header = tk.Frame(self.inner, background="#6E6E6E", relief="raised", borderwidth=1)
+        header = tk.Frame(self.inner, background=BORDER, relief="flat", borderwidth=1)
         header.pack(fill="x")
         cols = (
             ("check", ""),
@@ -239,14 +241,15 @@ class OnlinePlayersTable(ttk.Frame):
             ("playtime", "Playtime"),
         )
         for col, title in cols:
-            w = _COL_WIDTHS[col]
+            w = pixel_size(self, _COL_WIDTHS[col])
             expand_col = col == "playtime"
-            cell = tk.Frame(header, width=w, height=26, background="#707070", relief="raised", borderwidth=1)
+            cell = tk.Frame(header, width=w, height=pixel_size(self, 26), background=PANEL_BG,
+                            highlightbackground=BORDER, highlightthickness=1)
             cell.pack_propagate(False)
             cell.pack(side="left", fill="both" if expand_col else "y", expand=expand_col)
             if title:
                 lbl = tk.Label(
-                    cell, text=title, background="#707070", foreground=TEXT,
+                    cell, text=title, background=PANEL_BG, foreground=TEXT,
                     font=(self.font_family, 9, "bold"), anchor="w" if col != "ping" else "e", padx=4,
                 )
                 lbl.pack(fill="both", expand=True)
@@ -335,7 +338,7 @@ class OnlinePlayersTable(ttk.Frame):
         self._sync_scrollregion()
 
     def _make_cell(self, row: tk.Frame, width: int, bg: str, *, expand: bool = False) -> tk.Frame:
-        cell = tk.Frame(row, width=width, height=32, background=bg)
+        cell = tk.Frame(row, width=pixel_size(self, width), height=pixel_size(self, 32), background=bg)
         cell.pack_propagate(False)
         cell.pack(side="left", fill="both" if expand else "y", expand=expand)
         self._bind_scroll(cell)

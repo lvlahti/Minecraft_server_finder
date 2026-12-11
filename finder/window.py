@@ -47,6 +47,7 @@ from .theme import (
     TEXT,
     apply_minecraft_theme,
     load_minecraft_font,
+    pixel_size,
     refresh_mc_button,
     register_icon_pil,
 )
@@ -161,11 +162,10 @@ class FinderWindow:
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
         self.compact = screen_height < 780
-        width = min(1140, screen_width - 32)
-        height = min(690, screen_height - 98)
+        width = min(pixel_size(root, 1140), screen_width - 32)
+        height = min(pixel_size(root, 745), screen_height - 98)
         left = (screen_width - width) // 2
         top = (screen_height - height - 80) // 2
-        root.geometry(f"{width}x{height}+{left}+{top}")
         root.configure(background=FACE)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.configure_styles(root, self.compact)
@@ -190,6 +190,7 @@ class FinderWindow:
         self.ram_text = tk.StringVar()
         self.traffic_text = tk.StringVar()
         self.page_text = tk.StringVar()
+        self.detailed_results = tk.BooleanVar(master=root, value=False)
         self.settings_controls: list[ttk.Widget] = []
 
         self.create_menu()
@@ -219,6 +220,7 @@ class FinderWindow:
         self.first_entry.focus_set()
         root.update_idletasks()
         root.minsize(min(820, width), min(root.winfo_reqheight(), height))
+        root.geometry(f"{width}x{height}+{left}+{top}")
         self.poll_id = root.after(120, self.poll)
 
     @staticmethod
@@ -282,25 +284,31 @@ class FinderWindow:
         inset = 4 if self.compact else 7
         toolbar = ttk.Frame(self.root, padding=(10, inset, 10, inset), relief="ridge", borderwidth=2)
         toolbar.pack(fill="x")
+        heading = ttk.Frame(toolbar)
+        heading.pack(fill="x", pady=(0, 4))
+        ttk.Label(heading, text="Server Finder", style="Title.TLabel").pack(side="left")
+        ttk.Label(heading, text="JAVA  /  BEDROCK", style="Section.TLabel").pack(side="right", padx=5)
+        controls = ttk.Frame(toolbar)
+        controls.pack(fill="x")
         self.icons = toolbar_icons(self.root)
-        self.start_button = ttk.Button(toolbar, text="Start", image=self.icons["start"], compound="left",
+        self.start_button = ttk.Button(controls, text="Start", image=self.icons["start"], compound="left",
                                        command=self.start)
-        self.pause_button = ttk.Button(toolbar, text="Pause", image=self.icons["pause"], compound="left",
+        self.pause_button = ttk.Button(controls, text="Pause", image=self.icons["pause"], compound="left",
                                        command=self.pause)
-        self.stop_button = ttk.Button(toolbar, text="Stop", image=self.icons["stop"], compound="left",
+        self.stop_button = ttk.Button(controls, text="Stop", image=self.icons["stop"], compound="left",
                                       command=self.stop)
-        self.refresh_button = ttk.Button(toolbar, text="Refresh Servers", command=self.refresh)
-        self.export_button = ttk.Button(toolbar, text="Export CSV", image=self.icons["export"], compound="left",
+        self.refresh_button = ttk.Button(controls, text="Refresh", command=self.refresh)
+        self.export_button = ttk.Button(controls, text="Export CSV", image=self.icons["export"], compound="left",
                                         command=self.export)
-        self.add_button = ttk.Button(toolbar, text="Add to Minecraft…", command=self.add_to_minecraft)
+        self.add_button = ttk.Button(controls, text="Add to Minecraft…", command=self.add_to_minecraft)
         self.start_button.pack(side="left", padx=(0, 4))
         self.pause_button.pack(side="left", padx=(0, 4))
         self.stop_button.pack(side="left")
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
+        ttk.Separator(controls, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
         self.refresh_button.pack(side="left", padx=(0, 4))
         self.export_button.pack(side="left", padx=(0, 4))
         self.add_button.pack(side="left")
-        ttk.Button(toolbar, text="Saved Servers…", command=self.open_saved_servers).pack(side="right", padx=(6, 0))
+        ttk.Button(controls, text="Saved Servers…", command=self.open_saved_servers).pack(side="right", padx=(6, 0))
 
     def create_status_bar(self) -> None:
         bar = ttk.Frame(self.root, padding=(4, 3, 4, 4), relief="ridge", borderwidth=2)
@@ -370,8 +378,11 @@ class FinderWindow:
                                          command=lambda: show_filters(self.root, self.filters, self.change_filters))
         self.filters_button.pack(side="left", padx=(5, 0))
         ttk.Button(searchbar, text="Clear", command=self.clear_filters).pack(side="left", padx=(4, 0))
+        ttk.Checkbutton(searchbar, text="Full table", variable=self.detailed_results,
+                        command=self.apply_result_layout).pack(side="left", padx=(7, 0))
 
         self.table = self.create_table(self.results_tab, RESULT_COLUMNS, stretch=("version", "motd"), icons=True, row=1)
+        self.apply_result_layout()
         self.result_menu = tk.Menu(self.root, tearoff=False)
         self.table.bind("<Button-3>", self.show_server_menu)
         self.table.bind("<<TreeviewSelect>>", self.select_server)
@@ -410,6 +421,26 @@ class FinderWindow:
         self.history_button = ttk.Button(self.history_tab, text="Use settings", command=self.restore_history_settings)
         self.history_button.grid(row=1, column=0, sticky="w", pady=(7, 0))
 
+    def apply_result_layout(self) -> None:
+        if self.detailed_results.get():
+            self.table.configure(displaycolumns="#all", style="ServerDetails.Treeview")
+            self.table.heading("#0", text="Icon", anchor="center", command=self.sort_results_by_address)
+            self.table.column("#0", width=48, minwidth=46, stretch=False, anchor="center")
+        else:
+            self.table.configure(displaycolumns=("players", "ping"), style="Server.Treeview")
+            self.table.heading("#0", text="Server", anchor="w", command=self.sort_results_by_address)
+            self.table.column("#0", width=340, minwidth=170, stretch=True, anchor="w")
+        self.table.xview_moveto(0)
+
+    def sort_results_by_address(self) -> None:
+        self.sort_results("address")
+
+    @staticmethod
+    def server_card(server: ServerStatus, favorite: bool = False) -> str:
+        title = f"{'★ ' if favorite else ''}{server.address}  ·  {server.edition}"
+        description = " ".join(server.motd.split()) or server.version or " "
+        return f"{title}\n{description if server.responding else 'No reply'}"
+
     def create_table(self, tab: ttk.Frame, columns: tuple, stretch: tuple[str, ...], *, icons=False, row=0) -> ttk.Treeview:
         tab.grid_rowconfigure(row, weight=1)
         tab.grid_columnconfigure(0, weight=1)
@@ -425,7 +456,9 @@ class FinderWindow:
         if icons:
             table.heading("#0", text="Icon", anchor="center")
             table.column("#0", width=58, minwidth=58, stretch=False, anchor="center")
+        heading_font = font.Font(root=self.root, font=ttk.Style(self.root).lookup("Treeview.Heading", "font"))
         for name, label, width, anchor in columns:
+            width = max(width, heading_font.measure(label + " ▲") + pixel_size(self.root, 14))
             table.heading(name, text=label, anchor="w")
             table.column(name, width=width, minwidth=width if name not in stretch else 82,
                          stretch=name in stretch, anchor=anchor)
@@ -443,7 +476,7 @@ class FinderWindow:
         box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5 if self.compact else 9, 0))
         frame = ttk.Frame(box)
         frame.pack(fill="x")
-        self.log = tk.Text(frame, height=1 if self.compact else 4, wrap="word", state="disabled", relief="sunken", borderwidth=2,
+        self.log = tk.Text(frame, height=1 if self.compact else 2, wrap="word", state="disabled", relief="sunken", borderwidth=2,
                            background=ROW_BG, foreground="#E0E0E0", insertbackground=TEXT, selectbackground=SELECTED,
                            font=(load_minecraft_font(), 8 if self.compact else 9), padx=5, pady=3)
         self.log.pack(side="left", fill="both", expand=True)
@@ -775,10 +808,11 @@ class FinderWindow:
             if old is None or old.icon_png != server.icon_png:
                 self.row_photos[row] = self.icon_photos(server.icon_png)
             image = self.row_photos[row][0]
+            card = self.server_card(server, notes[row].favorite)
             if old is None:
-                self.table.insert("", "end", iid=row, tags=tags, values=values, image=image)
+                self.table.insert("", "end", iid=row, tags=tags, values=values, image=image, text=card)
             else:
-                self.table.item(row, tags=tags, values=values, image=image)
+                self.table.item(row, tags=tags, values=values, image=image, text=card)
         self.results = current
         self.notes = notes
         self.table.set_children("", *current)
@@ -789,11 +823,15 @@ class FinderWindow:
         for name, label, _, _ in RESULT_COLUMNS:
             marker = " ▼" if page.reverse else " ▲"
             self.table.heading(name, text=label + (marker if name == page.sort else ""))
+        if not self.detailed_results.get():
+            self.table.heading("#0", text="Server" + (marker if page.sort == "address" else ""))
         self.select_server()
 
     def create_server_photos(self, png: bytes | None) -> tuple[ImageTk.PhotoImage, ImageTk.PhotoImage]:
         small, large = server_images(png)
-        return ImageTk.PhotoImage(small, master=self.root), ImageTk.PhotoImage(large, master=self.root)
+        padded = Image.new("RGBA", (small.width + 12, small.height))
+        padded.alpha_composite(small, (6, 0))
+        return ImageTk.PhotoImage(padded, master=self.root), ImageTk.PhotoImage(large, master=self.root)
 
     def select_server(self, _event: tk.Event | None = None) -> None:
         row = self.focused_server_row()
@@ -942,6 +980,7 @@ class FinderWindow:
             if server.endpoint == endpoint:
                 self.notes[row] = notes
                 self.table.set(row, "favorite", "★" if notes.favorite else "")
+                self.table.item(row, text=self.server_card(server, notes.favorite))
         self.filters_due = time.monotonic()
         return True
 
@@ -1124,7 +1163,7 @@ class FinderWindow:
         )
 
     def about(self) -> None:
-        messagebox.showinfo("About", f"Minecraft Server Finder Classic {__version__}\nJava and Bedrock server discovery",
+        messagebox.showinfo("About", f"Minecraft Server Finder · Theme Preview {__version__}\nJava and Bedrock server discovery",
                             parent=self.root)
 
     def update_restart_blocker(self) -> str:

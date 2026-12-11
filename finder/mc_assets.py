@@ -14,7 +14,7 @@ from .minecraft import default_game_directory
 
 _VERSION_PARTS = re.compile(r"\d+")
 _ARCHIVE_CACHE: dict[tuple[str, str], tuple[Path, ...]] = {}
-_TEXTURE_CACHE: dict[str, Image.Image | None] = {}
+_TEXTURE_CACHE: dict[tuple[Path | None, str], Image.Image | None] = {}
 
 
 def _version_sort_key(path: Path) -> tuple[tuple[int, ...], str]:
@@ -38,18 +38,8 @@ def discover_minecraft_archives(
 
     roots = tuple(dict.fromkeys(p for p in (game_directory, default_game_directory()) if p is not None))
 
-    # 1. Resource packs (.zip) take visual priority if installed
-    for root in roots:
-        for pack_dir in (root / "resourcepacks", *sorted((root / "versions").glob("*/resourcepacks"))):
-            try:
-                if pack_dir.is_dir():
-                    for pack in sorted(pack_dir.glob("*.zip"), key=lambda p: p.name.lower()):
-                        if pack.is_file():
-                            paths.append(pack)
-            except OSError:
-                pass
-
-    # 2. Exact version matches in versions/
+    # An explicitly selected resource pack takes priority over installed clients.
+    # Other installed packs may be inactive or intended for a different profile.
     if preferred_release:
         for root in roots:
             versions = root / "versions"
@@ -69,7 +59,7 @@ def discover_minecraft_archives(
             except OSError:
                 pass
 
-    # 3. All installed client JARs ordered newest version first
+    # Other installed client JARs are ordered newest version first.
     discovered_jars: list[Path] = []
     for root in roots:
         versions = root / "versions"
@@ -101,8 +91,9 @@ def discover_minecraft_archives(
 def read_mc_texture(rel_path: str, *, game_directory: Path | None = None) -> Image.Image | None:
     """Read an RGBA texture under assets/minecraft/textures/<rel_path> from installed archives."""
     norm = rel_path.lstrip("/")
-    if game_directory is None and norm in _TEXTURE_CACHE:
-        cached = _TEXTURE_CACHE[norm]
+    cache_key = (game_directory, norm)
+    if cache_key in _TEXTURE_CACHE:
+        cached = _TEXTURE_CACHE[cache_key]
         return cached.copy() if cached is not None else None
 
     full_name = f"assets/minecraft/textures/{norm}"
@@ -110,17 +101,16 @@ def read_mc_texture(rel_path: str, *, game_directory: Path | None = None) -> Ima
     for archive in discover_minecraft_archives(game_directory):
         try:
             with ZipFile(archive) as zf:
-                if full_name not in zf.namelist():
-                    continue
                 data = zf.read(full_name)
                 with Image.open(BytesIO(data), formats=("PNG",)) as src:
                     found = src.convert("RGBA")
                 break
-        except (OSError, BadZipFile, KeyError, ValueError, RuntimeError):
+        except (OSError, BadZipFile, KeyError, ValueError, RuntimeError, Image.DecompressionBombError):
             continue
 
-    if game_directory is None:
-        _TEXTURE_CACHE[norm] = found
+    if len(_TEXTURE_CACHE) >= 256:
+        del _TEXTURE_CACHE[next(iter(_TEXTURE_CACHE))]
+    _TEXTURE_CACHE[cache_key] = found
     return found.copy() if found is not None else None
 
 

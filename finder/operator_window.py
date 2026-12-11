@@ -135,9 +135,13 @@ class OperatorDialog:
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
         panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(2, weight=1)
+        panel.rowconfigure(3, weight=1)
+        titlebar = ttk.Frame(panel, padding=(8, 3, 8, 7))
+        titlebar.grid(row=0, column=0, sticky="ew")
+        ttk.Label(titlebar, text="Operator Panel", style="Title.TLabel").pack(side="left")
+        ttk.Label(titlebar, text="SSH", style="Section.TLabel").pack(side="right")
         connection_area = ttk.Frame(panel)
-        connection_area.grid(row=0, column=0, sticky="ew")
+        connection_area.grid(row=1, column=0, sticky="ew")
         connection_area.columnconfigure(0, weight=1)
         self.ssh_header = ttk.Button(connection_area, text="▾ SSH Connection",
                                      command=lambda: self.show_ssh_form(not self.ssh_open))
@@ -149,13 +153,12 @@ class OperatorDialog:
             self.start_ssh, self.disconnect,
         )
 
-        heading = ttk.Frame(panel)
-        heading.grid(row=1, column=0, sticky="ew", pady=(7, 0))
+        heading = self.server_heading = ttk.Frame(panel)
         self.profile_card = ServerProfileCard(heading, self.io, self.game_directory)
         self.profile_card.frame.pack(side="right", padx=(8, 0))
         ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380).pack(side="left", fill="x", expand=True)
         self.tabs = ttk.Notebook(panel)
-        self.tabs.grid(row=2, column=0, sticky="nsew", pady=(7, 0))
+        self.tabs.grid(row=3, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
         self.tabs.add(self.players_tab, text="Players")
         server_page = ttk.Frame(self.tabs, padding=6)
@@ -237,7 +240,7 @@ class OperatorDialog:
         self.prev_button = ttk.Button(controls, text="Prev", command=lambda: self.move_page(-1))
         self.prev_button.pack(side="right")
         footer = ttk.Frame(panel)
-        footer.grid(row=3, column=0, sticky="ew", pady=(6, 0))
+        footer.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         ttk.Button(footer, text="Close", command=self.close).pack(side="right", padx=(5, 0))
         if standalone:
             ttk.Button(footer, text="Automatic Update…", command=lambda: show_updates(
@@ -399,6 +402,7 @@ class OperatorDialog:
         self.connection = connection
         self.ssh_defaults = replace(login, secret="")
         issue = self.ssh_setup.remember_success(login)
+        self.server_heading.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         self.profile_card.connected(connection, roster.server_profile, roster.minecraft)
         self.show_roster(roster)
         self.health.refresh()
@@ -619,6 +623,7 @@ class OperatorDialog:
         self.map_panel.sync()
         self.roster = None
         self.profile_card.disconnected()
+        self.server_heading.grid_remove()
         self.live_failed = False
         self.avatar_future = None
         self.photos.clear()

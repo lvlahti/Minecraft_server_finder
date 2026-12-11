@@ -1,5 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
+import gc
 from pathlib import Path
+import sys
 import tkinter as tk
 from tkinter import font, ttk
 import unittest
@@ -33,6 +35,11 @@ from finder.theme import (
 
 
 class MinecraftThemeTests(unittest.TestCase):
+    def run(self, result=None):
+        outcome = super().run(result)
+        gc.collect()
+        return outcome
+
     def test_bundled_minecraft_font_and_sprites_build_cleanly(self):
         family = load_minecraft_font()
         self.assertIn(family, ("Minecraft", "Monocraft", "Consolas", "Courier New"))
@@ -90,6 +97,8 @@ class MinecraftThemeTests(unittest.TestCase):
         family = apply_minecraft_theme(root, compact=False)
         self.assertEqual(ttk.Style(root).theme_use(), "minecraft")
         self.assertEqual(font.nametofont("TkDefaultFont", root=root).actual()["family"], family)
+        if sys.platform == "win32":
+            self.assertEqual(family, "Minecraft")
         button = ttk.Button(root, text="Automatic Update…")
         button.pack()
         refresh_mc_button(button)
@@ -99,6 +108,9 @@ class MinecraftThemeTests(unittest.TestCase):
         family_compact = apply_minecraft_theme(root, compact=True)
         self.assertEqual(family_compact, family)
         self.assertEqual(ttk.Style(root).theme_use(), "minecraft")
+        with patch("finder.theme.refresh_mc_button") as render:
+            button.event_generate("<Map>")
+            render.assert_called_once_with(button)
 
     def test_inventory_window_renders_minecraft_gui_and_hit_testing(self):
         try:
