@@ -31,6 +31,7 @@ RELEASES_API = f"https://api.github.com/repos/{REPOSITORY}/releases"
 WINDOWS_ASSET = "Minecraft-Server-Finder.exe"
 CLASSIC_ASSET = "Minecraft-Server-Finder-Classic.exe"
 MODERN_ASSET = "Minecraft-Server-Finder-Modern.exe"
+MINECRAFT_THEME_ASSET = "Minecraft-Server-Finder-Minecraft-Theme.exe"
 DOWNLOAD_HOSTS = frozenset({"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"})
 VERSION_PATTERN = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|preview|rc)\.([1-9][0-9]*))?")
 CHANNEL_ORDER = {"alpha": 0, "beta": 1, "preview": 2, "rc": 3, None: 4}
@@ -114,7 +115,11 @@ def track_asset(releases: Iterable[object], current: str, track: str, filename: 
 
 
 def select_update(releases: Iterable[object], current: str, *, edition: str = "classic") -> UpdateRelease | None:
-    tracks = {"classic": (CLASSIC_ASSET, 1, WINDOWS_ASSET), "modern": (MODERN_ASSET, 2, None)}
+    tracks = {
+        "classic": (CLASSIC_ASSET, 1, WINDOWS_ASSET),
+        "modern": (MODERN_ASSET, 2, None),
+        "minecraft-theme": (MINECRAFT_THEME_ASSET, 1, None),
+    }
     if edition not in tracks:
         raise UpdateError("This desktop edition has no release track.")
     filename, major, legacy = tracks[edition]

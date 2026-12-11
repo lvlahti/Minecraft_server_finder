@@ -21,6 +21,19 @@ def x64_payload() -> bytes:
 
 
 class ReleaseSelectionTests(TestCase):
+    def test_minecraft_theme_uses_its_own_release_and_exact_asset(self):
+        themed = release_row("minecraft-theme-v1.27.0", updates.MINECRAFT_THEME_ASSET)
+        others = [
+            release_row("v1.30.0"),
+            release_row("classic-v1.30.0", updates.CLASSIC_ASSET),
+            release_row("bundle-v1.30.0", updates.MINECRAFT_THEME_ASSET),
+            release_row("minecraft-theme-v1.31.0", updates.CLASSIC_ASSET),
+        ]
+        self.assertIsNone(updates.select_update(others, "1.26.0", edition="minecraft-theme"))
+        self.assertIsNone(updates.select_update([themed], "1.26.0"))
+        self.assertEqual(updates.select_update([themed, *others], "1.26.0", edition="minecraft-theme").tag,
+                         "minecraft-theme-v1.27.0")
+
     def test_editions_ignore_other_tracks_and_classic_prefers_its_dedicated_asset(self):
         releases = [release_row("v1.26.0"), release_row("classic-v1.26.0", updates.CLASSIC_ASSET),
                     release_row("v9.0.0"), release_row("modern-v2.8.0", updates.MODERN_ASSET),

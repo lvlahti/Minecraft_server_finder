@@ -72,12 +72,12 @@ class UpdateDialog:
         self.status.set("Checking GitHub for a newer Windows version…")
         self.bar.configure(mode="indeterminate", value=0)
         self.bar.start(15)
-        self.run(check_for_update, self.checked)
+        self.run(lambda: check_for_update(edition="minecraft-theme"), self.checked)
 
     def checked(self, release: UpdateRelease | None) -> None:
         self.release = release
         if release is None:
-            self.status.set("You're using the latest Windows version for this release channel.")
+            self.status.set("No newer Minecraft Theme build is available.")
         elif self.target is None:
             self.status.set(f"{release.tag} is available. Open GitHub Releases or run the portable Windows EXE.")
         else:

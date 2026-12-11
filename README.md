@@ -212,9 +212,9 @@ From the repository directory, using the environment created above:
 ```powershell
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
-  --name Minecraft-Server-Finder --icon assets/finder.ico --version-file assets/version.txt `
+  --name Minecraft-Server-Finder-Minecraft-Theme --icon assets/finder.ico --version-file assets/version.txt `
   --add-data "assets/finder.ico:assets" --add-data "assets/Jalaali-LICENSE.txt:assets" --add-data "assets/fonts:assets/fonts" `
   --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock --copy-metadata dnspython --copy-metadata paramiko server_finder.py
 ```
 
-Open `dist\Minecraft-Server-Finder.exe` to run the portable build.
+Open `dist\Minecraft-Server-Finder-Minecraft-Theme.exe` to run the portable build. The app's updater accepts `minecraft-theme-v*` releases with that filename.
