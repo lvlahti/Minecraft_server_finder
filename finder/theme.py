@@ -12,7 +12,7 @@ import sys
 import tkinter as tk
 from tkinter import font, ttk
 
-from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps, ImageTk
 
 from .mc_assets import _procedural_dirt, read_mc_texture
 
@@ -232,6 +232,14 @@ class DirtWorkspace(tk.Frame):
         if event.widget is self and self.pending is not None:
             self.after_cancel(self.pending)
             self.pending = None
+
+
+def glass_panel(background: Image.Image, blur: int) -> Image.Image:
+    blurred = background.convert("RGB").filter(ImageFilter.GaussianBlur(blur))
+    pane = Image.blend(blurred, Image.new("RGB", blurred.size, "#141316"), 0.63)
+    width, height = pane.size
+    ImageDraw.Draw(pane).rectangle((0, 0, width - 1, height - 1), outline="#80776e")
+    return pane
 
 
 def toggle_fullscreen(window: tk.Misc) -> str:

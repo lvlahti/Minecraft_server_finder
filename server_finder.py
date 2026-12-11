@@ -5,13 +5,13 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 
-from PIL import Image, ImageDraw, ImageFilter, ImageTk
+from PIL import ImageTk
 
 from finder.clipboard import install_clipboard_shortcuts
 from finder.diagnostics import record, record_callback_error, start_diagnostics
 from finder.operator_ssh import SSHLogin
 from finder.operator_window import OperatorDialog
-from finder.theme import (FACE, TEXT, TEXT_MUTED, apply_minecraft_theme,
+from finder.theme import (FACE, TEXT, TEXT_MUTED, apply_minecraft_theme, glass_panel,
                           launcher_background, load_launcher_background, load_launcher_tile, load_minecraft_font, pixel_size,
                           refresh_mc_button)
 from finder.ui_icons import pixel_icon
@@ -106,10 +106,7 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
         panel_height = px(228 if horizontal else 316)
         left, top = (width - panel_width) // 2, (height - panel_height) // 2
         right, bottom = left + panel_width, top + panel_height
-        blurred = background.crop((left, top, right, bottom)).convert("RGB").filter(ImageFilter.GaussianBlur(px(3)))
-        tint = Image.new("RGB", blurred.size, "#141316")
-        pane = Image.blend(blurred, tint, 0.63)
-        ImageDraw.Draw(pane).rectangle((0, 0, panel_width - 1, panel_height - 1), outline="#80776e")
+        pane = glass_panel(background.crop((left, top, right, bottom)), px(3))
         glass = ImageTk.PhotoImage(pane, master=selector)
         selector.coords(glass_id, left, top)
         selector.itemconfigure(glass_id, image=glass)

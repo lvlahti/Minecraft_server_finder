@@ -56,7 +56,7 @@ from .operator_tools import (
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
-from .theme import DirtWorkspace, FACE, ROW_ALT, pixel_size, refresh_mc_button, toggle_fullscreen
+from .theme import DirtWorkspace, FACE, ROW_ALT, TEXT, glass_panel, launcher_background, pixel_size, refresh_mc_button, toggle_fullscreen
 from .ui_icons import pixel_icon
 from .update_window import show_updates
 
@@ -142,16 +142,27 @@ class OperatorDialog:
         panel = shell.content
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(3, weight=1)
-        titlebar = ttk.Frame(panel, padding=(8, 3, 8, 7))
+        titlebar = tk.Canvas(panel, height=pixel_size(panel, 50), highlightthickness=0, background=FACE)
         titlebar.grid(row=0, column=0, sticky="ew")
-        ttk.Label(titlebar, text="Operator Panel", style="Title.TLabel").pack(side="left")
-        connection_area = ttk.Frame(panel)
+        header_background = titlebar.create_image(0, 0, anchor="nw")
+        titlebar.create_text(pixel_size(panel, 12), pixel_size(panel, 25), anchor="w",
+                             text="Operator Panel", fill=TEXT,
+                             font=ttk.Style(panel).lookup("Title.TLabel", "font"))
+        connection_area = self.connection_area = ttk.Frame(panel)
         connection_area.grid(row=1, column=0, sticky="ew")
         connection_area.columnconfigure(0, weight=1)
         self.ssh_header = ttk.Button(titlebar, text="▾ SSH Connection",
                                      image=pixel_icon(titlebar, "connection"), compound="left",
                                      command=lambda: self.show_ssh_form(not self.ssh_open))
-        self.ssh_header.pack(side="right")
+        ssh_control = titlebar.create_window(0, 0, window=self.ssh_header, anchor="e")
+
+        def redraw_titlebar(event: tk.Event) -> None:
+            background = launcher_background(None, (event.width, event.height), tile=shell.tile)
+            titlebar.glass_photo = ImageTk.PhotoImage(glass_panel(background, pixel_size(panel, 3)), master=titlebar)
+            titlebar.itemconfigure(header_background, image=titlebar.glass_photo)
+            titlebar.coords(ssh_control, event.width - pixel_size(panel, 12), event.height // 2)
+
+        titlebar.bind("<Configure>", redraw_titlebar)
         settings = self.ssh_form = ttk.Frame(connection_area, padding=8, relief="groove", borderwidth=2)
         settings.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         self.ssh_setup = SSHConnectionForm(
@@ -162,7 +173,9 @@ class OperatorDialog:
         heading = self.server_heading = ttk.Frame(panel)
         self.profile_card = ServerProfileCard(heading, self.io, self.game_directory)
         self.profile_card.frame.pack(side="right", padx=(8, 0))
-        ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380).pack(side="left", fill="x", expand=True)
+        summary = ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380)
+        summary.pack(side="left", fill="x", expand=True)
+        summary.bind("<Configure>", lambda event: summary.configure(wraplength=event.width))
         self.tabs = ttk.Notebook(panel, style="Workspace.TNotebook")
         self.tabs.grid(row=3, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
@@ -280,9 +293,11 @@ class OperatorDialog:
         self.ssh_header.configure(text="▾ SSH Connection" if opened else "▸ SSH Connection")
         refresh_mc_button(self.ssh_header)
         if opened:
+            self.connection_area.grid()
             self.ssh_form.grid()
         else:
             self.ssh_form.grid_remove()
+            self.connection_area.grid_remove()
             self.player_tabs.focus_set()
 
     def group_menu(self, event: tk.Event) -> None:
