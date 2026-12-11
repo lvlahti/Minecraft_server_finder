@@ -51,8 +51,8 @@ from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHConnectionForm
 from .operator_tools import (
-    EssentialsLocations, NamedLocation, archive_profile, ban_timing, essentials_locations, player_details, player_homes,
-    remaining_time,
+    EssentialsLocations, JailedPlayer, NamedLocation, archive_profile, ban_timing, essentials_locations,
+    jailed_players, player_details, player_homes, remaining_time,
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
@@ -886,6 +886,12 @@ class OperatorDialog:
             menu.add_command(label="Burn…", command=lambda: self.manage("burn", player), state=management_state)
         if roster and roster.essentials:
             menu.add_command(label="Jail…", command=lambda: self.manage("jail", player), state=management_state)
+            if isinstance(player, OperatorPlayer) and player.jailed:
+                menu.add_command(
+                    label="Unjail",
+                    command=lambda: self.unjail_player(player),
+                    state=management_state,
+                )
             if isinstance(player, OperatorPlayer):
                 menu.add_command(label="Homes…", command=lambda: self.open_homes(player), state=management_state)
         freeze_actions = ("Freeze", "Unfreeze") if group else (("Unfreeze",) if player.frozen else ("Freeze",))
@@ -1089,34 +1095,165 @@ class OperatorDialog:
             return
         self.send_game_action(connection, label, action, player, options)
 
+    def unjail_player(self, player: OperatorPlayer) -> bool:
+        connection = self.connection
+        if connection is None or not self.can_manage():
+            return False
+
+        def worker(conn: BridgeConnection) -> None:
+            try:
+                manage_player(conn, "unjail", player.uuid, {})
+            except BridgeError as error:
+                if error.status != 400 or not (self.roster and self.roster.jail_admin):
+                    raise
+                rows = [jp for jp in jailed_players(conn) if jp.uuid == player.uuid]
+                if not rows:
+                    raise BridgeError("This player is no longer jailed.", 409) from None
+                jailed_players(conn, {"action": "jail-release", "uuid": player.uuid, "jail": rows[0].jail})
+
+        self.submit_action(connection, "Unjail", player.name or player.uuid, worker)
+        return True
+
+    def release_jailed(self, connection: BridgeConnection, targets: tuple[JailedPlayer, ...]) -> bool:
+        if self.connection is not connection or not self.can_manage() or not targets:
+            return False
+        if len(targets) == 1:
+            target = targets[0]
+            self.submit_action(
+                connection,
+                "Unjail",
+                target.name or target.uuid,
+                lambda conn: jailed_players(
+                    conn, {"action": "jail-release", "uuid": target.uuid, "jail": target.jail}
+                ),
+            )
+            return True
+        self.busy = True
+        self.status.set(f"Unjailing {len(targets)} players…")
+        self.update_controls()
+
+        def release_all() -> tuple[int, int]:
+            released = failed = 0
+            for jp in targets:
+                try:
+                    jailed_players(connection, {"action": "jail-release", "uuid": jp.uuid, "jail": jp.jail})
+                    released += 1
+                except (BridgeError, SSHError):
+                    failed += 1
+            return released, failed
+
+        def done(task: Future[tuple[int, int]]) -> None:
+            self.busy = False
+            try:
+                released, failed = task.result()
+                msg = f"Unjailed {released} player(s)."
+                if failed:
+                    msg += f" ({failed} failed)"
+                self.status.set(msg)
+            except (BridgeError, SSHError) as error:
+                self.status.set(str(error))
+            self.update_controls()
+            self.schedule_live(0)
+
+        when_finished(self.window, self.io.submit(release_all), done)
+        return True
+
     def open_duration(
         self,
         connection: BridgeConnection,
         action: str,
         player: OperatorPlayer | tuple[OperatorPlayer, ...] | None,
     ) -> None:
-        def show(jails: tuple[NamedLocation, ...] = ()) -> None:
+        def show(jails: tuple[NamedLocation, ...] = (), jailed_list: tuple[JailedPlayer, ...] = ()) -> None:
             if self.connection is not connection or not self.can_manage():
                 return
             self.close_action_dialog()
+            jailed_info = ""
+            unjail_label = "Unjail"
+            on_unjail: Callable[[], bool] | None = None
+            matched: tuple[JailedPlayer, ...] = ()
+            if action == "jail":
+                if isinstance(player, OperatorPlayer):
+                    matched = tuple(jp for jp in jailed_list if jp.uuid == player.uuid)
+                    if matched:
+                        jailed_info = f"Currently jailed in {matched[0].jail} ({matched[0].remaining})."
+                        on_unjail = lambda: self.release_jailed(connection, matched)
+                    elif player.jailed:
+                        jailed_info = f"{player.name} is currently jailed."
+                        on_unjail = lambda: self.unjail_player(player)
+                else:
+                    if isinstance(player, tuple):
+                        target_ids = {p.uuid for p in player}
+                        matched = tuple(jp for jp in jailed_list if jp.uuid in target_ids)
+                    else:
+                        matched = jailed_list
+                    if matched:
+                        jailed_info = f"{len(matched)} player(s) currently jailed."
+                        unjail_label = f"Unjail ({len(matched)})"
+                        on_unjail = lambda: self.release_jailed(connection, matched)
+
+            def submit(options: dict) -> bool:
+                if (
+                    action == "jail"
+                    and isinstance(player, OperatorPlayer)
+                    and matched
+                    and options.get("jail") == matched[0].jail
+                ):
+                    if self.connection is not connection or not self.can_manage():
+                        return False
+                    self.submit_action(
+                        connection,
+                        "Set Jail Time",
+                        player.name or player.uuid,
+                        lambda conn: jailed_players(
+                            conn,
+                            {
+                                "action": "jail-time",
+                                "uuid": player.uuid,
+                                "jail": matched[0].jail,
+                                "minutes": options["minutes"],
+                            },
+                        ),
+                    )
+                    return True
+                return self.send_game_action(connection, action.title(), action, player, options)
+
             self.action_dialog = duration_dialog(
-                self.window, action.title(), self._target_label(player),
-                lambda options: self.send_game_action(connection, action.title(), action, player, options), jails,
+                self.window,
+                action.title(),
+                self._target_label(player),
+                submit,
+                jails,
+                jailed_info=jailed_info,
+                on_unjail=on_unjail,
+                unjail_label=unjail_label,
             )
 
         if action == "jail":
             self.status.set("Reading EssentialsX jails…")
-            task = self.io.submit(essentials_locations, connection)
+            read_jailed = bool(self.roster and self.roster.jail_admin)
 
-            def received(done: Future[EssentialsLocations]) -> None:
+            def load_jail_state() -> tuple[EssentialsLocations, tuple[JailedPlayer, ...]]:
+                locations = essentials_locations(connection)
+                current: tuple[JailedPlayer, ...] = ()
+                if read_jailed:
+                    try:
+                        current = jailed_players(connection)
+                    except (BridgeError, SSHError):
+                        current = ()
+                return locations, current
+
+            task = self.io.submit(load_jail_state)
+
+            def received(done: Future[tuple[EssentialsLocations, tuple[JailedPlayer, ...]]]) -> None:
                 if self.connection is connection:
                     try:
-                        locations = done.result()
+                        locations, current = done.result()
                     except (BridgeError, SSHError) as error:
                         self.status.set(str(error))
                     else:
-                        self.status.set("Choose a jail and duration.")
-                        show(locations.jails)
+                        self.status.set("Choose a jail and duration, or release with Unjail.")
+                        show(locations.jails, current)
 
             when_finished(self.window, task, received)
         else:

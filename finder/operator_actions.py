@@ -173,10 +173,21 @@ class ActionDialog:
         self.on_submit = on_submit
         self.title = title
 
-    def finish_layout(self, read: Callable[[], dict], focus: tk.Misc) -> None:
+    def finish_layout(
+        self,
+        read: Callable[[], dict],
+        focus: tk.Misc,
+        *,
+        extra_buttons: tuple[tuple[str, Callable[[], bool]], ...] = (),
+    ) -> None:
         ttk.Label(self.panel, textvariable=self.status, wraplength=340).pack(fill="x", pady=(6, 0))
         bar = ttk.Frame(self.panel)
         bar.pack(anchor="e", pady=(7, 0))
+        self.extra_buttons: list[ttk.Button] = []
+        for label, action in extra_buttons:
+            btn = ttk.Button(bar, text=label, command=lambda fn=action: self._run_extra(fn))
+            btn.pack(side="left", padx=(0, 5))
+            self.extra_buttons.append(btn)
         ttk.Button(bar, text=self.title, command=lambda: self.submit(read)).pack(side="left", padx=(0, 5))
         ttk.Button(bar, text="Cancel", command=self.window.destroy).pack(side="left")
         self.window.bind("<Return>", lambda _event: self.submit(read))
@@ -188,6 +199,12 @@ class ActionDialog:
             focus.bind("<Return>", submit_text)
         self.window.bind("<Escape>", lambda _event: self.window.destroy())
         self.window.bind("<Map>", lambda event: self.activate(event, focus))
+
+    def _run_extra(self, action: Callable[[], bool]) -> None:
+        if action():
+            self.window.destroy()
+        else:
+            self.status.set("Reconnect or wait until the current action finishes.")
 
     def activate(self, event: tk.Event, focus: tk.Misc) -> None:
         if event.widget is self.window and self.window.winfo_viewable():
@@ -249,12 +266,17 @@ def kick_dialog(parent: tk.Misc, name: str, submit: Callable[[dict], bool]) -> A
 
 
 def duration_dialog(parent: tk.Misc, title: str, name: str, submit: Callable[[dict], bool],
-                    jails: tuple[NamedLocation, ...] = ()) -> ActionDialog:
+                    jails: tuple[NamedLocation, ...] = (), *,
+                    jailed_info: str = "",
+                    on_unjail: Callable[[], bool] | None = None,
+                    unjail_label: str = "Unjail") -> ActionDialog:
     dialog = ActionDialog(parent, title, name, submit)
     jail = tk.StringVar(dialog.window)
     has_jail = title == "Jail"
     target = None
     available = tuple(row.name for row in jails if row.point is not None)
+    if has_jail and jailed_info:
+        ttk.Label(dialog.fields, text=jailed_info, style="Section.TLabel", wraplength=320).pack(anchor="w", pady=(0, 6))
     if has_jail:
         ttk.Label(dialog.fields, text="Jail").pack(anchor="w")
         target = ttk.Combobox(dialog.fields, state="readonly", values=available, textvariable=jail)
@@ -276,7 +298,9 @@ def duration_dialog(parent: tk.Misc, title: str, name: str, submit: Callable[[di
             options["jail"] = jail.get()
         return options
 
-    dialog.finish_layout(read, target or entry)
+    extra = ((unjail_label, on_unjail),) if has_jail and on_unjail is not None else ()
+    dialog.finish_layout(read, target or entry, extra_buttons=extra)
+    dialog.unjail_button = dialog.extra_buttons[0] if dialog.extra_buttons else None
     return dialog
 
 

@@ -1,14 +1,17 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import time
 import tkinter as tk
 from tkinter import ttk
 import unittest
 from unittest.mock import patch
 
-from finder.operator_bridge import BridgeConnection, OperatorPlayer, PlayerAttribute, give_item_options
+from finder.operator_actions import duration_dialog
+from finder.operator_bridge import BatchResult, BridgeConnection, BridgeError, OperatorPlayer, PlayerAttribute, give_item_options
 from finder.operator_give_item import GiveItemDialog, discover_minecraft_items
-from finder.operator_players_table import PLAYER_ACTIONS, OnlinePlayersTable
+from finder.operator_players_table import PLAYER_ACTIONS, OnlinePlayersTable, _JAIL_BTN_BG
 from finder.operator_settings import AttributeWindow, attribute_icon_item
+from finder.operator_tools import NamedLocation, WorldPoint
 from finder.theme import apply_minecraft_theme
 
 
@@ -141,3 +144,147 @@ class OperatorUIFeatureTests(unittest.TestCase):
     def test_catalog_discovers_items(self):
         items = discover_minecraft_items(Path("."))
         self.assertIn("minecraft:diamond_sword", items)
+
+    @staticmethod
+    def _pump(root: tk.Tk, condition, *, timeout: float = 2.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            root.update()
+            if condition():
+                return
+            time.sleep(0.01)
+
+    def test_attribute_window_reset_and_reset_all_single_and_fallback(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        apply_minecraft_theme(root, False)
+
+        steve = OperatorPlayer("Steve", "f9899f26-cf5f-4980-8d81-5c0ca52842a1", 12, None)
+        state = {
+            "minecraft:max_health": PlayerAttribute("minecraft:max_health", 60.0, 60.0, 20.0),
+            "minecraft:movement_speed": PlayerAttribute("minecraft:movement_speed", 0.5, 0.5, 0.1),
+        }
+        calls = []
+
+        def fake_get(_conn, _uuid):
+            return tuple(state.values())
+
+        def fake_manage(_conn, action, _uuid, options):
+            calls.append((action, dict(options)))
+            if action == "attribute":
+                key = options["attribute"]
+                cur = state[key]
+                new_base = cur.default if options.get("reset") else options["value"]
+                state[key] = PlayerAttribute(key, new_base, new_base, cur.default)
+            elif action == "attribute-reset-all":
+                for key, cur in list(state.items()):
+                    state[key] = PlayerAttribute(key, cur.default, cur.default, cur.default)
+
+        with ThreadPoolExecutor(max_workers=1) as io, \
+                patch("finder.operator_settings.get_attributes", side_effect=fake_get), \
+                patch("finder.operator_settings.manage_player", side_effect=fake_manage):
+            win = AttributeWindow(root, io, BridgeConnection("token", None), steve)
+            self._pump(root, lambda: bool(win.rows))
+
+            # Single attribute Reset
+            win.table.selection_set("minecraft:max_health")
+            win.select()
+            win.apply(reset=True)
+            self._pump(root, lambda: not win.busy and state["minecraft:max_health"].base == 20.0)
+            self.assertEqual(calls[0], ("attribute", {"attribute": "minecraft:max_health", "reset": True, "value": 20.0}))
+            self.assertEqual(win.value.get(), "20")
+            self.assertEqual(win.table.item("minecraft:max_health", "values")[0], "20")
+
+            # Reset All via attribute-reset-all
+            with patch("finder.operator_settings.messagebox.askyesno", return_value=True):
+                win.reset_all()
+            self._pump(root, lambda: not win.busy and state["minecraft:movement_speed"].base == 0.1)
+            self.assertEqual(calls[-1], ("attribute-reset-all", {}))
+            self.assertEqual(win.table.item("minecraft:movement_speed", "values")[0], "0.1")
+
+            # Fallback to per-attribute reset when server returns HTTP 400 on attribute-reset-all
+            state["minecraft:movement_speed"] = PlayerAttribute("minecraft:movement_speed", 0.8, 0.8, 0.1)
+            win.refresh()
+            self._pump(root, lambda: not win.busy and state["minecraft:movement_speed"].base == 0.8)
+
+            def legacy_manage(_conn, action, _uuid, options):
+                if action == "attribute-reset-all":
+                    raise BridgeError("legacy bridge", 400)
+                fake_manage(_conn, action, _uuid, options)
+
+            with patch("finder.operator_settings.manage_player", side_effect=legacy_manage), \
+                    patch("finder.operator_settings.messagebox.askyesno", return_value=True):
+                win.reset_all()
+                self._pump(root, lambda: not win.busy and state["minecraft:movement_speed"].base == 0.1)
+            self.assertEqual(win.table.item("minecraft:movement_speed", "values")[0], "0.1")
+            win.close()
+
+    def test_attribute_window_bulk_reset_all_refreshes_table(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        apply_minecraft_theme(root, False)
+
+        steve = OperatorPlayer("Steve", "f9899f26-cf5f-4980-8d81-5c0ca52842a1", 12, None)
+        state = [PlayerAttribute("minecraft:scale", 3.0, 3.0, 1.0)]
+        batch_calls = []
+
+        def fake_bulk(_conn, action, options, players=None):
+            batch_calls.append((action, dict(options), players))
+            state[0] = PlayerAttribute("minecraft:scale", 1.0, 1.0, 1.0)
+            return BatchResult(1, 0)
+
+        with ThreadPoolExecutor(max_workers=1) as io, \
+                patch("finder.operator_settings.get_attributes", side_effect=lambda *_a: tuple(state)), \
+                patch("finder.operator_settings.manage_online_players", side_effect=fake_bulk), \
+                patch("finder.operator_settings.confirm_reset", return_value=True):
+            win = AttributeWindow(root, io, BridgeConnection("token", None), None, targets=(steve,))
+            self._pump(root, lambda: bool(win.rows))
+            win.reset_all()
+            self._pump(root, lambda: not win.busy and state[0].base == 1.0)
+            self.assertEqual(batch_calls, [("attribute-reset-all", {}, (steve.uuid,))])
+            self.assertEqual(win.table.item("minecraft:scale", "values")[0], "1")
+            win.close()
+
+    def test_jail_dialog_shows_unjail_and_table_highlights_jailed_player(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(str(error))
+        self.addCleanup(root.destroy)
+        root.withdraw()
+        apply_minecraft_theme(root, False)
+
+        from PIL import Image, ImageTk
+        fallback = ImageTk.PhotoImage(Image.new("RGBA", (20, 20), "#4E4E4E"), master=root)
+        table = OnlinePlayersTable(
+            root, Path("."), fallback,
+            on_action=lambda _a, _t: None,
+            on_select=lambda _p: None,
+            on_role=lambda _p: None,
+            on_menu=lambda _e, _p: None,
+        )
+        jailed_steve = OperatorPlayer("Steve", "f9899f26-cf5f-4980-8d81-5c0ca52842a1", 12, None, jailed=True)
+        table.set_players((jailed_steve,), {}, {key: True for key, *_ in PLAYER_ACTIONS})
+        jail_btn = table._row_action_buttons[jailed_steve.uuid]["jail"]
+        self.assertEqual(jail_btn.cget("background"), _JAIL_BTN_BG)
+        self.assertIn("Jailed", table._tooltip_for("jail", jailed_steve))
+
+        unjailed = []
+        jails = (NamedLocation("cell1", WorldPoint("11111111-1111-1111-1111-111111111111", "world", 0.0, 64.0, 0.0)),)
+        dlg = duration_dialog(
+            root, "Jail", "Steve", lambda _opts: True, jails,
+            jailed_info="Currently jailed in cell1 (4m 30s).",
+            on_unjail=lambda: unjailed.append("ok") or True,
+        )
+        self.assertIsNotNone(dlg.unjail_button)
+        dlg.unjail_button.invoke()
+        self.assertEqual(unjailed, ["ok"])
+        self.assertFalse(dlg.window.winfo_exists())

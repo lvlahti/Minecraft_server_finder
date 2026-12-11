@@ -30,10 +30,13 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
 import org.bukkit.ban.ProfileBanList;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
@@ -60,7 +63,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private static final Set<String> MODERATION_ACTIONS = Set.of("kick", "ban");
     private static final Set<String> GAME_ACTIONS = Set.of(
             "gamemode", "teleport-player", "teleport-coordinate", "teleport-warp", "teleport-home",
-            "heal", "kill", "freeze", "attribute", "jail", "burn", "op", "give-item");
+            "heal", "kill", "freeze", "attribute", "attribute-reset-all", "jail", "unjail", "burn", "op", "give-item");
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
@@ -545,6 +548,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             row.addProperty("mode", player.getGameMode().name());
             row.addProperty("frozen", frozenPlayers.contains(player.getUniqueId()));
             row.addProperty("op", player.isOp());
+            row.addProperty("jailed", essentials != null && essentials.enabled() && essentials.jailed(player.getUniqueId()));
             metadata.add(row, player);
             String texture = textureId(player.getPlayerProfile().getTextures().getSkin());
             if (texture != null) {
@@ -882,6 +886,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 essentials.jail(getServer(), player, text(request, "jail", 80),
                         BridgeHttp.integer(request, "minutes", 1, Integer.MAX_VALUE));
             }
+            case "unjail" -> {
+                requireEssentials();
+                essentials.unjail(getServer(), player);
+            }
             case "burn" -> player.setFireTicks(20 * BridgeHttp.integer(request, "seconds", 1, Integer.MAX_VALUE / 20));
             case "heal" -> {
                 if (player.isDead()) {
@@ -909,12 +917,13 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 }
                 try {
                     double value = request.has("reset") && flag(request, "reset")
-                            ? instance.getDefaultValue() : number(request, "value");
-                    instance.setBaseValue(value);
+                            ? defaultAttributeValue(attribute, instance) : number(request, "value");
+                    applyAttributeValue(player, attribute, instance, value);
                 } catch (IllegalArgumentException invalid) {
                     throw new BridgeHttp.Failure(422);
                 }
             }
+            case "attribute-reset-all" -> resetAllAttributes(player);
             case "op" -> player.setOp(flag(request, "value"));
             case "give-item" -> giveItem(player, request);
             default -> throw new BridgeHttp.Failure(400);
@@ -1101,12 +1110,44 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 row.addProperty("key", attribute.getKey().toString());
                 row.addProperty("base", instance.getBaseValue());
                 row.addProperty("effective", instance.getValue());
-                row.addProperty("default", instance.getDefaultValue());
+                row.addProperty("default", defaultAttributeValue(attribute, instance));
                 rows.add(row);
             }
         }
         result.add("attributes", rows);
         return result;
+    }
+
+    private static double defaultAttributeValue(Attribute attribute, AttributeInstance instance) {
+        if (EntityType.PLAYER.hasDefaultAttributes()) {
+            var playerDefault = EntityType.PLAYER.getDefaultAttributes().getAttribute(attribute);
+            if (playerDefault != null) {
+                return playerDefault.getBaseValue();
+            }
+        }
+        return instance.getDefaultValue();
+    }
+
+    private static void applyAttributeValue(
+            Player player, Attribute attribute, AttributeInstance instance, double value) {
+        instance.setBaseValue(value);
+        if (attribute.equals(Attribute.MAX_HEALTH) && !player.isDead() && player.getHealth() > instance.getValue()) {
+            player.setHealth(Math.max(1.0, instance.getValue()));
+        }
+    }
+
+    private static void resetAllAttributes(Player player) {
+        for (var attribute : Registry.ATTRIBUTE) {
+            var instance = player.getAttribute(attribute);
+            if (instance == null) {
+                continue;
+            }
+            try {
+                applyAttributeValue(player, attribute, instance, defaultAttributeValue(attribute, instance));
+            } catch (IllegalArgumentException ignored) {
+                // Skip non-resettable or clamped attributes if Paper rejects a boundary value
+            }
+        }
     }
 
     private JsonObject applySettings(JsonObject request) {

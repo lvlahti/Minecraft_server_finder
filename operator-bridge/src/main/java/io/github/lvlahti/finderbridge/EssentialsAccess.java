@@ -272,6 +272,17 @@ final class EssentialsAccess {
         jailCommand(server, player, player.getName(), jail, minutes + "m");
     }
 
+    void unjail(Server server, Player player) {
+        Object account = user(player.getUniqueId());
+        if (!Boolean.TRUE.equals(call(isJailed, account))) {
+            throw new BridgeHttp.Failure(409, "jail-changed");
+        }
+        jailCommand(server, player, player.getName());
+        if (Boolean.TRUE.equals(call(isJailed, account))) {
+            throw new BridgeHttp.Failure(409, "jail-changed");
+        }
+    }
+
     boolean ruleJailsAvailable() {
         return jailAdmin() && jailRules != null && command("togglejail") != null;
     }

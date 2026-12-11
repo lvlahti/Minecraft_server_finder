@@ -127,6 +127,7 @@ class OperatorPlayer:
     play_ticks: int | None = None
     remaining_millis: int | None = None
     op: bool = False
+    jailed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +178,7 @@ class OfflinePlayer:
     play_ticks: int | None = None
     remaining_millis: int | None = None
     op: bool = False
+    jailed: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -410,7 +412,8 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
                 texture = None
             players.append(OperatorPlayer(text_field(row["name"], 32), uid, number_field(row["ping"]), texture,
                                           plain_text(row.get("mode"), 12), row.get("frozen") is True,
-                                          *player_metadata(row), op=row.get("op") is True))
+                                          *player_metadata(row), op=row.get("op") is True,
+                                          jailed=row.get("jailed") is True))
         worlds = data.get("worlds", [])
         if not isinstance(worlds, list):
             raise ValueError

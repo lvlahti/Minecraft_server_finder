@@ -5,7 +5,7 @@ from math import isfinite
 from pathlib import Path
 import re
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 
 from PIL import Image, ImageTk
 
@@ -407,7 +407,7 @@ class AttributeWindow:
         )
         self.window.title(f"Attributes — {target_name}")
         self.window.transient(parent)
-        self.window.minsize(610, 360)
+        self.window.minsize(680, 360)
         self.status = tk.StringVar(self.window, value="Reading attributes…")
         self.value = tk.StringVar(self.window)
         panel = ttk.Frame(self.window, padding=10)
@@ -446,6 +446,8 @@ class AttributeWindow:
         self.apply_button.pack(side="left", padx=5)
         self.reset_button = ttk.Button(tools, text="Reset", command=lambda: self.apply(reset=True))
         self.reset_button.pack(side="left")
+        self.reset_all_button = ttk.Button(tools, text="Reset All", command=self.reset_all)
+        self.reset_all_button.pack(side="left", padx=(5, 0))
         self.refresh_button = ttk.Button(tools, text="Refresh", command=self.refresh)
         self.refresh_button.pack(side="left", padx=5)
         ttk.Button(tools, text="Close", command=self.close).pack(side="right")
@@ -461,6 +463,7 @@ class AttributeWindow:
         editable = not self.busy and self.selected() is not None
         for widget in (self.entry, self.apply_button, self.reset_button):
             widget.configure(state="normal" if editable else "disabled")
+        self.reset_all_button.configure(state="normal" if (not self.busy and bool(self.rows)) else "disabled")
         self.refresh_button.configure(state="disabled" if self.busy else "normal")
 
     def select(self, _event=None) -> None:
@@ -478,15 +481,20 @@ class AttributeWindow:
     def read_attributes(self) -> tuple[PlayerAttribute, ...]:
         if self.player is not None:
             return get_attributes(self.connection, self.player.uuid)
+        if self.targets:
+            return get_attributes(self.connection, self.targets[0].uuid)
         players = fetch_roster(self.connection).players
         return get_attributes(self.connection, players[0].uuid) if players else ()
+
+    def _scope_label(self) -> str:
+        return f"{len(self.targets)} selected players" if self.targets else "all online players"
 
     def apply(self, reset: bool = False) -> None:
         row = self.selected()
         if row is None or self.busy:
             return
         if reset and self.player is None and not confirm_reset(
-                self.window, f"Reset {row.key} for all online players?"):
+                self.window, f"Reset {row.key} for {self._scope_label()}?"):
             return
         try:
             value = row.default if reset else float(self.value.get().strip())
@@ -496,46 +504,135 @@ class AttributeWindow:
             self.status.set("Enter a finite number for the base value.")
             return
         self.busy = True
-        self.status.set(f"Updating {row.key}…")
+        self.value.set(f"{value:.12g}")
+        self.status.set(f"Resetting {row.key}…" if reset else f"Updating {row.key}…")
         self.controls()
+        options = {"attribute": row.key, "reset": True, "value": row.default} if reset else {
+            "attribute": row.key, "value": value
+        }
         if self.player is None:
-            options = {"attribute": row.key, **({"reset": True} if reset else {"value": value})}
             target_ids = tuple(p.uuid for p in self.targets) if self.targets else None
-            task = self.io.submit(manage_online_players, self.connection, "attribute", options, target_ids)
-            when_finished(self.window, task, self.finish_bulk)
+
+            def bulk_update():
+                result = manage_online_players(self.connection, "attribute", options, target_ids)
+                try:
+                    fresh = self.read_attributes()
+                except (BridgeError, SSHError):
+                    fresh = None
+                return result, fresh
+
+            when_finished(self.window, self.io.submit(bulk_update), self.finish_bulk)
             return
 
         def update():
-            manage_player(self.connection, "attribute", self.player.uuid, {"attribute": row.key, "value": value})
+            manage_player(self.connection, "attribute", self.player.uuid, options)
             return get_attributes(self.connection, self.player.uuid)
 
-        when_finished(self.window, self.io.submit(update), self.finished)
+        when_finished(self.window, self.io.submit(update),
+                      lambda done: self.finished(done, f"Reset {row.key} to default." if reset else f"Updated {row.key}."))
 
-    def finish_bulk(self, task: Future[BatchResult]) -> None:
+    def reset_all(self) -> None:
+        if self.busy or not self.rows:
+            return
+        if self.player is None:
+            if not confirm_reset(self.window, f"Reset ALL attributes to defaults for {self._scope_label()}?"):
+                return
+        elif not messagebox.askyesno(
+            "Reset All Attributes",
+            f"Reset all attributes to their default values for {self.player.name}?",
+            parent=self.window,
+            icon="warning",
+        ):
+            return
+        snapshot = tuple(self.rows.values())
+        self.busy = True
+        self.status.set("Resetting all attributes…")
+        self.controls()
+        if self.player is None:
+            target_ids = tuple(p.uuid for p in self.targets) if self.targets else None
+
+            def bulk_reset_all():
+                try:
+                    result = manage_online_players(self.connection, "attribute-reset-all", {}, target_ids)
+                    unsupported = bool(result.issue and "rejected the request" in result.issue)
+                except BridgeError as error:
+                    if error.status != 400:
+                        raise
+                    unsupported = True
+                if unsupported:
+                    changed = [r for r in snapshot if abs(r.base - r.default) > 1e-9] or list(snapshot)
+                    last = BatchResult(0, 0)
+                    for row in changed:
+                        last = manage_online_players(
+                            self.connection,
+                            "attribute",
+                            {"attribute": row.key, "reset": True, "value": row.default},
+                            target_ids,
+                        )
+                    result = last
+                try:
+                    fresh = self.read_attributes()
+                except (BridgeError, SSHError):
+                    fresh = None
+                return result, fresh
+
+            when_finished(self.window, self.io.submit(bulk_reset_all), self.finish_bulk)
+            return
+
+        def single_reset_all():
+            try:
+                manage_player(self.connection, "attribute-reset-all", self.player.uuid, {})
+            except BridgeError as error:
+                if error.status != 400:
+                    raise
+                changed = [r for r in snapshot if abs(r.base - r.default) > 1e-9] or list(snapshot)
+                for row in changed:
+                    manage_player(
+                        self.connection,
+                        "attribute",
+                        self.player.uuid,
+                        {"attribute": row.key, "reset": True, "value": row.default},
+                    )
+            return get_attributes(self.connection, self.player.uuid)
+
+        when_finished(self.window, self.io.submit(single_reset_all),
+                      lambda done: self.finished(done, "All attributes reset to defaults."))
+
+    def _populate_rows(self, rows: tuple[PlayerAttribute, ...]) -> None:
+        selection = self.table.selection()
+        self.table.delete(*self.table.get_children())
+        self.rows = {row.key: row for row in rows}
+        for idx, row in enumerate(rows):
+            self.table.insert("", "end", iid=row.key, text=row.key,
+                              values=(f"{row.base:.12g}", f"{row.effective:.12g}", f"{row.default:.12g}"),
+                              tags=("alternate",) if idx % 2 else ())
+        if selection and selection[0] in self.rows:
+            self.table.selection_set(selection[0])
+            self.table.see(selection[0])
+        self.select()
+        self._load_icons(rows)
+
+    def finish_bulk(self, task: Future) -> None:
         self.busy = False
         try:
-            self.status.set(task.result().summary("Attributes"))
+            outcome = task.result()
+            if isinstance(outcome, tuple):
+                result, fresh = outcome
+                if fresh is not None:
+                    self._populate_rows(fresh)
+            else:
+                result = outcome
+            self.status.set(result.summary("Attributes"))
         except (BridgeError, SSHError) as error:
             self.status.set(str(error))
         self.controls()
 
-    def finished(self, task: Future[tuple[PlayerAttribute, ...]]) -> None:
+    def finished(self, task: Future[tuple[PlayerAttribute, ...]], message: str = "") -> None:
         self.busy = False
         try:
             rows = task.result()
-            selection = self.table.selection()
-            self.table.delete(*self.table.get_children())
-            self.rows = {row.key: row for row in rows}
-            for idx, row in enumerate(rows):
-                self.table.insert("", "end", iid=row.key, text=row.key,
-                                  values=(f"{row.base:.12g}", f"{row.effective:.12g}", f"{row.default:.12g}"),
-                                  tags=("alternate",) if idx % 2 else ())
-            if selection and selection[0] in self.rows:
-                self.table.selection_set(selection[0])
-                self.table.see(selection[0])
-            self.status.set(f"{len(rows):,} attributes available")
-            self.select()
-            self._load_icons(rows)
+            self._populate_rows(rows)
+            self.status.set(message or f"{len(rows):,} attributes available")
         except (BridgeError, SSHError) as error:
             self.status.set(str(error))
             self.controls()

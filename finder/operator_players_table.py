@@ -55,6 +55,8 @@ _BTN_BG = "#3D3D3D"
 _BTN_BORDER = "#6A6A6A"
 _OP_BTN_BG = "#5C4A14"
 _OP_BTN_BORDER = "#E0B422"
+_JAIL_BTN_BG = "#5C1E1E"
+_JAIL_BTN_BORDER = "#FF5555"
 
 
 class MinecraftTooltip:
@@ -270,6 +272,11 @@ class OnlinePlayersTable(ttk.Frame):
                         background=_OP_BTN_BG if player.op else _BTN_BG,
                         highlightbackground=_OP_BTN_BORDER if player.op else _BTN_BORDER,
                     )
+                elif key == "jail" and player is not None:
+                    btn.configure(
+                        background=_JAIL_BTN_BG if player.jailed else _BTN_BG,
+                        highlightbackground=_JAIL_BTN_BORDER if player.jailed else _BTN_BORDER,
+                    )
 
     def set_players(
         self,
@@ -287,7 +294,7 @@ class OnlinePlayersTable(ttk.Frame):
 
         signature = (
             tuple(
-                (p.uuid, p.name, p.ping, p.mode, p.op, p.frozen, remaining_time(p), player_details(p))
+                (p.uuid, p.name, p.ping, p.mode, p.op, p.jailed, p.frozen, remaining_time(p), player_details(p))
                 for p in players
             ),
             tuple(sorted(self.action_states.items())),
@@ -347,8 +354,9 @@ class OnlinePlayersTable(ttk.Frame):
         for key, _, _, single_tip, group_tip in PLAYER_ACTIONS:
             enabled = self.action_states.get(key, False)
             is_op = bool(player is not None and player.op and key == "op")
-            btn_bg = _OP_BTN_BG if is_op else _BTN_BG
-            border_color = _OP_BTN_BORDER if is_op else _BTN_BORDER
+            is_jailed = bool(player is not None and player.jailed and key == "jail")
+            btn_bg = _OP_BTN_BG if is_op else (_JAIL_BTN_BG if is_jailed else _BTN_BG)
+            border_color = _OP_BTN_BORDER if is_op else (_JAIL_BTN_BORDER if is_jailed else _BTN_BORDER)
             btn = tk.Label(
                 strip,
                 image=self.action_icons_normal[key] if enabled else self.action_icons_dim[key],
@@ -374,9 +382,10 @@ class OnlinePlayersTable(ttk.Frame):
 
             def on_leave(_e, w=btn, k=key, p=player):
                 op_active = bool(p is not None and p.op and k == "op")
+                jail_active = bool(p is not None and p.jailed and k == "jail")
                 w.configure(
-                    background=_OP_BTN_BG if op_active else _BTN_BG,
-                    highlightbackground=_OP_BTN_BORDER if op_active else _BTN_BORDER,
+                    background=_OP_BTN_BG if op_active else (_JAIL_BTN_BG if jail_active else _BTN_BG),
+                    highlightbackground=_OP_BTN_BORDER if op_active else (_JAIL_BTN_BORDER if jail_active else _BTN_BORDER),
                 )
                 self.tooltip.hide()
 
@@ -406,6 +415,8 @@ class OnlinePlayersTable(ttk.Frame):
                     return f"Remove Operator ({player.name})"
                 if key == "op":
                     return f"Make {player.name} Operator"
+                if key == "jail" and player.jailed:
+                    return f"Jail / Unjail ({player.name} — Jailed)"
                 return f"{single_tip} ({player.name})"
         return ""
 

@@ -213,7 +213,7 @@ From the repository directory, using the environment created above:
 .\.venv\Scripts\python.exe -m pip install -r requirements-build.txt
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
   --name Minecraft-Server-Finder --icon assets/finder.ico --version-file assets/version.txt `
-  --add-data "assets/finder.ico:assets" --add-data "assets/Jalaali-LICENSE.txt:assets" `
+  --add-data "assets/finder.ico:assets" --add-data "assets/Jalaali-LICENSE.txt:assets" --add-data "assets/fonts:assets/fonts" `
   --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock --copy-metadata dnspython --copy-metadata paramiko server_finder.py
 ```
 
