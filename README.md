@@ -213,7 +213,10 @@ From the repository directory, using the environment created above:
 .\.venv\Scripts\python.exe -m PyInstaller --clean --noconfirm --onefile --windowed `
   --name Minecraft-Server-Finder-Minecraft-Theme --icon assets/finder.ico --version-file assets/version.txt `
   --add-data "assets/finder.ico:assets" --add-data "assets/Jalaali-LICENSE.txt:assets" --add-data "assets/fonts:assets/fonts" `
+  --add-data "assets/dirt-texture.png:assets" `
   --copy-metadata PyNBT --copy-metadata mutf8 --copy-metadata filelock --copy-metadata dnspython --copy-metadata paramiko server_finder.py
 ```
 
 Open `dist\Minecraft-Server-Finder-Minecraft-Theme.exe` to run the portable build. The app's updater accepts `minecraft-theme-v*` releases with that filename.
+
+To use a personal startup background, put `Overworld_background.webp` next to the executable. The launcher preserves the image's pixel edges when scaling. Press F11 to switch between full-screen and windowed mode on the startup screen.

@@ -12,31 +12,30 @@ import sys
 import tkinter as tk
 from tkinter import font, ttk
 
-from PIL import Image, ImageDraw, ImageFont, ImageTk
+from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, ImageTk
 
 from .mc_assets import _procedural_dirt
 
 # Classic Minecraft Menu & Multiplayer palette
-FACE = "#181e1b"
-PANEL_BG = "#222a25"
-LIGHT = "#59665a"
-SHADOW = "#0b100d"
-BORDER = "#465149"
-BORDER_DARK = "#0b110e"
+FACE = "#181512"
+PANEL_BG = "#231e1a"
+LIGHT = "#77716a"
+SHADOW = "#100d0b"
+BORDER = "#5b5146"
+BORDER_DARK = "#110f0d"
 
-TEXT = "#f7f5e6"
-TEXT_MUTED = "#bac4b9"
-GOLD = "#e9d589"
-HOVER_TEXT = "#fff4b8"
-SELECTED = "#364d3a"
-XP_GREEN = "#9cd56a"
+TEXT = "#f2eee6"
+TEXT_MUTED = "#c2b8a9"
+GOLD = "#ebd8bc"
+HOVER_TEXT = "#ffffff"
+SELECTED = "#524944"
 DANGER = "#FF5555"
 
-ROW_BG = "#1b221e"
-ROW_ALT = "#242d26"
-INPUT_BG = "#111713"
-INPUT_DISABLED = "#161b18"
-INPUT_READONLY = "#1b221e"
+ROW_BG = "#1c1815"
+ROW_ALT = "#2a241f"
+INPUT_BG = "#171412"
+INPUT_DISABLED = "#1b1816"
+INPUT_READONLY = "#241e1a"
 
 # Vanilla Minecraft Inventory GUI palette
 INV_BG = "#C6C6C6"
@@ -151,7 +150,34 @@ def sanitize_minecraft_text(text: str) -> str:
 @lru_cache(maxsize=8)
 def make_dirt_tile(scale: int = 4, brightness: float = 0.36) -> Image.Image:
     """Build a consistent launcher tile without requiring a game installation."""
+    try:
+        with Image.open(_fonts_directory().parent / "dirt-texture.png", formats=("PNG",)) as tile:
+            if tile.size == (32, 32):
+                # Keep the preview's 64px tile at its default setting.
+                size = max(1, 16 * scale)
+                tile = ImageEnhance.Brightness(tile.convert("RGB")).enhance(brightness / 0.36)
+                return tile.resize((size, size), Image.Resampling.NEAREST)
+    except OSError:
+        pass
     return _procedural_dirt(scale=scale, brightness=brightness)
+
+
+def load_launcher_background(directory: Path) -> Image.Image | None:
+    """Read the optional local image next to the executable."""
+    path = directory / "Overworld_background.webp"
+    try:
+        with Image.open(path, formats=("WEBP",)) as source:
+            if source.width * source.height <= 16_000_000:
+                return source.convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return None
+
+
+def launcher_background(image: Image.Image | None, size: tuple[int, int], *, scale: int = 4) -> Image.Image:
+    if image is not None:
+        return ImageOps.fit(image, size, method=Image.Resampling.NEAREST)
+    return make_tiled_dirt(*size, scale=scale)
 
 
 def make_dark_dirt_tile(scale: int = 4) -> Image.Image:
@@ -194,12 +220,12 @@ def make_stone_button_image(state: str, width: int = 160, height: int = 34) -> I
     """Draw a consistent stone surface with a crisp bevel."""
     rng = random.Random(4201)
     palettes = {
-        "normal": {"outer": "#101613", "tl": "#889286", "br": "#29342b",
-                   "fill": ((71, 83, 74), (73, 85, 76), (75, 87, 78), (76, 88, 79))},
-        "active": {"outer": "#101613", "tl": "#b7ce9c", "br": "#334627",
-                   "fill": ((80, 103, 68), (82, 105, 70), (84, 107, 72), (85, 108, 73))},
-        "pressed": {"outer": "#101613", "tl": "#526649", "br": "#a0b68a",
-                    "fill": ((61, 83, 57), (64, 86, 60), (65, 87, 61), (66, 88, 62))},
+        "normal": {"outer": "#151413", "tl": "#93918e", "br": "#373634",
+                   "fill": ((84, 83, 81), (86, 85, 83), (89, 88, 86), (92, 91, 89))},
+        "active": {"outer": "#151413", "tl": "#b3ada4", "br": "#44413d",
+                   "fill": ((102, 100, 97), (105, 103, 100), (107, 105, 102), (110, 108, 105))},
+        "pressed": {"outer": "#151413", "tl": "#66635e", "br": "#8a8379",
+                    "fill": ((67, 65, 63), (69, 67, 65), (72, 70, 68), (76, 74, 72))},
         "disabled": {"outer": "#000000", "tl": "#3E3E3E", "br": "#202020",
                      "fill": ((41, 41, 41), (45, 45, 45), (49, 49, 49), (52, 52, 52))},
     }
@@ -230,9 +256,9 @@ def make_stone_button_image(state: str, width: int = 160, height: int = 34) -> I
 def make_tab_image(state: str, width: int = 96, height: int = 28) -> Image.Image:
     """Procedural fallback for a Minecraft stone notebook tab image."""
     specs = {
-        "selected": ("#405643", "#b1ce90", "#263a2b"),
-        "active": ("#36493b", "#8ba889", "#27362a"),
-        "normal": ("#2b342e", "#56645a", "#191f1b"),
+        "selected": ("#5b5650", "#a9a097", "#302d29"),
+        "active": ("#494541", "#8c857d", "#2c2926"),
+        "normal": ("#34312e", "#6b645c", "#241f1c"),
     }
     fill, tl, br = specs.get(state, specs["normal"])
     img = Image.new("RGBA", (width, height), fill)
@@ -373,7 +399,7 @@ def _render_button_label_pil(
 @lru_cache(maxsize=256)
 def _plain_button_labels(text: str, size: int) -> tuple[Image.Image, ...]:
     return tuple(_render_button_label_pil(text, None, size, fg, shadow)
-                 for fg, shadow in ((TEXT, "#182019"), (HOVER_TEXT, "#263320"), (TEXT_MUTED, "#262c27")))
+                 for fg, shadow in ((TEXT, "#242221"), (HOVER_TEXT, "#2b2927"), (TEXT_MUTED, "#242221")))
 
 
 def render_shadowed_button_states(
@@ -387,9 +413,9 @@ def render_shadowed_button_states(
     if icon_pil is None:
         norm_pil, act_pil, dis_pil = _plain_button_labels(text, font_size)
     else:
-        norm_pil = _render_button_label_pil(text, icon_pil, font_size, TEXT, "#182019")
-        act_pil = _render_button_label_pil(text, icon_pil, font_size, HOVER_TEXT, "#263320")
-        dis_pil = _render_button_label_pil(text, icon_pil, font_size, TEXT_MUTED, "#262c27")
+        norm_pil = _render_button_label_pil(text, icon_pil, font_size, TEXT, "#242221")
+        act_pil = _render_button_label_pil(text, icon_pil, font_size, HOVER_TEXT, "#2b2927")
+        dis_pil = _render_button_label_pil(text, icon_pil, font_size, TEXT_MUTED, "#242221")
     return (
         ImageTk.PhotoImage(norm_pil, master=root),
         ImageTk.PhotoImage(act_pil, master=root),

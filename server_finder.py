@@ -11,7 +11,9 @@ from finder.clipboard import install_clipboard_shortcuts
 from finder.diagnostics import record, record_callback_error, start_diagnostics
 from finder.operator_ssh import SSHLogin
 from finder.operator_window import OperatorDialog
-from finder.theme import FACE, TEXT, apply_minecraft_theme, load_minecraft_font, make_tiled_dirt, pixel_size
+from finder.theme import (BORDER, FACE, PANEL_BG, TEXT, TEXT_MUTED, apply_minecraft_theme,
+                          launcher_background, load_launcher_background, load_minecraft_font, pixel_size,
+                          refresh_mc_button)
 from finder.update_window import show_updates
 from finder.updates import APPLY_UPDATE, acknowledge_restart, apply_update_command
 from finder.window import FinderWindow
@@ -20,12 +22,12 @@ from finder.window import FinderWindow
 def show_startup(root: tk.Tk, history_path: Path) -> None:
     root.title("Minecraft Server Finder")
     root.configure(background=FACE)
-    width = min(pixel_size(root, 670), root.winfo_screenwidth() - 30)
-    height = min(pixel_size(root, 350), root.winfo_screenheight() - 60)
+    width = min(pixel_size(root, 1000), root.winfo_screenwidth() - 30)
+    height = min(pixel_size(root, 610), root.winfo_screenheight() - 80)
     x = max(0, (root.winfo_screenwidth() - width) // 2)
     y = max(0, (root.winfo_screenheight() - height) // 2)
     root.geometry(f"{width}x{height}+{x}+{y}")
-    root.minsize(min(width, pixel_size(root, 475)), min(height, pixel_size(root, 300)))
+    root.minsize(min(width, pixel_size(root, 460)), min(height, pixel_size(root, 440)))
     font_family = apply_minecraft_theme(root, root.winfo_screenheight() < 780)
     record(f"Theme font selected: {font_family}")
 
@@ -33,10 +35,16 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
     selector.pack(fill="both", expand=True)
     backdrop: ImageTk.PhotoImage | None = None
     repaint: str | None = None
+    direction: bool | None = None
+    origin = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
+    local_background = load_launcher_background(origin)
+    record(f"Launcher background: {'local WebP' if local_background is not None else 'built-in tile'}")
 
     def leave_startup() -> None:
         if repaint is not None:
             selector.after_cancel(repaint)
+        root.unbind("<F11>", fullscreen_binding)
+        root.attributes("-fullscreen", False)
         selector.destroy()
 
     def finder_mode() -> None:
@@ -47,35 +55,64 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
         leave_startup()
         OperatorDialog(root, history_path.with_name("operator-known-hosts"), SSHLogin(), standalone=True)
 
-    buttons = ttk.Frame(selector, padding=(18, 15))
+    panel = tk.Frame(selector, background=PANEL_BG, highlightbackground=BORDER, highlightthickness=2,
+                     padx=pixel_size(root, 24), pady=pixel_size(root, 22))
+    title = tk.Label(panel, text="Server Finder", background=PANEL_BG, foreground=TEXT,
+                     font=(font_family, 31, "bold"), anchor="w")
+    title.pack(fill="x")
+    tk.Label(panel, text="Find servers or open the operator workspace.", background=PANEL_BG,
+             foreground=TEXT_MUTED, font=(font_family, 10), anchor="w", justify="left").pack(fill="x", pady=(4, 16))
+    ttk.Separator(panel).pack(fill="x")
+    buttons = ttk.Frame(panel)
+    buttons.pack(fill="x", pady=(15, 0))
     buttons.columnconfigure(0, weight=1)
-    finder = ttk.Button(buttons, text="Find Minecraft Servers", command=finder_mode)
-    finder.grid(row=0, column=0, sticky="ew", ipady=4)
-    ttk.Button(buttons, text="Open Operator Panel", command=operator_mode).grid(
-        row=1, column=0, sticky="ew", pady=(6, 0), ipady=4
-    )
-    ttk.Button(buttons, text="Automatic Update…", command=lambda: show_updates(root, root.destroy)).grid(
-        row=2, column=0, pady=(10, 0)
-    )
-    buttons_win = selector.create_window(width // 2, height // 2, window=buttons, anchor="n")
+    buttons.columnconfigure(1, weight=1)
+    cards = []
+    for headline, caption, action in (
+        ("Find servers", "Java & Bedrock server list", finder_mode),
+        ("Operator Panel", "Manage your server over SSH", operator_mode),
+    ):
+        card = ttk.Frame(buttons, padding=(4, 4))
+        button = ttk.Button(card, text=headline, command=action)
+        button.pack(fill="x", ipady=pixel_size(root, 10))
+        ttk.Label(card, text=caption, style="Muted.TLabel").pack(anchor="w", padx=4, pady=(5, 0))
+        cards.append((card, button))
+    panel_win = selector.create_window(width // 2, height // 2, window=panel)
+    update = ttk.Button(selector, text="Automatic Update…", command=lambda: show_updates(root, root.destroy))
+    update_win = selector.create_window(0, 0, window=update, anchor="se")
+
+    def toggle_fullscreen(_event=None) -> str:
+        full = not bool(root.attributes("-fullscreen"))
+        root.attributes("-fullscreen", full)
+        screen_button.configure(text="Exit full screen" if full else "Full screen")
+        refresh_mc_button(screen_button)
+        return "break"
+
+    screen_button = ttk.Button(selector, text="Full screen", command=toggle_fullscreen)
+    screen_win = selector.create_window(0, 0, window=screen_button, anchor="ne")
+    fullscreen_binding = root.bind("<F11>", toggle_fullscreen, add="+")
+    background_id = selector.create_image(0, 0, anchor="nw")
+    selector.tag_lower(background_id)
 
     def redraw() -> None:
-        nonlocal backdrop, repaint
+        nonlocal backdrop, repaint, direction
         repaint = None
-        width, height = selector.winfo_width(), selector.winfo_height()
-        backdrop = ImageTk.PhotoImage(make_tiled_dirt(width, height), master=selector)
-        selector.delete("backdrop")
-        selector.create_image(0, 0, anchor="nw", image=backdrop, tags="backdrop")
-        cx = width // 2
-        body_y = max(pixel_size(root, 72), (height - buttons.winfo_reqheight()) // 2 + pixel_size(root, 25))
-        title_y = body_y - pixel_size(root, 38)
-        title_font = (font_family, 21 if width >= pixel_size(root, 525) else 17, "bold")
-        for offset, color in ((2, "#161b16"), (0, TEXT)):
-            selector.create_text(cx + offset, title_y + offset, text="MINECRAFT SERVER FINDER",
-                                 font=title_font, fill=color, tags="backdrop")
-        selector.tag_lower("backdrop")
-        selector.coords(buttons_win, cx, body_y)
-        selector.itemconfigure(buttons_win, width=max(1, min(pixel_size(root, 390), width - 32)))
+        width, height = max(1, selector.winfo_width()), max(1, selector.winfo_height())
+        backdrop = ImageTk.PhotoImage(launcher_background(local_background, (width, height),
+                                                         scale=pixel_size(root, 6)), master=selector)
+        selector.itemconfigure(background_id, image=backdrop)
+        horizontal = width >= pixel_size(root, 650)
+        if direction != horizontal:
+            direction = horizontal
+            title.configure(font=(font_family, 31 if horizontal else 23, "bold"))
+            for index, (card, _) in enumerate(cards):
+                card.grid(row=0 if horizontal else index, column=index if horizontal else 0,
+                          columnspan=1 if horizontal else 2, sticky="ew", pady=(0, 5))
+        margin = pixel_size(root, 20)
+        selector.coords(panel_win, width // 2, height // 2)
+        selector.itemconfigure(panel_win, width=max(1, min(pixel_size(root, 800), width - 2 * margin)))
+        selector.coords(screen_win, width - margin, margin)
+        selector.coords(update_win, width - margin, height - margin)
 
     def schedule_redraw(_event: tk.Event | None = None) -> None:
         nonlocal repaint
@@ -85,7 +122,7 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
 
     selector.bind("<Configure>", schedule_redraw)
     schedule_redraw()
-    finder.focus_set()
+    cards[0][1].focus_set()
 
 
 def main() -> None:
