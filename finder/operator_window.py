@@ -56,7 +56,7 @@ from .operator_tools import (
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
-from .theme import FACE, ROW_ALT, refresh_mc_button
+from .theme import DirtWorkspace, FACE, ROW_ALT, pixel_size, refresh_mc_button, toggle_fullscreen
 from .update_window import show_updates
 
 PAGE_SIZE = 40
@@ -84,8 +84,12 @@ class OperatorDialog:
         if not standalone:
             self.window.transient(parent)
         self.window.minsize(720, 430)
-        self.window.geometry("")
+        screen_width, screen_height = self.window.winfo_screenwidth(), self.window.winfo_screenheight()
+        width = min(pixel_size(self.window, 1120), screen_width - 32)
+        height = min(pixel_size(self.window, 715), screen_height - 98)
+        self.window.geometry(f"{width}x{height}+{(screen_width - width) // 2}+{(screen_height - height) // 2}")
         self.window.protocol("WM_DELETE_WINDOW", self.close)
+        self.window.bind("<F11>", lambda _event: toggle_fullscreen(self.window))
         self.io = ThreadPoolExecutor(max_workers=4, thread_name_prefix="finder-operator")
         self.trust_file = trust_file
         self.ssh_defaults = ssh_defaults
@@ -132,20 +136,20 @@ class OperatorDialog:
         self.page_status = tk.StringVar(self.window)
         self.ban_status = tk.StringVar(self.window, value="Connect to a server to see its bans.")
 
-        panel = ttk.Frame(self.window, padding=10)
-        panel.pack(fill="both", expand=True)
+        shell = DirtWorkspace(self.window, inset=14)
+        shell.pack(fill="both", expand=True)
+        panel = shell.content
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(3, weight=1)
         titlebar = ttk.Frame(panel, padding=(8, 3, 8, 7))
         titlebar.grid(row=0, column=0, sticky="ew")
         ttk.Label(titlebar, text="Operator Panel", style="Title.TLabel").pack(side="left")
-        ttk.Label(titlebar, text="SSH", style="Section.TLabel").pack(side="right")
         connection_area = ttk.Frame(panel)
         connection_area.grid(row=1, column=0, sticky="ew")
         connection_area.columnconfigure(0, weight=1)
-        self.ssh_header = ttk.Button(connection_area, text="▾ SSH Connection",
+        self.ssh_header = ttk.Button(titlebar, text="▾ SSH Connection",
                                      command=lambda: self.show_ssh_form(not self.ssh_open))
-        self.ssh_header.grid(row=0, column=0, sticky="w")
+        self.ssh_header.pack(side="right")
         settings = self.ssh_form = ttk.Frame(connection_area, padding=8, relief="groove", borderwidth=2)
         settings.grid(row=1, column=0, sticky="ew", pady=(5, 0))
         self.ssh_setup = SSHConnectionForm(
@@ -157,7 +161,7 @@ class OperatorDialog:
         self.profile_card = ServerProfileCard(heading, self.io, self.game_directory)
         self.profile_card.frame.pack(side="right", padx=(8, 0))
         ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380).pack(side="left", fill="x", expand=True)
-        self.tabs = ttk.Notebook(panel)
+        self.tabs = ttk.Notebook(panel, style="Workspace.TNotebook")
         self.tabs.grid(row=3, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
         self.tabs.add(self.players_tab, text="Players")

@@ -46,10 +46,12 @@ from .theme import (
     SHADOW,
     TEXT,
     apply_minecraft_theme,
+    DirtWorkspace,
     load_minecraft_font,
     pixel_size,
     refresh_mc_button,
     register_icon_pil,
+    toggle_fullscreen,
 )
 from .update_window import show_updates
 from .usage import format_bytes, working_set_bytes
@@ -193,10 +195,13 @@ class FinderWindow:
         self.detailed_results = tk.BooleanVar(master=root, value=False)
         self.settings_controls: list[ttk.Widget] = []
 
-        self.create_menu()
+        shell = DirtWorkspace(root, inset=12 if self.compact else 18)
+        shell.pack(fill="both", expand=True)
+        self.workspace = shell.content
         self.create_toolbar()
+        self.create_menu()
         self.create_status_bar()
-        body = ttk.Frame(root, padding=(8, 5, 8, 5) if self.compact else (10, 8, 10, 8))
+        body = ttk.Frame(self.workspace, padding=(6, 5, 6, 5) if self.compact else (8, 8, 8, 6))
         body.pack(fill="both", expand=True)
         body.grid_columnconfigure(1, weight=1)
         body.grid_rowconfigure(0, weight=1)
@@ -228,8 +233,8 @@ class FinderWindow:
         apply_minecraft_theme(root, compact)
 
     def create_menu(self) -> None:
-        bar = tk.Menu(self.root, tearoff=False)
-        self.root.configure(menu=bar)
+        bar = ttk.Frame(self.workspace, padding=(8, 4))
+        bar.pack(fill="x")
 
         self.file_menu = tk.Menu(bar, tearoff=False)
         self.file_menu.add_command(label="Export CSV…", accelerator="Ctrl+E", command=self.export)
@@ -237,7 +242,6 @@ class FinderWindow:
         self.file_menu.add_command(label="Open Scan…", accelerator="Ctrl+O", command=self.open_scan)
         self.file_menu.add_separator()
         self.file_menu.add_command(label="Exit", command=self.close)
-        bar.add_cascade(label="File", menu=self.file_menu, underline=0)
 
         self.scan_menu = tk.Menu(bar, tearoff=False)
         self.scan_menu.add_command(label="Start", accelerator="Ctrl+R", command=self.start)
@@ -245,7 +249,6 @@ class FinderWindow:
         self.scan_menu.add_command(label="Stop", accelerator="Esc", command=self.stop)
         self.scan_menu.add_command(label="Refresh Servers", command=self.refresh)
         self.scan_menu.add_command(label="Refresh Selected", accelerator="F5", command=self.refresh_selected)
-        bar.add_cascade(label="Scan", menu=self.scan_menu, underline=0)
 
         self.tools_menu = tk.Menu(bar, tearoff=False)
         self.tools_menu.add_command(label="Copy server address", command=self.copy_server)
@@ -257,18 +260,18 @@ class FinderWindow:
         self.tools_menu.add_command(label="Monitoring…", command=self.monitor_result)
         self.tools_menu.add_separator()
         self.tools_menu.add_command(label="Operator Panel…", command=self.open_operator_panel)
-        bar.add_cascade(label="Tools", menu=self.tools_menu, underline=0)
 
         self.settings_menu = tk.Menu(bar, tearoff=False)
         self.settings_menu.add_command(label="Restore default settings", command=self.reset_settings)
-        bar.add_cascade(label="Settings", menu=self.settings_menu, underline=1)
 
         help_menu = tk.Menu(bar, tearoff=False)
         help_menu.add_command(label="How to scan", accelerator="F1", command=self.help)
         help_menu.add_command(label="Automatic Update…",
                               command=lambda: show_updates(self.root, self.close, self.update_restart_blocker))
         help_menu.add_command(label="About", command=self.about)
-        bar.add_cascade(label="Help", menu=help_menu, underline=0)
+        for label, menu in (("File", self.file_menu), ("Scan", self.scan_menu), ("Tools", self.tools_menu),
+                            ("Settings", self.settings_menu), ("Help", help_menu)):
+            ttk.Menubutton(bar, text=label, menu=menu, takefocus=True).pack(side="left", padx=(0, 5))
 
         self.root.bind("<Control-r>", lambda _: self.start())
         self.root.bind("<Control-p>", lambda _: self.pause())
@@ -281,37 +284,29 @@ class FinderWindow:
         self.root.bind("<F1>", lambda _: self.help())
 
     def create_toolbar(self) -> None:
-        inset = 4 if self.compact else 7
-        toolbar = ttk.Frame(self.root, padding=(10, inset, 10, inset), relief="ridge", borderwidth=2)
-        toolbar.pack(fill="x")
-        heading = ttk.Frame(toolbar)
-        heading.pack(fill="x", pady=(0, 4))
+        heading = ttk.Frame(self.workspace, padding=(9, 4, 9, 7))
+        heading.pack(fill="x")
         ttk.Label(heading, text="Server Finder", style="Title.TLabel").pack(side="left")
-        ttk.Label(heading, text="JAVA  /  BEDROCK", style="Section.TLabel").pack(side="right", padx=5)
-        controls = ttk.Frame(toolbar)
-        controls.pack(fill="x")
+        self.settings_button = ttk.Button(heading, text="Hide scan setup", command=self.toggle_scan_setup)
+        self.settings_button.pack(side="right")
+        ttk.Button(heading, text="Saved servers…", command=self.open_saved_servers).pack(side="right", padx=(0, 6))
+        ttk.Separator(self.workspace).pack(fill="x", padx=7)
         self.icons = toolbar_icons(self.root)
-        self.start_button = ttk.Button(controls, text="Start", image=self.icons["start"], compound="left",
-                                       command=self.start)
-        self.pause_button = ttk.Button(controls, text="Pause", image=self.icons["pause"], compound="left",
-                                       command=self.pause)
-        self.stop_button = ttk.Button(controls, text="Stop", image=self.icons["stop"], compound="left",
-                                      command=self.stop)
-        self.refresh_button = ttk.Button(controls, text="Refresh", command=self.refresh)
-        self.export_button = ttk.Button(controls, text="Export CSV", image=self.icons["export"], compound="left",
-                                        command=self.export)
-        self.add_button = ttk.Button(controls, text="Add to Minecraft…", command=self.add_to_minecraft)
-        self.start_button.pack(side="left", padx=(0, 4))
-        self.pause_button.pack(side="left", padx=(0, 4))
-        self.stop_button.pack(side="left")
-        ttk.Separator(controls, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
-        self.refresh_button.pack(side="left", padx=(0, 4))
-        self.export_button.pack(side="left", padx=(0, 4))
-        self.add_button.pack(side="left")
-        ttk.Button(controls, text="Saved Servers…", command=self.open_saved_servers).pack(side="right", padx=(6, 0))
+        self.root.bind("<F11>", lambda _event: toggle_fullscreen(self.root))
+
+    def toggle_scan_setup(self) -> None:
+        if self.settings_box.winfo_manager():
+            self.settings_box.grid_remove()
+            self.settings_button.configure(text="Show scan setup")
+            self.search_entry.focus_set()
+        else:
+            self.settings_box.grid()
+            self.settings_button.configure(text="Hide scan setup")
+            self.first_entry.focus_set()
+        refresh_mc_button(self.settings_button)
 
     def create_status_bar(self) -> None:
-        bar = ttk.Frame(self.root, padding=(4, 3, 4, 4), relief="ridge", borderwidth=2)
+        bar = ttk.Frame(self.workspace, padding=(4, 3, 4, 2))
         bar.pack(side="bottom", fill="x")
         bar.grid_columnconfigure(0, weight=1)
         for index, (variable, width) in enumerate((
@@ -325,7 +320,7 @@ class FinderWindow:
     def create_settings(self, parent: ttk.Frame) -> None:
         gap = 2 if self.compact else 12
         row_gap = 1 if self.compact else 3
-        box = ttk.LabelFrame(parent, text="Scan settings", padding=6 if self.compact else 12, width=232)
+        box = self.settings_box = ttk.LabelFrame(parent, text="Scan setup", padding=6 if self.compact else 12)
         box.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         box.grid_columnconfigure(0, weight=1)
         ttk.Label(box, text="IPv4 range", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
@@ -359,6 +354,14 @@ class FinderWindow:
             entry = ttk.Entry(box, textvariable=variable, width=6, justify="right")
             entry.grid(row=row, column=1, sticky="ew", pady=row_gap)
             self.settings_controls.append(entry)
+        ttk.Separator(box).grid(row=13, column=0, columnspan=2, sticky="ew", pady=gap)
+        self.start_button = ttk.Button(box, text="Start scan", image=self.icons["start"], compound="left",
+                                       command=self.start)
+        self.start_button.grid(row=14, column=0, columnspan=2, sticky="ew")
+        self.pause_button = ttk.Button(box, text="Pause", image=self.icons["pause"], compound="left", command=self.pause)
+        self.pause_button.grid(row=15, column=0, sticky="ew", padx=(0, 4), pady=(4, 0))
+        self.stop_button = ttk.Button(box, text="Stop", image=self.icons["stop"], compound="left", command=self.stop)
+        self.stop_button.grid(row=15, column=1, sticky="ew", pady=(4, 0))
 
     def create_tabs(self, parent: ttk.Frame) -> None:
         self.tabs = ttk.Notebook(parent)
@@ -394,8 +397,18 @@ class FinderWindow:
             if name in SORT_KEYS:
                 self.table.heading(name, text=label, command=lambda column=name: self.sort_results(column))
 
-        detail = ttk.Frame(self.results_tab)
-        detail.grid(row=2, column=0, sticky="ew", pady=(7, 0))
+        result_actions = ttk.Frame(self.results_tab)
+        result_actions.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self.refresh_button = ttk.Button(result_actions, text="Refresh", command=self.refresh)
+        self.refresh_button.pack(side="left", padx=(0, 5))
+        self.add_button = ttk.Button(result_actions, text="Add to Minecraft…", command=self.add_to_minecraft)
+        self.add_button.pack(side="left", padx=(0, 5))
+        self.export_button = ttk.Button(result_actions, text="Export CSV", image=self.icons["export"],
+                                        compound="left", command=self.export)
+        self.export_button.pack(side="right")
+
+        detail = ttk.Frame(self.results_tab, padding=(5, 5, 5, 0), relief="solid", borderwidth=1)
+        detail.grid(row=3, column=0, sticky="ew", pady=(8, 0))
         detail.columnconfigure(2, weight=1)
         self.empty_preview = ImageTk.PhotoImage(Image.new("RGBA", (64, 64), ROW_BG), master=self.root)
         self.server_preview = ttk.Label(detail, image=self.empty_preview, relief="sunken")
@@ -472,10 +485,11 @@ class FinderWindow:
 
     def create_log(self, parent: ttk.Frame) -> None:
         padding = (6, 3, 6, 4) if self.compact else (8, 6, 8, 8)
-        box = ttk.LabelFrame(parent, text="Scan log", padding=padding)
+        box = ttk.Frame(parent, padding=padding)
         box.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(5 if self.compact else 9, 0))
-        frame = ttk.Frame(box)
-        frame.pack(fill="x")
+        box.columnconfigure(0, weight=1)
+        frame = self.log_frame = ttk.Frame(box)
+        frame.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.log = tk.Text(frame, height=1 if self.compact else 2, wrap="word", state="disabled", relief="sunken", borderwidth=2,
                            background=ROW_BG, foreground="#E0E0E0", insertbackground=TEXT, selectbackground=SELECTED,
                            font=(load_minecraft_font(), 8 if self.compact else 9), padx=5, pady=3)
@@ -484,7 +498,20 @@ class FinderWindow:
         scroll.pack(side="right", fill="y")
         self.log.configure(yscrollcommand=scroll.set)
         self.progress = ttk.Progressbar(box, maximum=1, mode="determinate")
-        self.progress.pack(fill="x", pady=(3 if self.compact else 7, 0))
+        self.progress.grid(row=0, column=0, sticky="ew", padx=(0, 8))
+        self.log_button = ttk.Button(box, text="Show scan log", command=self.toggle_scan_log)
+        self.log_button.grid(row=0, column=1, sticky="e")
+        frame.grid_remove()
+
+    def toggle_scan_log(self) -> None:
+        opened = bool(self.log_frame.winfo_manager())
+        if opened:
+            self.log_frame.grid_remove()
+        else:
+            self.log_frame.grid()
+            self.log.see("end")
+        self.log_button.configure(text="Show scan log" if opened else "Hide scan log")
+        refresh_mc_button(self.log_button)
 
     def write_log(self, message: str) -> None:
         self.log.configure(state="normal")

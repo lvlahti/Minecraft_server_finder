@@ -174,6 +174,7 @@ def load_launcher_background(directory: Path) -> Image.Image | None:
     return None
 
 
+@lru_cache(maxsize=8)
 def load_launcher_tile(scale: int) -> Image.Image:
     """Read the player's installed texture and scale each texel by an integer."""
     texture = read_mc_texture("block/dirt.png")
@@ -196,6 +197,46 @@ def launcher_background(image: Image.Image | None, size: tuple[int, int], *, til
     for y in range(0, height, th):
         canvas.paste(strip, (0, y))
     return canvas
+
+
+class DirtWorkspace(tk.Frame):
+    """A tiled frame around an opaque workspace so text stays legible."""
+
+    def __init__(self, parent: tk.Misc, *, inset: int = 18) -> None:
+        super().__init__(parent, background=FACE)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+        self.canvas = tk.Canvas(self, highlightthickness=0, background=FACE, width=1, height=1, takefocus=False)
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.tile = load_launcher_tile(pixel_size(self, 3))
+        self.image = self.canvas.create_image(0, 0, anchor="nw")
+        self.photo = None
+        self.pending = None
+        self.content = ttk.Frame(self, padding=pixel_size(self, 10), relief="solid", borderwidth=1)
+        self.content.grid(row=0, column=0, sticky="nsew", padx=pixel_size(self, inset), pady=pixel_size(self, inset))
+        self.canvas.bind("<Configure>", self.schedule)
+        self.bind("<Destroy>", self.finish)
+
+    def schedule(self, _event=None) -> None:
+        if self.pending is not None:
+            self.after_cancel(self.pending)
+        self.pending = self.after(30, self.redraw)
+
+    def redraw(self) -> None:
+        self.pending = None
+        area = (self.canvas.winfo_width(), self.canvas.winfo_height())
+        self.photo = ImageTk.PhotoImage(launcher_background(None, area, tile=self.tile), master=self.canvas)
+        self.canvas.itemconfigure(self.image, image=self.photo)
+
+    def finish(self, event: tk.Event) -> None:
+        if event.widget is self and self.pending is not None:
+            self.after_cancel(self.pending)
+            self.pending = None
+
+
+def toggle_fullscreen(window: tk.Misc) -> str:
+    window.attributes("-fullscreen", not bool(window.attributes("-fullscreen")))
+    return "break"
 
 
 def make_panel_image(
@@ -716,6 +757,12 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
                 )
             ],
         )
+        style.layout("TMenubutton", [("McButton.border", {"sticky": "nswe", "children": [
+            ("Menubutton.indicator", {"side": "right", "sticky": ""}),
+            ("Menubutton.padding", {"sticky": "we", "children": [
+                ("Menubutton.label", {"sticky": "nsew"}),
+            ]}),
+        ]})])
         style.layout(
             "Treeview.Heading",
             [
@@ -855,6 +902,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         foreground=[("disabled", "#A0A0A0"), ("pressed", HOVER_TEXT), ("active", HOVER_TEXT)],
     )
     style.configure("TLabel", background=dirt_bg, foreground=TEXT, font=(font_family, base_size), padding=(0, 0))
+    style.configure("TMenubutton", foreground=TEXT, font=(font_family, base_size), padding=(8, 4),
+                    arrowcolor=TEXT_MUTED)
     style.configure("Section.TLabel", background=dirt_bg, foreground=GOLD, font=(font_family, base_size, "bold"), padding=(0, 0))
     style.configure("Title.TLabel", foreground=TEXT, font=(font_family, 16, "bold"))
     style.configure("Muted.TLabel", foreground=TEXT_MUTED)
@@ -944,6 +993,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
     style.configure("TNotebook", background=dirt_bg, bordercolor=BORDER_DARK, tabmargins=(4, 2, 4, 0), padding=2)
     style.configure("TNotebook.Tab", padding=(12, 5), foreground="#D0D0D0", font=(font_family, base_size))
     style.map("TNotebook.Tab", foreground=[("selected", TEXT), ("active", HOVER_TEXT)])
+    style.configure("Workspace.TNotebook", tabposition="wn", tabmargins=(0, 1, 6, 0))
+    style.configure("Workspace.TNotebook.Tab", padding=(14, 9), width=12)
 
     style.configure(
         "Treeview",
