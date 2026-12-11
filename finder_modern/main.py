@@ -75,6 +75,8 @@ class ModernWindow(QMainWindow):
         self.restarting = False
         self._shell()
         self._pages()
+        self.operator_context = self.operator.connection
+        self.operator.changed.connect(self.clear_operator_context)
         self._menus()
         self._restore()
         self.jobs.status.connect(self.activity)
@@ -267,8 +269,17 @@ class ModernWindow(QMainWindow):
             self.settings.setValue("page", self.tabs.tabText(index))
             if isinstance(page, QScrollArea):
                 page = page.widget()
-            if page is not self.players and hasattr(page, "refresh"):
+            if page not in (self.finder, self.players) and hasattr(page, "refresh"):
                 QTimer.singleShot(0, page.refresh)
+
+    def clear_operator_context(self):
+        if self.operator_context is self.operator.connection:
+            return
+        self.operator_context = self.operator.connection
+        for index in reversed(range(self.tabs.count())):
+            if isinstance(self.tabs.widget(index), Inventory):
+                self.close_tab(index)
+        self.inspect("Select a result, player, or map marker.", None)
 
     def close_tab(self, index):
         page = self.tabs.widget(index)

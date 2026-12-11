@@ -3,13 +3,15 @@
 from datetime import datetime
 from functools import partial
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QTime, QTimer, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QGridLayout, QLabel,
-                              QLineEdit, QInputDialog, QMessageBox, QPushButton, QSpinBox, QVBoxLayout, QWidget)
+                              QLineEdit, QInputDialog, QMessageBox, QPushButton, QSpinBox, QTimeEdit,
+                              QVBoxLayout, QWidget)
 from finder.monitoring import AlertSettings, Monitor
 from finder.operator_bridge import (clear_inventory, fetch_inventory, fetch_offline_inventory, get_server_settings,
                                     move_inventory, request_json, trash_inventory)
 from finder.player_status import CATEGORIES, PERIODS, category_view, fetch_status, live_view
+from finder.world_time import clock_to_ticks, world_clock
 from .discovery import confirm_fields
 from .widgets import Rows, Table, action, heading, toolbar
 
@@ -50,6 +52,11 @@ class Inventory(QWidget):
         self.trash_button.setEnabled(self.can_edit() and self.source is not None and roster.inventory_trash)
         self.clear_button.setEnabled(self.can_edit() and roster.inventory_clear)
         if not self.available():
+            self.snapshot = self.source = None
+            for button in self.buttons.values():
+                button.setText("")
+                button.setToolTip("")
+                button.setEnabled(False)
             self.help.setText("The inventory belongs to a disconnected server.")
 
     def refresh(self):
@@ -190,6 +197,8 @@ class Settings(QWidget):
         self.difficulty.addItems(("Peaceful", "Easy", "Normal", "Hard"))
         self.gamemode = QComboBox()
         self.gamemode.addItems(("Survival", "Creative", "Adventure", "Spectator"))
+        self.time = QTimeEdit()
+        self.time.setDisplayFormat("h:mm AP")
         changes = (
             ("Tick rate", self.ticks, "tick-rate", lambda: float(self.ticks.text()), False),
             ("Freeze server ticks", self.freeze, "freeze-ticks", self.freeze.isChecked, False),
@@ -199,6 +208,7 @@ class Settings(QWidget):
             ("Keep inventory", self.keep, "keep-inventory", self.keep.isChecked, True),
             ("Weather", self.weather, "weather", lambda: self.weather.currentText().lower(), True),
             ("Difficulty", self.difficulty, "difficulty", lambda: self.difficulty.currentText().upper(), True),
+            ("World time", self.time, "time", self.world_ticks, True),
         )
         self.form_controls = []
         form.addRow("World", self.world)
@@ -209,17 +219,31 @@ class Settings(QWidget):
             button = action(row, "Apply", lambda _checked=False, key=name, read=value, scoped=world: self.apply(key, read, scoped))
             self.form_controls.append(button)
             form.addRow(label, row)
-        root.addStretch()
+        root.addWidget(heading("Whitelist members", "section"))
+        self.whitelist_model = Rows(("Player", "UUID"), lambda player, col: (player.name, player.uuid)[col], parent=self)
+        self.whitelist_table = Table(self.whitelist_model)
+        root.addWidget(self.whitelist_table, 1)
+        whitelist_actions = toolbar(root)
+        self.add_member_button = action(whitelist_actions, "Add player…", self.add_member)
+        self.remove_member_button = action(whitelist_actions, "Remove player…", self.remove_members)
+        whitelist_actions.addStretch()
+        self.whitelist_table.selectionModel().selectionChanged.connect(self.controls)
         self.controls()
         operator.changed.connect(self.controls)
 
-    def controls(self):
+    def controls(self, *_):
         if self.connection is not self.operator.connection:
             self.snapshot = None
             self.connection = self.operator.connection
             self.world.clear()
+            self.whitelist_model.replace(())
+            self.caption.setText("Read settings from the connected server." if self.connection
+                                 else "Connect through SSH to edit server settings.")
         for button in self.form_controls:
             button.setEnabled(self.snapshot is not None)
+        available = self.snapshot is not None and self.snapshot.whitelist_enabled is not None
+        self.add_member_button.setEnabled(available)
+        self.remove_member_button.setEnabled(available and bool(self.whitelist_table.selected()))
 
     def refresh(self):
         if self.operator.roster and self.operator.roster.server_settings:
@@ -239,6 +263,7 @@ class Settings(QWidget):
         self.ticks.setText(f"{snapshot.tick_rate:g}")
         self.freeze.setChecked(snapshot.frozen)
         self.whitelist.setChecked(bool(snapshot.whitelist_enabled))
+        self.whitelist_model.replace(snapshot.whitelisted)
         self.gamemode.setCurrentText(snapshot.default_game_mode.title())
         self.select_world()
         self.caption.setText("Settings reflect the connected server.")
@@ -253,6 +278,33 @@ class Settings(QWidget):
             self.keep.setChecked(world.keep_inventory)
             self.weather.setCurrentText(world.weather.title())
             self.difficulty.setCurrentText(world.difficulty.title())
+            self.time.setTime(QTime(*world_clock(world.time)))
+
+    def world_ticks(self):
+        time = self.time.time()
+        return clock_to_ticks(time.hour() % 12 or 12, time.minute(), "AM" if time.hour() < 12 else "PM")
+
+    def add_member(self):
+        name, accepted = QInputDialog.getText(self, "Add whitelist player", "Minecraft username")
+        name = name.strip()
+        if accepted and name:
+            self.apply("whitelist-add", lambda: name, False)
+
+    def remove_members(self):
+        members = self.whitelist_table.selected()
+        if not members or not self.snapshot or not self.operator.roster.server_settings:
+            return
+        answer = QMessageBox.question(self, "Remove whitelist access", f"Remove {len(members)} selected player(s)?")
+        if answer != QMessageBox.Yes:
+            return
+
+        def remove(connection):
+            for player in members:
+                get_server_settings(connection, {"setting": "whitelist-remove", "value": player.uuid})
+            return get_server_settings(connection)
+
+        self.operator.run("Removing whitelist access", remove, self.show_snapshot,
+                          lambda error: (self.caption.setText(str(error)), self.refresh()))
 
     def apply(self, key, value, scoped):
         if not self.snapshot or not self.operator.roster.server_settings:
@@ -292,8 +344,20 @@ class Statistics(QWidget):
         self.category.currentIndexChanged.connect(self.refresh)
         self.period.currentIndexChanged.connect(self.refresh)
         self.revision = 0
+        operator.changed.connect(self.clear_disconnected)
+
+    def clear_disconnected(self):
+        if self.connection is self.operator.connection:
+            return
+        self.connection = self.operator.connection
+        self.target = None
+        self.revision += 1
+        self.model.replace(())
+        self.status.setText("Choose a player in Player management.")
 
     def choose(self, player):
+        self.revision += 1
+        self.model.replace(())
         self.target = player
         self.connection = self.operator.connection
         self.status.setText(f"{player.name} · {player.uuid}")

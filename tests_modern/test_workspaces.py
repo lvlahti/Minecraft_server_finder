@@ -8,10 +8,11 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from paramiko import RSAKey
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTime
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
+from finder.operator_bridge import OfflinePlayer, OperatorPlayer, ServerSettings, WorldSettings
 from finder.operator_ssh import SSHHostKeyNeeded
 from finder_modern.main import ModernWindow
 
@@ -100,3 +101,41 @@ class WorkspacesTest(TestCase):
         self.wait_until(lambda: not self.window.jobs.pending)
         first.close.assert_called_once()
         result.assert_not_called()
+
+    def test_reopening_finder_does_not_refresh_results(self):
+        with patch.object(self.window.finder, "refresh") as refresh:
+            self.window.open("Scan history")
+            self.window.open("Server Finder")
+            self.app.processEvents()
+            refresh.assert_not_called()
+
+    def test_server_settings_show_whitelist_and_convert_world_time(self):
+        operator = self.window.operator
+        operator.connection = Mock()
+        operator.roster = Mock(server_settings=True, server="Paper", minecraft="26.3", players=(),
+                               maximum=10, worlds=(), plugins=())
+        operator.changed.emit()
+        settings = self.window.server_settings
+        world = WorldSettings("world-id", "world", True, "Clear", "Normal", 6000, False)
+        member = OfflinePlayer("Builder", "a1f337a3-4618-42c9-a967-3087b7479a57")
+        settings.show_snapshot(ServerSettings(20, False, (world,), True, (member,), "SURVIVAL"))
+        self.assertEqual(settings.whitelist_model.rows, (member,))
+        self.assertEqual(settings.time.time(), QTime(12, 0))
+        settings.time.setTime(QTime(17, 20))
+        self.assertEqual(settings.world_ticks(), 11333)
+        operator.disconnect()
+        self.assertEqual(settings.whitelist_model.rows, ())
+        self.assertFalse(settings.add_member_button.isEnabled())
+
+    def test_disconnect_clears_player_statistics_and_inspector(self):
+        operator = self.window.operator
+        operator.connection = Mock()
+        operator.changed.emit()
+        player = OperatorPlayer("Builder", "a1f337a3-4618-42c9-a967-3087b7479a57", 18, None)
+        self.window.stats.choose(player)
+        self.window.stats.model.replace((("Position", "128 64 256"),))
+        self.window.inspect("Player details", None)
+        operator.disconnect()
+        self.assertEqual(self.window.stats.model.rows, ())
+        self.assertIsNone(self.window.stats.target)
+        self.assertNotIn("Player details", self.window.inspect_text.text())

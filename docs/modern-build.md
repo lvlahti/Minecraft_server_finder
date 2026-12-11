@@ -28,7 +28,7 @@ This build includes unmodified Qt, PySide6 Essentials, and Shiboken6 6.12.1. Lic
 | --- | --- | --- |
 | Finder | Paged results, search, filters, sorting, pause and resume, refresh, history, saved scans, Java server list, CSV | Additional Classic details and shortcuts, on-demand Query player lists |
 | Operator | Verified SSH, profiles, player roster, moderation, inventory slot moves, bans | Remaining player actions, item graphics and drag-and-drop, richer offline inventory workflows |
-| Map and server | Terrain, markers, world selection, zoom and pan, area selection, WorldGuard overlays, health and basic settings | Full map tools, server profile editing, rules, dimension management, remaining settings |
+| Map and server | Terrain, markers, world selection, zoom and pan, area selection, WorldGuard overlays, health, whitelist membership and world time | Full map tools, server profile editing, rules, dimension management, remaining settings |
 | Plugins | PlayerStatus overview and metrics, WorldGuard, WorldEdit, mobs, plugin detection | Plugin-specific administration for AuthMe, EssentialsX, LuckPerms and TimeLimit, and the remaining PlayerStatus workflows |
 | Monitoring | Up/down polling and saved endpoint history | Full history and chart views |
 | Desktop | Tabs, docks, command palette, themes, preferences, diagnostics and updater | Broader accessibility, usability and Windows version acceptance testing |

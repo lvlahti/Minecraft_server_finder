@@ -10,7 +10,7 @@ PySide6 and Shiboken6 source code
 https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.12.1
 
 Application source and tools for rebuilding with a modified Qt runtime
-https://github.com/lvlahti/Minecraft_server_finder/tree/modern-v2.0.0-alpha.1
+https://github.com/lvlahti/Minecraft_server_finder/tree/modern-v2.0.0-alpha.2
 See docs/modern-build.md. An unpacked build can use ABI-compatible
 replacement libraries. You may modify the included LGPL libraries and
 reverse engineer the application as needed to debug those modifications.

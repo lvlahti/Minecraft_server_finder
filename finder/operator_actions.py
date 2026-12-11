@@ -8,6 +8,7 @@ from tkinter import simpledialog, ttk
 from .operator_bridge import OperatorPlayer, OperatorRoster, OperatorWorld, WorldPoint
 from .operator_tools import NamedLocation
 from .reason_editor import ReasonEditor
+from .world_time import clock_to_ticks, world_clock
 
 GAME_MODES = ("Survival", "Creative", "Adventure", "Spectator")
 
@@ -318,17 +319,9 @@ def point_dialog(parent: tk.Misc, title: str, subject: str, worlds: tuple[Operat
     return dialog
 
 
-def clock_to_ticks(hour: int, minute: int, period: str) -> int:
-    if not 1 <= hour <= 12 or not 0 <= minute <= 59 or period not in ("AM", "PM"):
-        raise ValueError("Enter an hour from 1 to 12 and minutes from 00 to 59.")
-    hours = hour % 12 + (12 if period == "PM" else 0)
-    elapsed = (hours * 60 + minute - 360) % 1440
-    return (elapsed * 50 + 1) // 3
-
-
 def clock_time_dialog(parent: tk.Misc, world: str, ticks: int, submit: Callable[[int], bool]) -> ActionDialog:
     dialog = ActionDialog(parent, "Set Time", world, lambda values: submit(values["ticks"]))
-    hours, minutes = divmod(((ticks % 24000 * 3 + 25) // 50 + 360) % 1440, 60)
+    hours, minutes = world_clock(ticks)
     hour = tk.StringVar(dialog.window, value=str(hours % 12 or 12))
     minute = tk.StringVar(dialog.window, value=f"{minutes:02d}")
     period = tk.StringVar(dialog.window, value="AM" if hours < 12 else "PM")
