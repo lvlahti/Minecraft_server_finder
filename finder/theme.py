@@ -258,39 +258,27 @@ def make_panel_image(
 
 
 def make_stone_button_image(state: str, width: int = 160, height: int = 34) -> Image.Image:
-    """Draw a consistent stone surface with a crisp bevel."""
+    """Draw a charcoal button with fine grain and a shallow pixel bevel."""
     rng = random.Random(4201)
     palettes = {
-        "normal": {"outer": "#151413", "tl": "#93918e", "br": "#373634",
-                   "fill": ((84, 83, 81), (86, 85, 83), (89, 88, 86), (92, 91, 89))},
-        "active": {"outer": "#151413", "tl": "#b3ada4", "br": "#44413d",
-                   "fill": ((102, 100, 97), (105, 103, 100), (107, 105, 102), (110, 108, 105))},
-        "pressed": {"outer": "#151413", "tl": "#66635e", "br": "#8a8379",
-                    "fill": ((67, 65, 63), (69, 67, 65), (72, 70, 68), (76, 74, 72))},
-        "disabled": {"outer": "#000000", "tl": "#3E3E3E", "br": "#202020",
-                     "fill": ((41, 41, 41), (45, 45, 45), (49, 49, 49), (52, 52, 52))},
+        "normal": (78, "#101010", "#939393", "#363636"),
+        "active": (92, "#101010", "#d4d4d4", "#444444"),
+        "focus": (83, "#b0b0b0", "#888888", "#373737"),
+        "pressed": (65, "#101010", "#373737", "#8a8a8a"),
+        "disabled": (47, "#151515", "#656565", "#272727"),
     }
-    spec = palettes.get(state, palettes["normal"])
-    img = Image.new("RGBA", (width, height), (0, 0, 0, 255))
-    pixels = img.load()
-    fill_choices = spec["fill"]
-    for py in range(2, height - 2, 2):
-        for px in range(2, width - 2, 2):
-            c = rng.choice(fill_choices) + (255,)
-            for dy in range(2):
-                for dx in range(2):
-                    if px + dx < width - 2 and py + dy < height - 2:
-                        pixels[px + dx, py + dy] = c
+    face, outline, highlight, shadow = palettes.get(state, palettes["normal"])
+    img = Image.new("RGB", (width, height), (face, face, face))
     draw = ImageDraw.Draw(img)
-    tl, br = spec["tl"], spec["br"]
-    for i in range(2, 5):
-        draw.line((2, height - 1 - i, width - 3, height - 1 - i), fill=br)
-        draw.line((width - 1 - i, 2, width - 1 - i, height - 3), fill=br)
-    for i in range(2, 4):
-        draw.line((2, i, width - 3, i), fill=tl)
-        draw.line((i, 2, i, height - 3), fill=tl)
-    draw.rectangle((0, 0, width - 1, height - 1), outline=spec["outer"])
-    draw.rectangle((1, 1, width - 2, height - 2), outline=spec["outer"])
+    for y in range(3, height - 4, 2):
+        for x in range(3, width - 4, 2):
+            value = face + rng.choice((-4, -1, 0, 0, 1, 3))
+            draw.rectangle((x, y, x + 1, y + 1), fill=(value,) * 3)
+    draw.rectangle((0, 0, width - 1, height - 1), outline=outline, width=2)
+    draw.line((2, 2, width - 3, 2), fill=highlight)
+    draw.line((2, 2, 2, height - 4), fill=highlight)
+    draw.line((3, height - 3, width - 3, height - 3), fill=shadow, width=2)
+    draw.line((width - 3, 3, width - 3, height - 3), fill=shadow)
     return img
 
 
@@ -500,7 +488,11 @@ def refresh_mc_button(button: ttk.Button, *, icon_pil: Image.Image | None = None
     if pil_minecraft_font(14) is None:
         return
 
-    font_size = pixel_size(button, 13 if button.winfo_screenheight() < 780 else 15)
+    if button.cget("style") == "Launcher.TButton":
+        label_size = 20
+    else:
+        label_size = 13 if button.winfo_screenheight() < 780 else 15
+    font_size = pixel_size(button, label_size)
     signature = (text, resolved_icon, font_size)
     current_image = button.cget("image")
     current_name = str(current_image[0]) if isinstance(current_image, (tuple, list)) and current_image else str(current_image)
@@ -552,8 +544,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             make_panel_image(dirt_bg, outer="#000000", inner_tl="#555555", inner_br="#1C140E"),
             master=root,
         )
-        for state in ("normal", "active", "pressed", "disabled"):
-            assets[f"btn_{state}"] = ImageTk.PhotoImage(make_stone_button_image(state, 44, 32), master=root)
+        for state in ("normal", "active", "focus", "pressed", "disabled"):
+            assets[f"btn_{state}"] = ImageTk.PhotoImage(make_stone_button_image(state, 84, 32), master=root)
         for state in ("normal", "active", "selected"):
             assets[f"tab_{state}"] = ImageTk.PhotoImage(make_tab_image(state, 32, 24), master=root)
         xp_trough_pil, xp_bar_pil = make_xp_trough_image(), make_xp_bar_image()
@@ -588,8 +580,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             ("disabled", assets["btn_disabled"]),
             ("pressed", assets["btn_pressed"]),
             ("active", assets["btn_active"]),
-            ("focus", assets["btn_active"]),
-            border=(6, 6, 6, 6),
+            ("focus", assets["btn_focus"]),
+            border=(4, 4, 4, 4),
             sticky="nsew",
         )
         style.element_create(
@@ -897,6 +889,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
     )
     style.configure("TFrame", background=dirt_bg)
     style.configure("TButton", padding=(9, 5 if compact else 6), foreground=TEXT, anchor="center", font=(font_family, base_size))
+    style.configure("Launcher.TButton", padding=(12, 9), font=(font_family, 15))
     style.map(
         "TButton",
         foreground=[("disabled", "#A0A0A0"), ("pressed", HOVER_TEXT), ("active", HOVER_TEXT)],

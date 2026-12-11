@@ -74,8 +74,8 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
         ("Operator Panel", "Manage your server over SSH", operator_mode),
     ):
         card = ttk.Frame(buttons, padding=(4, 4))
-        button = ttk.Button(card, text=headline, command=action)
-        button.pack(fill="x", ipady=pixel_size(root, 10))
+        button = ttk.Button(card, text=headline, style="Launcher.TButton", command=action)
+        button.pack(fill="x", ipady=pixel_size(root, 7))
         ttk.Label(card, text=caption, style="Muted.TLabel").pack(anchor="w", padx=4, pady=(5, 0))
         cards.append((card, button))
     panel_win = selector.create_window(width // 2, height // 2, window=panel)
