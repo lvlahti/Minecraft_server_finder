@@ -58,19 +58,19 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
         cx = width // 2
         selector.create_text(
             cx + 2, 46 + 2, text="MINECRAFT SERVER FINDER",
-            font=(font_family, 15, "bold"), fill="#1A1A1A", tags="backdrop",
+            font=(font_family, 18, "bold"), fill="#1A1A1A", tags="backdrop",
         )
         selector.create_text(
             cx, 46, text="MINECRAFT SERVER FINDER",
-            font=(font_family, 15, "bold"), fill=TEXT, tags="backdrop",
+            font=(font_family, 18, "bold"), fill=TEXT, tags="backdrop",
         )
         selector.create_text(
-            cx + 1, 82 + 1, text="Choose how to open the app",
-            font=(font_family, 9, "bold"), fill="#262608", tags="backdrop",
+            cx + 2, 84 + 2, text="Choose how to open the app",
+            font=(font_family, 10, "bold"), fill="#262608", tags="backdrop",
         )
         selector.create_text(
-            cx, 82, text="Choose how to open the app",
-            font=(font_family, 9, "bold"), fill=GOLD, tags="backdrop",
+            cx, 84, text="Choose how to open the app",
+            font=(font_family, 10, "bold"), fill=GOLD, tags="backdrop",
         )
         selector.tag_lower("backdrop")
         panel_w = min(490, width - 36)

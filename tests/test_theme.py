@@ -5,6 +5,15 @@ from tkinter import font, ttk
 import unittest
 from unittest.mock import patch
 
+from finder.item_icons import ItemIcons
+from finder.mc_assets import (
+    discover_minecraft_archives,
+    load_button_sprite,
+    load_dirt_tile,
+    load_slot_silhouette,
+    load_xp_bar_sprites,
+)
+from finder.minecraft import default_game_directory
 from finder.operator_bridge import BridgeConnection, InventorySlot, InventorySnapshot, OperatorPlayer
 from finder.operator_inventory import CELL, TRASH_BOUNDS, InventoryWindow
 from finder.theme import (
@@ -18,24 +27,60 @@ from finder.theme import (
     make_tab_image,
     make_xp_bar_image,
     make_xp_trough_image,
+    refresh_mc_button,
+    sanitize_minecraft_text,
 )
 
 
 class MinecraftThemeTests(unittest.TestCase):
-    def test_bundled_monocraft_font_and_textures_build_cleanly(self):
+    def test_bundled_minecraft_font_and_sprites_build_cleanly(self):
         family = load_minecraft_font()
-        self.assertIn(family, ("Monocraft", "Consolas", "Courier New"))
-        self.assertEqual(make_dirt_tile(scale=3).size, (48, 48))
+        self.assertIn(family, ("Minecraft", "Monocraft", "Consolas", "Courier New"))
+        self.assertEqual(sanitize_minecraft_text("Filters…"), "Filters...")
+        self.assertEqual(make_dirt_tile(scale=4).size, (64, 64))
+        self.assertEqual(load_dirt_tile(scale=4).size, (64, 64))
         for state in ("normal", "active", "pressed", "disabled"):
             self.assertEqual(make_stone_button_image(state).size, (160, 34))
+            self.assertGreaterEqual(load_button_sprite(state).width, 72)
         for state in ("normal", "active", "selected"):
             self.assertEqual(make_tab_image(state).size, (96, 28))
+        bg, fg = load_xp_bar_sprites()
+        self.assertEqual(bg.size, fg.size)
         self.assertEqual(make_xp_trough_image().size, (182, 14))
         self.assertEqual(make_xp_bar_image().size, (182, 14))
         self.assertEqual(make_checkbox_image(True).size, (16, 16))
         self.assertEqual(make_checkbox_image(False, active=True).size, (16, 16))
 
-    def test_apply_minecraft_theme_is_idempotent(self):
+    def test_real_minecraft_archives_resolve_items_and_3d_blocks_when_installed(self):
+        archives = discover_minecraft_archives()
+        if not archives:
+            self.skipTest("No local Minecraft installation found")
+        icons = ItemIcons(default_game_directory(), "26.3-R0.1-SNAPSHOT")
+        items = (
+            "minecraft:diamond_sword",
+            "minecraft:diamond_pickaxe",
+            "minecraft:golden_apple",
+            "minecraft:torch",
+            "minecraft:grass_block",
+            "minecraft:cobblestone",
+            "minecraft:oak_log",
+            "minecraft:crafting_table",
+            "minecraft:furnace",
+            "minecraft:tnt",
+            "minecraft:chest",
+            "minecraft:oak_stairs",
+            "minecraft:ender_pearl",
+            "minecraft:diamond_helmet",
+            "minecraft:shield",
+            "minecraft:player_head",
+        )
+        loaded = icons.load(items)
+        for item in items:
+            self.assertIsNotNone(loaded[item], f"Expected real icon for {item}")
+            self.assertLessEqual(max(loaded[item].size), 32)
+        self.assertIsNotNone(load_slot_silhouette("helmet"))
+
+    def test_apply_minecraft_theme_is_idempotent_and_renders_shadowed_buttons(self):
         try:
             root = tk.Tk()
         except tk.TclError as error:
@@ -45,6 +90,12 @@ class MinecraftThemeTests(unittest.TestCase):
         family = apply_minecraft_theme(root, compact=False)
         self.assertEqual(ttk.Style(root).theme_use(), "minecraft")
         self.assertEqual(font.nametofont("TkDefaultFont", root=root).actual()["family"], family)
+        button = ttk.Button(root, text="Automatic Update…")
+        button.pack()
+        refresh_mc_button(button)
+        self.assertEqual(button.cget("text"), "Automatic Update…")
+        self.assertTrue(bool(getattr(button, "_mc_btn_images", None)))
+        self.assertEqual(str(button.cget("compound")), "image")
         family_compact = apply_minecraft_theme(root, compact=True)
         self.assertEqual(family_compact, family)
         self.assertEqual(ttk.Style(root).theme_use(), "minecraft")

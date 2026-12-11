@@ -1,4 +1,4 @@
-"""Minecraft Java Edition desktop theme engine for Tkinter/ttk."""
+"""Minecraft Java Edition desktop theme engine using real client assets and drop-shadowed font."""
 
 from __future__ import annotations
 
@@ -10,7 +10,17 @@ import sys
 import tkinter as tk
 from tkinter import font, ttk
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageTk
+
+from .mc_assets import (
+    average_hex,
+    load_button_sprite,
+    load_checkbox_sprite,
+    load_dirt_tile,
+    load_scrollbar_sprite,
+    load_tab_sprite,
+    load_xp_bar_sprites,
+)
 
 # Classic Minecraft Menu & Multiplayer palette
 FACE = "#2B1E16"
@@ -49,6 +59,19 @@ TOOLTIP_BORDER_DARK = "#28007F"
 
 _LOADED_FONT_FAMILY: str | None = None
 _FONT_FILES_REGISTERED = False
+_PIL_FONT_CACHE: dict[tuple[int, bool], ImageFont.FreeTypeFont | None] = {}
+_BUTTON_PIL_CACHE: dict[tuple[str, int, int, int], tuple[Image.Image, Image.Image, Image.Image]] = {}
+
+# Characters not present in Minecraft.otf -> clean ASCII equivalents
+_GLYPH_FALLBACKS = str.maketrans({
+    "…": "...",
+    "▾": "v",
+    "▸": ">",
+    "•": "*",
+    "—": "-",
+    "–": "-",
+    "−": "-",
+})
 
 
 def _fonts_directory() -> Path:
@@ -57,14 +80,14 @@ def _fonts_directory() -> Path:
 
 
 def load_minecraft_font() -> str:
-    """Register bundled Monocraft fonts privately on Windows and return the font family."""
+    """Register bundled Minecraft fonts privately on Windows and return the font family."""
     global _LOADED_FONT_FAMILY, _FONT_FILES_REGISTERED
     if _LOADED_FONT_FAMILY is not None:
         return _LOADED_FONT_FAMILY
 
     fonts_dir = _fonts_directory()
     font_files = sorted(
-        [*fonts_dir.glob("*.ttf"), *fonts_dir.glob("*.ttc"), *fonts_dir.glob("*.otf")]
+        [*fonts_dir.glob("*.otf"), *fonts_dir.glob("*.ttf"), *fonts_dir.glob("*.ttc")]
     ) if fonts_dir.is_dir() else []
 
     loaded = 0
@@ -78,11 +101,12 @@ def load_minecraft_font() -> str:
                 pass
         _FONT_FILES_REGISTERED = True
 
-    if loaded > 0:
+    if loaded > 0 and any("minecraft" in p.name.lower() for p in font_files):
+        _LOADED_FONT_FAMILY = "Minecraft"
+    elif loaded > 0 and any("monocraft" in p.name.lower() for p in font_files):
         _LOADED_FONT_FAMILY = "Monocraft"
     else:
-        # Check if Monocraft is already installed on the system, otherwise use a crisp monospace fallback.
-        _LOADED_FONT_FAMILY = "Monocraft" if any("monocraft" in p.name.lower() for p in font_files) and os.name == "nt" else "Consolas"
+        _LOADED_FONT_FAMILY = "Consolas"
     return _LOADED_FONT_FAMILY
 
 
@@ -90,7 +114,7 @@ def resolve_font_family(root: tk.Misc) -> str:
     """Return the active pixel font family verified against Tk on the given root."""
     candidate = load_minecraft_font()
     try:
-        actual = font.Font(root=root, family=candidate, size=9).actual().get("family", "")
+        actual = font.Font(root=root, family=candidate, size=10).actual().get("family", "")
         if actual and actual.lower() == candidate.lower():
             return actual
     except tk.TclError:
@@ -98,60 +122,45 @@ def resolve_font_family(root: tk.Misc) -> str:
     return "Consolas" if os.name == "nt" else "Courier"
 
 
-def _hex_to_rgb(value: str) -> tuple[int, int, int]:
-    value = value.lstrip("#")
-    return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
-
-
-def _scale_rgb(rgb: tuple[int, int, int], factor: float) -> tuple[int, int, int, int]:
-    return (
-        max(0, min(255, int(rgb[0] * factor))),
-        max(0, min(255, int(rgb[1] * factor))),
-        max(0, min(255, int(rgb[2] * factor))),
-        255,
+def pil_minecraft_font(size: int = 14, *, bold: bool = False) -> ImageFont.FreeTypeFont | None:
+    """Load the bundled Minecraft.otf / Minecraft-Bold.otf in Pillow for crisp pixel text rendering."""
+    key = (size, bold)
+    if key in _PIL_FONT_CACHE:
+        return _PIL_FONT_CACHE[key]
+    fonts_dir = _fonts_directory()
+    candidates = (
+        ("Minecraft-Bold.otf", "Minecraft.otf") if bold else ("Minecraft.otf", "Minecraft-Bold.otf")
     )
+    loaded: ImageFont.FreeTypeFont | None = None
+    for filename in candidates:
+        path = fonts_dir / filename
+        if path.is_file():
+            try:
+                loaded = ImageFont.truetype(str(path), size=size)
+                break
+            except OSError:
+                pass
+    _PIL_FONT_CACHE[key] = loaded
+    return loaded
 
 
-def make_dirt_tile(scale: int = 3, brightness: float = 0.34) -> Image.Image:
-    """Generate a deterministic 16x16 pixel-art Minecraft dirt tile upscaled with NEAREST."""
-    rng = random.Random(1031)
-    palette = (
-        (134, 96, 67),
-        (121, 85, 58),
-        (121, 85, 58),
-        (105, 73, 49),
-        (105, 73, 49),
-        (89, 61, 41),
-        (74, 50, 34),
-    )
-    pebbles = ((132, 130, 128), (112, 110, 108))
-    base = Image.new("RGBA", (16, 16))
-    pixels = base.load()
-    for y in range(16):
-        for x in range(16):
-            roll = rng.random()
-            if roll < 0.08:
-                color = rng.choice(pebbles)
-            else:
-                color = rng.choice(palette)
-            pixels[x, y] = _scale_rgb(color, brightness)
-    if scale <= 1:
-        return base
-    return base.resize((16 * scale, 16 * scale), Image.Resampling.NEAREST)
+def sanitize_minecraft_text(text: str) -> str:
+    """Normalize characters missing from Minecraft.otf so no tofu boxes ever render."""
+    return text.translate(_GLYPH_FALLBACKS)
 
 
-def make_label_tile(bg_hex: str, size: int = 16) -> Image.Image:
-    """Create a solid image tile used as a clean background for labels/panels."""
-    return Image.new("RGBA", (size, size), bg_hex)
+def make_dirt_tile(scale: int = 4, brightness: float = 0.36) -> Image.Image:
+    """Load real darkened Minecraft dirt tile (or procedural fallback)."""
+    return load_dirt_tile(scale=scale, brightness=brightness)
 
 
-def make_dark_dirt_tile(scale: int = 3) -> Image.Image:
-    """Generate a darker dirt tile for recessed panels."""
-    return make_dirt_tile(scale=scale, brightness=0.23)
+def make_dark_dirt_tile(scale: int = 4) -> Image.Image:
+    """Load a darker dirt tile for recessed panels."""
+    return load_dirt_tile(scale=scale, brightness=0.24)
 
 
-def make_tiled_dirt(width: int, height: int, *, dark: bool = False, scale: int = 3) -> Image.Image:
-    """Tile the dirt texture across an arbitrary (width, height) canvas."""
+def make_tiled_dirt(width: int, height: int, *, dark: bool = False, scale: int = 4) -> Image.Image:
+    """Tile the Minecraft dirt texture across an arbitrary (width, height) canvas."""
     width = max(1, width)
     height = max(1, height)
     tile = make_dark_dirt_tile(scale=scale) if dark else make_dirt_tile(scale=scale)
@@ -182,40 +191,22 @@ def make_panel_image(
 
 
 def make_stone_button_image(state: str, width: int = 160, height: int = 34) -> Image.Image:
-    """Generate a 9-slice Minecraft Java Edition stone button image."""
+    """Procedural fallback for Minecraft Java Edition stone button image."""
     rng = random.Random(4201 + hash(state) % 997)
     palettes = {
-        "normal": {
-            "outer": "#000000",
-            "tl": "#AAAAAA",
-            "br": "#545454",
-            "fill": ((109, 109, 109), (116, 116, 116), (122, 122, 122), (126, 126, 126)),
-        },
-        "active": {
-            "outer": "#000000",
-            "tl": "#BDC6FF",
-            "br": "#515C94",
-            "fill": ((113, 125, 183), (121, 134, 194), (129, 141, 200), (133, 145, 204)),
-        },
-        "pressed": {
-            "outer": "#000000",
-            "tl": "#383838",
-            "br": "#8A8A8A",
-            "fill": ((84, 84, 84), (90, 90, 90), (95, 95, 95), (98, 98, 98)),
-        },
-        "disabled": {
-            "outer": "#000000",
-            "tl": "#3E3E3E",
-            "br": "#202020",
-            "fill": ((41, 41, 41), (45, 45, 45), (49, 49, 49), (52, 52, 52)),
-        },
+        "normal": {"outer": "#000000", "tl": "#AAAAAA", "br": "#545454",
+                   "fill": ((109, 109, 109), (116, 116, 116), (122, 122, 122), (126, 126, 126))},
+        "active": {"outer": "#000000", "tl": "#FFFFFF", "br": "#545454",
+                   "fill": ((124, 124, 124), (132, 132, 132), (138, 138, 138), (144, 144, 144))},
+        "pressed": {"outer": "#000000", "tl": "#383838", "br": "#8A8A8A",
+                    "fill": ((84, 84, 84), (90, 90, 90), (95, 95, 95), (98, 98, 98))},
+        "disabled": {"outer": "#000000", "tl": "#3E3E3E", "br": "#202020",
+                     "fill": ((41, 41, 41), (45, 45, 45), (49, 49, 49), (52, 52, 52))},
     }
     spec = palettes.get(state, palettes["normal"])
     img = Image.new("RGBA", (width, height), (0, 0, 0, 255))
     pixels = img.load()
     fill_choices = spec["fill"]
-
-    # Fill noisy 2px-chunky stone texture inside the 2px black border
     for py in range(2, height - 2, 2):
         for px in range(2, width - 2, 2):
             c = rng.choice(fill_choices) + (255,)
@@ -223,41 +214,34 @@ def make_stone_button_image(state: str, width: int = 160, height: int = 34) -> I
                 for dx in range(2):
                     if px + dx < width - 2 and py + dy < height - 2:
                         pixels[px + dx, py + dy] = c
-
     draw = ImageDraw.Draw(img)
-    tl = spec["tl"]
-    br = spec["br"]
-    # Bottom and right 3px shadow bevel
+    tl, br = spec["tl"], spec["br"]
     for i in range(2, 5):
         draw.line((2, height - 1 - i, width - 3, height - 1 - i), fill=br)
         draw.line((width - 1 - i, 2, width - 1 - i, height - 3), fill=br)
-    # Top and left 2px highlight bevel
     for i in range(2, 4):
         draw.line((2, i, width - 3, i), fill=tl)
         draw.line((i, 2, i, height - 3), fill=tl)
-    # 2px outer black frame
     draw.rectangle((0, 0, width - 1, height - 1), outline=spec["outer"])
     draw.rectangle((1, 1, width - 2, height - 2), outline=spec["outer"])
     return img
 
 
 def make_tab_image(state: str, width: int = 96, height: int = 28) -> Image.Image:
-    """Generate a Minecraft stone notebook tab image."""
+    """Procedural fallback for a Minecraft stone notebook tab image."""
     specs = {
         "selected": ("#7C7C7C", "#B8B8B8", "#4A4A4A"),
-        "active": ("#6F7BB2", "#BDC6FF", "#475284"),
+        "active": ("#6F7BB2", "#FFFFFF", "#475284"),
         "normal": ("#4C4C4C", "#6A6A6A", "#2C2C2C"),
     }
     fill, tl, br = specs.get(state, specs["normal"])
     img = Image.new("RGBA", (width, height), fill)
     draw = ImageDraw.Draw(img)
-    # 1px black outer border (open at bottom for selected)
     draw.line((0, 0, width - 1, 0), fill="#000000")
     draw.line((0, 0, 0, height - 1), fill="#000000")
     draw.line((width - 1, 0, width - 1, height - 1), fill="#000000")
     if state != "selected":
         draw.line((0, height - 1, width - 1, height - 1), fill="#000000")
-    # Inner bevel
     draw.line((1, 1, width - 2, 1), fill=tl)
     draw.line((1, 1, 1, height - 2), fill=tl)
     draw.line((width - 2, 2, width - 2, height - 2), fill=br)
@@ -266,16 +250,10 @@ def make_tab_image(state: str, width: int = 96, height: int = 28) -> Image.Image
     return img
 
 
-def make_header_image(state: str, width: int = 96, height: int = 26) -> Image.Image:
-    """Generate a Minecraft stone Treeview column header image."""
-    return make_stone_button_image(state, width=width, height=height)
-
-
 def make_xp_trough_image(width: int = 182, height: int = 14) -> Image.Image:
-    """Generate the dark Minecraft XP bar trough with subtle segment notches."""
+    """Procedural fallback for the dark Minecraft XP bar trough."""
     img = Image.new("RGBA", (width, height), "#1C2A18")
     draw = ImageDraw.Draw(img)
-    # Subtle segment dividers every 18px
     for x in range(18, width - 2, 18):
         draw.line((x, 2, x, height - 3), fill="#101A0E")
     draw.rectangle((0, 0, width - 1, height - 1), outline="#000000")
@@ -284,7 +262,7 @@ def make_xp_trough_image(width: int = 182, height: int = 14) -> Image.Image:
 
 
 def make_xp_bar_image(width: int = 182, height: int = 14) -> Image.Image:
-    """Generate the bright green segmented Minecraft XP bar fill."""
+    """Procedural fallback for the bright green Minecraft XP bar fill."""
     img = Image.new("RGBA", (width, height), "#5AD818")
     draw = ImageDraw.Draw(img)
     draw.line((2, 2, width - 3, 2), fill="#B4FF66")
@@ -299,7 +277,7 @@ def make_xp_bar_image(width: int = 182, height: int = 14) -> Image.Image:
 
 
 def make_checkbox_image(checked: bool, active: bool = False, disabled: bool = False) -> Image.Image:
-    """Generate a 16x16 pixel-art Minecraft checkbox."""
+    """Procedural fallback for a 16x16 pixel-art Minecraft checkbox."""
     img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     outer = "#6A6A6A" if disabled else ("#FFFFFF" if active else "#A0A0A0")
@@ -318,7 +296,7 @@ def make_checkbox_image(checked: bool, active: bool = False, disabled: bool = Fa
 
 
 def make_radio_image(checked: bool, active: bool = False, disabled: bool = False) -> Image.Image:
-    """Generate a 16x16 pixel-art Minecraft diamond-like radio indicator."""
+    """Generate a 16x16 pixel-art Minecraft radio indicator."""
     img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
     outer = "#6A6A6A" if disabled else ("#FFFFFF" if active else "#A0A0A0")
@@ -332,30 +310,149 @@ def make_radio_image(checked: bool, active: bool = False, disabled: bool = False
 
 
 def make_scrollbar_thumb(vertical: bool, active: bool = False) -> Image.Image:
-    """Generate a classic Minecraft Multiplayer list scrollbar thumb."""
-    w, h = (14, 32) if vertical else (32, 14)
+    """Procedural fallback for a classic Minecraft Multiplayer scrollbar thumb."""
+    w, h = (12, 32) if vertical else (32, 12)
     face = "#DCDCDC" if active else "#C0C0C0"
     shadow = "#9A9A9A" if active else "#808080"
-    highlight = "#FFFFFF"
     img = Image.new("RGBA", (w, h), face)
     draw = ImageDraw.Draw(img)
     draw.rectangle((0, 0, w - 1, h - 1), outline="#000000")
-    draw.line((1, 1, w - 2, 1), fill=highlight)
-    draw.line((1, 1, 1, h - 2), fill=highlight)
+    draw.line((1, 1, w - 2, 1), fill="#FFFFFF")
+    draw.line((1, 1, 1, h - 2), fill="#FFFFFF")
     draw.line((1, h - 2, w - 2, h - 2), fill=shadow)
     draw.line((w - 2, 1, w - 2, h - 2), fill=shadow)
     return img
 
 
+def _is_latin_renderable(text: str) -> bool:
+    return all(ord(ch) < 0x0590 for ch in sanitize_minecraft_text(text))
+
+
+def _render_button_label_pil(
+    text: str,
+    icon_pil: Image.Image | None,
+    font_size: int,
+    fg: str,
+    shadow: str,
+) -> Image.Image:
+    pil_font = pil_minecraft_font(font_size)
+    display = sanitize_minecraft_text(text)
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    probe.fontmode = "1"
+    if pil_font is not None and display:
+        bbox = probe.textbbox((0, 0), display, font=pil_font)
+        tw = max(1, bbox[2] - bbox[0])
+        th = max(1, bbox[3] - bbox[1])
+        ox, oy = -bbox[0], -bbox[1]
+    else:
+        tw, th, ox, oy = max(1, len(display) * 7), 12, 0, 0
+
+    gap = 6 if (icon_pil is not None and display) else 0
+    iw, ih = icon_pil.size if icon_pil is not None else (0, 0)
+    w = max(8, iw + gap + tw + 4)
+    h = max(16, ih, th + 4)
+    canvas = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    if icon_pil is not None:
+        iy = (h - ih) // 2
+        canvas.paste(icon_pil, (0, iy), icon_pil)
+
+    if display and pil_font is not None:
+        draw = ImageDraw.Draw(canvas)
+        draw.fontmode = "1"
+        tx = iw + gap + ox
+        ty = (h - th) // 2 + oy - 1
+        draw.text((tx + 2, ty + 2), display, font=pil_font, fill=shadow)
+        draw.text((tx, ty), display, font=pil_font, fill=fg)
+    return canvas
+
+
+def render_shadowed_button_states(
+    root: tk.Misc,
+    text: str,
+    *,
+    icon_pil: Image.Image | None = None,
+    font_size: int = 14,
+) -> tuple[ImageTk.PhotoImage, ImageTk.PhotoImage, ImageTk.PhotoImage]:
+    """Build (normal, active, disabled) crisp drop-shadowed Minecraft button label images."""
+    key = (text, id(icon_pil) if icon_pil is not None else 0, font_size, 0)
+    if key not in _BUTTON_PIL_CACHE:
+        norm = _render_button_label_pil(text, icon_pil, font_size, "#FFFFFF", "#3F3F3F")
+        act = _render_button_label_pil(text, icon_pil, font_size, "#FFFFA0", "#3F3F28")
+        dis = _render_button_label_pil(text, icon_pil, font_size, "#A0A0A0", "#282828")
+        _BUTTON_PIL_CACHE[key] = (norm, act, dis)
+    norm_pil, act_pil, dis_pil = _BUTTON_PIL_CACHE[key]
+    return (
+        ImageTk.PhotoImage(norm_pil, master=root),
+        ImageTk.PhotoImage(act_pil, master=root),
+        ImageTk.PhotoImage(dis_pil, master=root),
+    )
+
+
+def refresh_mc_button(button: ttk.Button, *, icon_pil: Image.Image | None = None) -> None:
+    """Render a ttk.Button's text (and optional icon) with authentic 2px Minecraft drop-shadow."""
+    if not isinstance(button, ttk.Button):
+        return
+    try:
+        if not button.winfo_exists():
+            return
+        text = str(button.cget("text") or "")
+    except tk.TclError:
+        return
+
+    if not text or not _is_latin_renderable(text):
+        return
+
+    if icon_pil is not None:
+        setattr(button, "_mc_icon_pil", icon_pil)
+    else:
+        current_img = getattr(button, "_mc_current_tk_icon", None)
+        img_spec = button.cget("image")
+        if isinstance(img_spec, (tuple, list)) and img_spec:
+            img_name = str(img_spec[0])
+        else:
+            img_name = str(img_spec or "")
+        # Detect if caller passed a fresh Tk PhotoImage icon carrying _mc_icon_pil
+        if img_name and img_name != str(current_img or ""):
+            icon_map = getattr(button.winfo_toplevel(), "_mc_icon_registry", {})
+            if img_name in icon_map:
+                setattr(button, "_mc_icon_pil", icon_map[img_name])
+
+    resolved_icon = getattr(button, "_mc_icon_pil", None)
+    if pil_minecraft_font(14) is None:
+        return
+
+    compact = button.winfo_screenheight() < 780
+    font_size = 12 if compact else 13
+    norm, act, dis = render_shadowed_button_states(
+        button, text, icon_pil=resolved_icon, font_size=font_size
+    )
+    setattr(button, "_mc_btn_images", (norm, act, dis))
+    setattr(button, "_mc_current_tk_icon", norm)
+    button.configure(image=(norm, "disabled", dis, "active", act, "pressed", act), compound="image")
+
+
+def register_icon_pil(root: tk.Misc, photo: ImageTk.PhotoImage | tk.PhotoImage, pil_img: Image.Image) -> None:
+    """Register a Tk PhotoImage -> PIL Image mapping on root's toplevel for shadowed buttons."""
+    top = root.winfo_toplevel()
+    reg = getattr(top, "_mc_icon_registry", None)
+    if reg is None:
+        reg = {}
+        setattr(top, "_mc_icon_registry", reg)
+    reg[str(photo)] = pil_img
+
+
 def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
-    """Apply the Minecraft Java Edition theme across all Tkinter/ttk widgets on root."""
+    """Apply the Minecraft Java Edition theme using real client assets across all widgets."""
     font_family = resolve_font_family(root)
-    base_size = 8
+    base_size = 9 if compact else 10
     for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkFixedFont"):
         try:
             font.nametofont(name, root=root).configure(family=font_family, size=base_size)
         except tk.TclError:
             pass
+
+    dirt_img = load_dirt_tile(scale=4, brightness=0.35)
+    dirt_bg = average_hex(dirt_img)
 
     style = ttk.Style(root)
     if "minecraft" not in style.theme_names():
@@ -363,20 +460,18 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         style.theme_use("minecraft")
 
         assets: dict[str, ImageTk.PhotoImage] = {}
-        assets["dirt"] = ImageTk.PhotoImage(make_dirt_tile(scale=3), master=root)
+        assets["dirt"] = ImageTk.PhotoImage(dirt_img, master=root)
         assets["panel_dark"] = ImageTk.PhotoImage(
-            make_panel_image(PANEL_BG, outer="#000000", inner_tl="#555555", inner_br="#202020"),
+            make_panel_image(dirt_bg, outer="#000000", inner_tl="#555555", inner_br="#1C140E"),
             master=root,
         )
-        assets["label_bg"] = ImageTk.PhotoImage(make_label_tile("#241913", size=16), master=root)
         for state in ("normal", "active", "pressed", "disabled"):
-            assets[f"btn_{state}"] = ImageTk.PhotoImage(make_stone_button_image(state), master=root)
+            assets[f"btn_{state}"] = ImageTk.PhotoImage(load_button_sprite(state), master=root)
         for state in ("normal", "active", "selected"):
-            assets[f"tab_{state}"] = ImageTk.PhotoImage(make_tab_image(state), master=root)
-        for state in ("normal", "active", "pressed"):
-            assets[f"hdr_{state}"] = ImageTk.PhotoImage(make_header_image(state), master=root)
-        assets["xp_trough"] = ImageTk.PhotoImage(make_xp_trough_image(), master=root)
-        assets["xp_bar"] = ImageTk.PhotoImage(make_xp_bar_image(), master=root)
+            assets[f"tab_{state}"] = ImageTk.PhotoImage(load_tab_sprite(state), master=root)
+        xp_trough_pil, xp_bar_pil = load_xp_bar_sprites()
+        assets["xp_trough"] = ImageTk.PhotoImage(xp_trough_pil, master=root)
+        assets["xp_bar"] = ImageTk.PhotoImage(xp_bar_pil, master=root)
         for checked in (False, True):
             for active in (False, True):
                 for disabled in (False, True):
@@ -384,23 +479,20 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
                         continue
                     key = f"chk_{int(checked)}_{int(active)}_{int(disabled)}"
                     assets[key] = ImageTk.PhotoImage(
-                        make_checkbox_image(checked, active=active, disabled=disabled), master=root
+                        load_checkbox_sprite(checked, active=active, disabled=disabled), master=root
                     )
                     rkey = f"rad_{int(checked)}_{int(active)}_{int(disabled)}"
                     assets[rkey] = ImageTk.PhotoImage(
                         make_radio_image(checked, active=active, disabled=disabled), master=root
                     )
-        assets["vscroll_norm"] = ImageTk.PhotoImage(make_scrollbar_thumb(True, False), master=root)
-        assets["vscroll_act"] = ImageTk.PhotoImage(make_scrollbar_thumb(True, True), master=root)
-        assets["hscroll_norm"] = ImageTk.PhotoImage(make_scrollbar_thumb(False, False), master=root)
-        assets["hscroll_act"] = ImageTk.PhotoImage(make_scrollbar_thumb(False, True), master=root)
+        assets["vscroll_norm"] = ImageTk.PhotoImage(load_scrollbar_sprite(True, False), master=root)
+        assets["vscroll_act"] = ImageTk.PhotoImage(load_scrollbar_sprite(True, True), master=root)
+        assets["hscroll_norm"] = ImageTk.PhotoImage(load_scrollbar_sprite(False, False), master=root)
+        assets["hscroll_act"] = ImageTk.PhotoImage(load_scrollbar_sprite(False, True), master=root)
 
-        # Keep strong references on the root object so Tk never garbage-collects theme images.
         setattr(root, "_mc_theme_assets", assets)
 
         style.element_create("McDirt.border", "image", assets["dirt"], sticky="nsew")
-        style.element_create("McPanel.border", "image", assets["panel_dark"], border=(4, 4, 4, 4), sticky="nsew")
-        style.element_create("McLabel.bg", "image", assets["label_bg"], sticky="nsew")
         style.element_create(
             "McButton.border",
             "image",
@@ -417,20 +509,20 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             assets["tab_normal"],
             ("selected", assets["tab_selected"]),
             ("active", assets["tab_active"]),
-            border=(5, 5, 5, 4),
+            border=(6, 6, 6, 4),
             sticky="nsew",
         )
         style.element_create(
             "McHeader.border",
             "image",
-            assets["hdr_normal"],
-            ("pressed", assets["hdr_pressed"]),
-            ("active", assets["hdr_active"]),
-            border=(5, 5, 5, 5),
+            assets["btn_normal"],
+            ("pressed", assets["btn_pressed"]),
+            ("active", assets["btn_active"]),
+            border=(6, 6, 6, 6),
             sticky="nsew",
         )
-        style.element_create("McXp.trough", "image", assets["xp_trough"], border=(3, 3, 3, 3), sticky="nsew")
-        style.element_create("McXp.pbar", "image", assets["xp_bar"], border=(3, 3, 3, 3), sticky="nsew")
+        style.element_create("McXp.trough", "image", assets["xp_trough"], border=(4, 4, 4, 4), sticky="nsew")
+        style.element_create("McXp.pbar", "image", assets["xp_bar"], border=(4, 4, 4, 4), sticky="nsew")
         style.element_create(
             "McCheck.indicator",
             "image",
@@ -458,7 +550,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             "image",
             assets["vscroll_norm"],
             ("active", assets["vscroll_act"]),
-            border=(3, 3, 3, 3),
+            border=(2, 2, 2, 2),
             sticky="nsew",
         )
         style.element_create(
@@ -466,7 +558,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             "image",
             assets["hscroll_norm"],
             ("active", assets["hscroll_act"]),
-            border=(3, 3, 3, 3),
+            border=(2, 2, 2, 2),
             sticky="nsew",
         )
 
@@ -620,7 +712,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
 
     style.configure(
         ".",
-        background=FACE,
+        background=dirt_bg,
         foreground=TEXT,
         bordercolor=BORDER,
         lightcolor=LIGHT,
@@ -628,14 +720,14 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         troughcolor=INPUT_BG,
         focuscolor=GOLD,
     )
-    style.configure("TFrame", background=FACE)
-    style.configure("TButton", padding=(7, 4 if compact else 5), foreground=TEXT, anchor="center", font=(font_family, base_size))
+    style.configure("TFrame", background=dirt_bg)
+    style.configure("TButton", padding=(9, 5 if compact else 6), foreground=TEXT, anchor="center", font=(font_family, base_size))
     style.map(
         "TButton",
-        foreground=[("disabled", "#808080"), ("pressed", HOVER_TEXT), ("active", HOVER_TEXT)],
+        foreground=[("disabled", "#A0A0A0"), ("pressed", HOVER_TEXT), ("active", HOVER_TEXT)],
     )
-    style.configure("TLabel", background="#241913", foreground=TEXT, font=(font_family, base_size))
-    style.configure("Section.TLabel", background="#241913", foreground=GOLD, font=(font_family, base_size, "bold"))
+    style.configure("TLabel", background=dirt_bg, foreground=TEXT, font=(font_family, base_size))
+    style.configure("Section.TLabel", background=dirt_bg, foreground=GOLD, font=(font_family, base_size, "bold"))
     style.configure(
         "Status.TLabel",
         background="#111111",
@@ -647,7 +739,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
     )
     style.configure(
         "TLabelframe",
-        background="#241913",
+        background=dirt_bg,
         bordercolor=BORDER,
         lightcolor=BORDER,
         darkcolor=BORDER_DARK,
@@ -656,7 +748,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
     )
     style.configure(
         "TLabelframe.Label",
-        background="#241913",
+        background=dirt_bg,
         foreground=GOLD,
         font=(font_family, base_size, "bold"),
     )
@@ -719,8 +811,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         fieldbackground=[("disabled", INPUT_DISABLED), ("readonly", INPUT_READONLY)],
         foreground=[("disabled", "#787878")],
     )
-    style.configure("TNotebook", background=FACE, bordercolor=BORDER_DARK, tabmargins=(4, 2, 4, 0), padding=2)
-    style.configure("TNotebook.Tab", padding=(11, 4), foreground="#D0D0D0", font=(font_family, base_size))
+    style.configure("TNotebook", background=dirt_bg, bordercolor=BORDER_DARK, tabmargins=(4, 2, 4, 0), padding=2)
+    style.configure("TNotebook.Tab", padding=(12, 5), foreground="#D0D0D0", font=(font_family, base_size))
     style.map("TNotebook.Tab", foreground=[("selected", TEXT), ("active", HOVER_TEXT)])
 
     style.configure(
@@ -739,21 +831,24 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         "Server.Treeview.Item",
         [("Treeitem.padding", {"sticky": "nswe", "children": [("Treeitem.image", {"side": "left", "sticky": ""})]})],
     )
-    style.configure("Treeview.Heading", foreground=TEXT, padding=(4, 5), font=(font_family, base_size))
+    style.configure("Treeview.Heading", foreground=TEXT, padding=(5, 5), font=(font_family, base_size))
     style.map("Treeview.Heading", foreground=[("active", HOVER_TEXT)])
     style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", HOVER_TEXT)])
 
-    style.configure("TCheckbutton", background="#241913", foreground=TEXT, padding=(2, 2))
-    style.map("TCheckbutton", background=[("active", "#241913")], foreground=[("disabled", "#787878"), ("active", HOVER_TEXT)])
-    style.configure("TRadiobutton", background="#241913", foreground=TEXT, padding=(2, 2))
-    style.map("TRadiobutton", background=[("active", "#241913")], foreground=[("disabled", "#787878"), ("active", HOVER_TEXT)])
+    style.configure("TCheckbutton", background=dirt_bg, foreground=TEXT, padding=(3, 2))
+    style.map("TCheckbutton", background=[("active", dirt_bg)], foreground=[("disabled", "#787878"), ("active", HOVER_TEXT)])
+    style.configure("TRadiobutton", background=dirt_bg, foreground=TEXT, padding=(3, 2))
+    style.map("TRadiobutton", background=[("active", dirt_bg)], foreground=[("disabled", "#787878"), ("active", HOVER_TEXT)])
     style.configure("TSeparator", background="#555555")
-    style.configure("Horizontal.TProgressbar", thickness=14)
+    style.configure("Horizontal.TProgressbar", thickness=15)
     style.configure("Vertical.TScrollbar", troughcolor=INPUT_BG, bordercolor="#000000", width=14)
     style.configure("Horizontal.TScrollbar", troughcolor=INPUT_BG, bordercolor="#000000", width=14)
 
+    # Automatically render every ttk.Button with authentic 2px Minecraft drop-shadowed text
+    root.bind_class("TButton", "<Map>", lambda event: refresh_mc_button(event.widget), add="+")
+
     # Raw Tk defaults for Toplevel windows, Listboxes, Text widgets, Menus, and Combobox popdowns
-    root.option_add("*Toplevel.background", FACE)
+    root.option_add("*Toplevel.background", dirt_bg)
     root.option_add("*Listbox.background", ROW_BG)
     root.option_add("*Listbox.foreground", TEXT)
     root.option_add("*Listbox.selectBackground", SELECTED)

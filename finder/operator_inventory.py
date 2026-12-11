@@ -15,6 +15,7 @@ from .operator_bridge import (
     BridgeConnection, BridgeError, InventorySlot, InventorySnapshot, OfflinePlayer, OperatorPlayer,
     clear_inventory, fetch_inventory, fetch_offline_inventory, move_inventory, trash_inventory,
 )
+from .mc_assets import load_slot_silhouette
 from .operator_ssh import SSHError
 from .theme import (
     FACE,
@@ -30,6 +31,7 @@ from .theme import (
     TOOLTIP_BG,
     TOOLTIP_BORDER,
     resolve_font_family,
+    sanitize_minecraft_text,
 )
 
 CELL = 44
@@ -75,13 +77,14 @@ class InventoryWindow:
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Escape>", lambda _event: self.close())
         self.font_family = resolve_font_family(self.window)
+        self.silhouette_photos: list[ImageTk.PhotoImage] = []
         self.detail = tk.StringVar(self.window)
         self.status = tk.StringVar(self.window, value="Reading inventory…")
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text=name, style="Section.TLabel").pack(anchor="w")
         canvas_h = 304 if self.trash else 264
-        self.canvas = tk.Canvas(panel, width=588, height=canvas_h,
+        self.canvas = tk.Canvas(panel, width=604, height=canvas_h,
                                 background=FACE, highlightthickness=0)
         self.canvas.pack(pady=(6, 4))
         tooltip_outer = tk.Frame(panel, background=TOOLTIP_BG, padx=2, pady=2)
@@ -115,32 +118,42 @@ class InventoryWindow:
         self.poll()
 
     def draw_equipment_silhouette(self, slot_index: int, x: int, y: int) -> None:
-        """Draw a classic vanilla Minecraft empty-slot pixel silhouette underneath items."""
+        """Draw the real Minecraft empty-slot silhouette sprite underneath items."""
         cx = x + CELL // 2
         cy = y + CELL // 2
+        sprite_names = {39: "helmet", 38: "chestplate", 37: "leggings", 36: "boots", 40: "shield"}
+        sprite_name = sprite_names.get(slot_index)
+        if sprite_name is not None:
+            sprite = load_slot_silhouette(sprite_name, game_directory=self.game_directory)
+            if sprite is not None:
+                photo = ImageTk.PhotoImage(sprite, master=self.window)
+                self.silhouette_photos.append(photo)
+                self.canvas.create_image(cx, cy, image=photo, tags="items")
+                return
+
         s = INV_SILHOUETTE
         if slot_index == 39:  # Helmet
-            self.canvas.create_rectangle(cx - 11, cy - 9, cx + 11, cy + 5, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 7, cy - 12, cx + 7, cy - 9, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 5, cy - 1, cx + 5, cy + 7, fill=INV_SLOT_BG, outline="")
+            self.canvas.create_rectangle(cx - 11, cy - 9, cx + 11, cy + 5, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 7, cy - 12, cx + 7, cy - 9, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 5, cy - 1, cx + 5, cy + 7, fill=INV_SLOT_BG, outline="", tags="items")
         elif slot_index == 38:  # Chestplate
-            self.canvas.create_rectangle(cx - 13, cy - 10, cx + 13, cy - 2, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 8, cy - 10, cx + 8, cy + 11, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 4, cy - 10, cx + 4, cy - 6, fill=INV_SLOT_BG, outline="")
+            self.canvas.create_rectangle(cx - 13, cy - 10, cx + 13, cy - 2, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 8, cy - 10, cx + 8, cy + 11, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 4, cy - 10, cx + 4, cy - 6, fill=INV_SLOT_BG, outline="", tags="items")
         elif slot_index == 37:  # Leggings
-            self.canvas.create_rectangle(cx - 9, cy - 11, cx + 9, cy - 3, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 9, cy - 4, cx - 2, cy + 11, fill=s, outline="")
-            self.canvas.create_rectangle(cx + 2, cy - 4, cx + 9, cy + 11, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 9, cy - 11, cx + 9, cy - 3, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 9, cy - 4, cx - 2, cy + 11, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx + 2, cy - 4, cx + 9, cy + 11, fill=s, outline="", tags="items")
         elif slot_index == 36:  # Boots
-            self.canvas.create_rectangle(cx - 10, cy - 5, cx - 2, cy + 10, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 12, cy + 4, cx - 2, cy + 10, fill=s, outline="")
-            self.canvas.create_rectangle(cx + 2, cy - 5, cx + 10, cy + 10, fill=s, outline="")
-            self.canvas.create_rectangle(cx + 2, cy + 4, cx + 12, cy + 10, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 10, cy - 5, cx - 2, cy + 10, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 12, cy + 4, cx - 2, cy + 10, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx + 2, cy - 5, cx + 10, cy + 10, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx + 2, cy + 4, cx + 12, cy + 10, fill=s, outline="", tags="items")
         elif slot_index == 40:  # Shield / Off-hand
-            self.canvas.create_rectangle(cx - 9, cy - 12, cx + 9, cy + 5, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 6, cy + 5, cx + 6, cy + 9, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 3, cy + 9, cx + 3, cy + 12, fill=s, outline="")
-            self.canvas.create_rectangle(cx - 5, cy - 7, cx + 5, cy + 2, fill=INV_SLOT_BG, outline="")
+            self.canvas.create_rectangle(cx - 9, cy - 12, cx + 9, cy + 5, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 6, cy + 5, cx + 6, cy + 9, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 3, cy + 9, cx + 3, cy + 12, fill=s, outline="", tags="items")
+            self.canvas.create_rectangle(cx - 5, cy - 7, cx + 5, cy + 2, fill=INV_SLOT_BG, outline="", tags="items")
 
     def build_cells(self) -> None:
         w = int(self.canvas["width"])
@@ -155,15 +168,15 @@ class InventoryWindow:
             self.canvas.create_line(2 + (i - 2), h - 1 - i, w - 3, h - 1 - i, fill=INV_BORDER_DARK)
             self.canvas.create_line(w - 1 - i, 2 + (i - 2), w - 1 - i, h - 3, fill=INV_BORDER_DARK)
 
-        label_font = (self.font_family, 9)
-        for label, x, y in (("Inventory", 16, 11), ("Hotbar", 16, 174), ("Equipment", 472, 11)):
+        label_font = (self.font_family, 10)
+        for label, x, y in (("Inventory", 16, 10), ("Hotbar", 16, 173), ("Equipment", 472, 10)):
             self.canvas.create_text(x, y, text=label, anchor="nw", fill=INV_TEXT, font=label_font)
         for index in range(36):
             self.cells[index] = (16 + index % 9 * STEP, 194 if index < 9 else 30 + (index // 9 - 1) * STEP)
         for row, (index, label) in enumerate(((39, "Head"), (38, "Chest"), (37, "Legs"), (36, "Feet"), (40, "Off hand"))):
             x, y = 472, 30 + row * STEP
             self.cells[index] = (x, y)
-            self.canvas.create_text(x + CELL + 7, y + CELL // 2, text=label, anchor="w", fill=INV_TEXT, font=(self.font_family, 8))
+            self.canvas.create_text(x + CELL + 8, y + CELL // 2, text=label, anchor="w", fill=INV_TEXT, font=(self.font_family, 9))
         for index, (x, y) in self.cells.items():
             # Authentic Minecraft 3D recessed slot: #8B8B8B interior, #373737 top/left, #FFFFFF bottom/right
             self.canvas.create_rectangle(x, y, x + CELL, y + CELL, fill=INV_SLOT_BG, outline="")
@@ -174,8 +187,6 @@ class InventoryWindow:
             # Neutral corner pixels matching vanilla slots
             self.canvas.create_rectangle(x + CELL - 2, y, x + CELL, y + 2, fill=INV_SLOT_BG, outline="")
             self.canvas.create_rectangle(x, y + CELL - 2, x + 2, y + CELL, fill=INV_SLOT_BG, outline="")
-            if index >= 36:
-                self.draw_equipment_silhouette(index, x, y)
         if self.trash:
             left, top, right, bottom = TRASH_BOUNDS
             self.canvas.create_rectangle(left, top, right, bottom, fill="#8B7272", outline=INV_SLOT_SHADOW, width=2, tags="trash")
@@ -217,23 +228,28 @@ class InventoryWindow:
             self.detail.set("")
             return
         name = slot.name or slot.item
-        self.detail.set(f"{name}  ·  ×{slot.amount}  ·  {slot.section} {slot.slot}")
+        self.detail.set(sanitize_minecraft_text(f"{name}  *  ×{slot.amount}  *  {slot.section} {slot.slot}"))
 
     def paint(self) -> None:
         self.canvas.delete("items")
-        count_font = (self.font_family, 9, "bold")
+        self.silhouette_photos.clear()
+        for index in range(36, 41):
+            if index not in self.slots and index in self.cells:
+                x, y = self.cells[index]
+                self.draw_equipment_silhouette(index, x, y)
+        count_font = (self.font_family, 10, "bold")
         for index, slot in self.slots.items():
             left, top = self.cells[index]
             image = self.icons.get(slot.item)
             if image is not None:
                 self.canvas.create_image(left + CELL // 2, top + CELL // 2, image=image, tags="items")
             else:
-                self.canvas.create_text(left + CELL // 2 + 1, top + CELL // 2 + 1, text="?",
+                self.canvas.create_text(left + CELL // 2 + 2, top + CELL // 2 + 2, text="?",
                                         fill="#3F3F3F", font=count_font, tags="items")
                 self.canvas.create_text(left + CELL // 2, top + CELL // 2, text="?",
                                         fill="#FFFFFF", font=count_font, tags="items")
             if slot.amount > 1:
-                self.canvas.create_text(left + CELL - 3, top + CELL - 2, text=str(slot.amount),
+                self.canvas.create_text(left + CELL - 2, top + CELL - 1, text=str(slot.amount),
                                         anchor="se", fill="#3F3F3F", font=count_font, tags="items")
                 self.canvas.create_text(left + CELL - 4, top + CELL - 3, text=str(slot.amount),
                                         anchor="se", fill="#FFFFFF", font=count_font, tags="items")

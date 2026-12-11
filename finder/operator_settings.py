@@ -16,6 +16,7 @@ from .operator_bridge import (
 )
 from .operator_ssh import SSHError
 from .operator_world import point_label
+from .theme import refresh_mc_button
 
 TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
 JAVA_USERNAME = re.compile(r"[A-Za-z0-9_]{1,16}")
@@ -200,6 +201,7 @@ class ServerSettingsPanel:
         if snapshot is not None:
             self.current_rate.set(f"{snapshot.tick_rate:g} ticks/sec · {'Frozen' if snapshot.frozen else 'Running'}")
             self.freeze_button.configure(text="Resume ticks" if snapshot.frozen else "Freeze ticks")
+            refresh_mc_button(self.freeze_button)
             names = tuple(world.name for world in snapshot.worlds)
             self.world_box.configure(values=names)
             if names and self.world.get() not in names:

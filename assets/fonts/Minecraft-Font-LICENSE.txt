@@ -1,4 +1,4 @@
-Copyright (c) 2022, Idrees Hassan (https://github.com/IdreesInc/Monocraft)
+Copyright (c) 2022, Idrees Hassan (https://github.com/IdreesInc/Minecraft-Font)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

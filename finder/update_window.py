@@ -11,6 +11,7 @@ import webbrowser
 
 from . import __version__
 from .diagnostics import record
+from .theme import refresh_mc_button
 from .updates import (
     RELEASES_PAGE,
     UpdateCancelled,
@@ -120,6 +121,7 @@ class UpdateDialog:
         self.check_button.configure(state="disabled" if busy else "normal")
         self.install_button.configure(state="normal" if not busy and self.release and self.target else "disabled")
         self.close_button.configure(text="Cancel Download" if self.downloading else "Close")
+        refresh_mc_button(self.close_button)
 
     def run(self, operation: Callable, complete: Callable) -> None:
         future = self.task = Future()

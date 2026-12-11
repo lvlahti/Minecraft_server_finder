@@ -54,7 +54,7 @@ from .operator_tools import (
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
-from .theme import FACE, ROW_ALT
+from .theme import FACE, ROW_ALT, refresh_mc_button
 from .update_window import show_updates
 
 PAGE_SIZE = 40
@@ -277,6 +277,7 @@ class OperatorDialog:
     def show_ssh_form(self, opened: bool) -> None:
         self.ssh_open = opened
         self.ssh_header.configure(text="▾ SSH Connection" if opened else "▸ SSH Connection")
+        refresh_mc_button(self.ssh_header)
         if opened:
             self.ssh_form.grid()
         else:

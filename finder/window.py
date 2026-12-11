@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 
-from PIL import Image, ImageTk
+from PIL import Image, ImageDraw, ImageTk
 
 from . import __version__
 from .images import server_images
@@ -47,6 +47,8 @@ from .theme import (
     TEXT,
     apply_minecraft_theme,
     load_minecraft_font,
+    refresh_mc_button,
+    register_icon_pil,
 )
 from .update_window import show_updates
 from .usage import format_bytes, working_set_bytes
@@ -77,22 +79,43 @@ class ResultPage:
     filters: ResultFilters = ResultFilters()
 
 
-def toolbar_icons(root: tk.Tk) -> dict[str, tk.PhotoImage]:
-    icons = {name: tk.PhotoImage(master=root, width=16, height=16) for name in ("start", "pause", "stop", "export")}
-    for column in range(9):
-        inset = (column + 1) // 2
-        icons["start"].put("#006600", to=(4 + column, 4 + inset, 5 + column, 14 - inset))
-        icons["start"].put("#55FF55", to=(3 + column, 3 + inset, 4 + column, 13 - inset))
-    icons["pause"].put("#553300", to=(5, 4, 8, 14))
-    icons["pause"].put("#553300", to=(10, 4, 13, 14))
-    icons["pause"].put("#FFFF55", to=(4, 3, 7, 13))
-    icons["pause"].put("#FFFF55", to=(9, 3, 12, 13))
-    icons["stop"].put("#550000", to=(4, 4, 14, 14))
-    icons["stop"].put("#FF5555", to=(3, 3, 13, 13))
-    icons["export"].put("#003333", to=(3, 3, 15, 15))
-    icons["export"].put("#00AAAA", to=(2, 2, 14, 14))
-    icons["export"].put("#55FFFF", to=(4, 3, 12, 7))
-    icons["export"].put("#FFFFFF", to=(5, 9, 11, 13))
+def toolbar_icons(root: tk.Tk) -> dict[str, ImageTk.PhotoImage]:
+    pil_icons: dict[str, Image.Image] = {}
+    start_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(start_img)
+    for col in range(9):
+        inset = (col + 1) // 2
+        sd.line((4 + col, 4 + inset, 4 + col, 13 - inset), fill="#006600")
+        sd.line((3 + col, 3 + inset, 3 + col, 12 - inset), fill="#55FF55")
+    pil_icons["start"] = start_img
+
+    pause_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    pd = ImageDraw.Draw(pause_img)
+    pd.rectangle((5, 4, 7, 13), fill="#553300")
+    pd.rectangle((10, 4, 12, 13), fill="#553300")
+    pd.rectangle((4, 3, 6, 12), fill="#FFFF55")
+    pd.rectangle((9, 3, 11, 12), fill="#FFFF55")
+    pil_icons["pause"] = pause_img
+
+    stop_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    std = ImageDraw.Draw(stop_img)
+    std.rectangle((4, 4, 13, 13), fill="#550000")
+    std.rectangle((3, 3, 12, 12), fill="#FF5555")
+    pil_icons["stop"] = stop_img
+
+    exp_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
+    ed = ImageDraw.Draw(exp_img)
+    ed.rectangle((3, 3, 14, 14), fill="#003333")
+    ed.rectangle((2, 2, 13, 13), fill="#00AAAA")
+    ed.rectangle((4, 3, 11, 6), fill="#55FFFF")
+    ed.rectangle((5, 9, 10, 12), fill="#FFFFFF")
+    pil_icons["export"] = exp_img
+
+    icons: dict[str, ImageTk.PhotoImage] = {}
+    for name, pil_img in pil_icons.items():
+        photo = ImageTk.PhotoImage(pil_img, master=root)
+        register_icon_pil(root, photo, pil_img)
+        icons[name] = photo
     return icons
 
 
@@ -376,7 +399,7 @@ class FinderWindow:
         self.next_button = ttk.Button(actions, text="Next", command=lambda: self.move_page(False))
         self.prev_button = ttk.Button(actions, text="Prev", command=lambda: self.move_page(True))
         for button in (self.live_button, self.next_button, self.prev_button):
-            button.pack(side="right", padx=(3, 0))
+            button.pack(side="right", padx=(4, 0))
         ttk.Label(actions, textvariable=self.page_text, padding=(6, 0, 4, 0)).pack(side="right")
 
         self.history_table = self.create_table(self.history_tab, (
@@ -401,7 +424,7 @@ class FinderWindow:
         table.grid(row=0, column=0, sticky="nsew")
         if icons:
             table.heading("#0", text="Icon", anchor="center")
-            table.column("#0", width=52, minwidth=52, stretch=False, anchor="center")
+            table.column("#0", width=58, minwidth=58, stretch=False, anchor="center")
         for name, label, width, anchor in columns:
             table.heading(name, text=label, anchor="w")
             table.column(name, width=width, minwidth=width if name not in stretch else 82,
@@ -630,6 +653,7 @@ class FinderWindow:
         notes_state = "normal" if self.library and copy_state == "normal" else "disabled"
         self.start_button.configure(state=start_state)
         self.pause_button.configure(text=pause_label, image=pause_icon, state=active_state)
+        refresh_mc_button(self.pause_button)
         self.stop_button.configure(state=active_state)
         self.refresh_button.configure(state=refresh_state)
         self.export_button.configure(state=export_state)
@@ -858,6 +882,7 @@ class FinderWindow:
         self.filters_due = time.monotonic() + 0.18
         advanced = replace(updated, text="") != ResultFilters()
         self.filters_button.configure(text="Filters (on)…" if advanced else "Filters…")
+        refresh_mc_button(self.filters_button)
         self.update_page_controls()
 
     def clear_filters(self) -> None:
