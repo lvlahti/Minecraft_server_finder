@@ -42,6 +42,8 @@ ERROR_MESSAGES = {
     "ambiguous-profile": "Multiple UUIDs use this name. Review the Offline list and remove the old profile from that list.",
     "authme-api": "AuthMe could not complete the request. Check that AuthMe and its database are available.",
     "entity-save": "Bridge could not save the entity snapshots on the server.",
+    "mob-save": "Bridge could not save the mob attribute settings on the server.",
+    "mob-value": "Enter a valid base value. Health must be at least 1 and scale must be 0.0625–16.",
     "essentials-api": "EssentialsX could not complete the request. Check the server log.",
     "essentials-disabled": "EssentialsX support is unavailable on this server.",
     "essentials-profile": "EssentialsX could not find this UUID in its player records.",

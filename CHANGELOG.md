@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.24.0-preview.1
+
+- Windows Operator Panel adds **Server → Mobs**, with Minecraft spawn categories, a searchable catalog, per-world archival and restoration, and live and archived counts.
+- View species defaults and edit or reset base attributes such as scale, health, and movement speed. Settings persist across restarts and apply to loaded and future mobs in the selected world.
+- Manage natural mob spawning, mob drops, and mob griefing per world. The Mobs tab requires Bridge 1.18.0.
+
 ## v1.23.0-preview.1
 
 - Windows Map actions add multi-player teleport with a surface preview and optional height, EssentialsX warp and jail creation and deletion, and searchable local markers with custom colors.

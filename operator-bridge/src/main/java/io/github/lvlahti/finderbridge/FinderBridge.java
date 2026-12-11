@@ -70,6 +70,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private PlayerMetadata metadata;
     private EssentialsAccess essentials;
     private WorldEntities entities;
+    private MobControls mobs;
     private PluginControls pluginControls;
     private ServerProfile profile;
     private LoginTeleport loginTeleport;
@@ -157,8 +158,12 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 try {
                     entities = new WorldEntities(this, base.resolve("saved-entities.json"));
                     plugins.registerEvents(entities, this);
+                    getServer().getScheduler().runTask(this, entities::archivePreviouslyLoadedMobs);
+                    mobs = new MobControls(this, entities, base.resolve("mob-attributes.json"));
+                    plugins.registerEvents(mobs, this);
+                    mobs.applyLoaded();
                 } catch (IOException invalid) {
-                    getLogger().warning("Could not read the saved entity snapshots. Entity controls are unavailable.");
+                    getLogger().warning("Could not read saved Bridge entity or mob settings.");
                 }
             }
             bridge = new BridgeHttp(port, password, new BridgeHttp.Operations(
@@ -216,6 +221,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             }
                         }
                         return onServer(() -> {
+                            if (name.startsWith("mob-")) {
+                                if (mobs == null) throw new BridgeHttp.Failure(403);
+                                return mobs.execute(action);
+                            }
                             if (name.startsWith("map-")) {
                                 if (!serverSettings) throw new BridgeHttp.Failure(403);
                                 var result = ServerMap.read(getServer(), essentials, action);

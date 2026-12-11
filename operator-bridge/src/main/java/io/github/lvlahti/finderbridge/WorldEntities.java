@@ -31,6 +31,7 @@ import org.bukkit.entity.WaterMob;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.entity.EntitySpawnEvent;
+import org.bukkit.event.world.EntitiesLoadEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.Plugin;
 
@@ -72,6 +73,10 @@ final class WorldEntities implements Listener {
         return entity != null && type.isSpawnable() && !HumanEntity.class.isAssignableFrom(entity);
     }
 
+    private boolean hiddenMob(World world, Entity entity) {
+        return MobControls.managed(entity.getType()) && hidden.has(key(world, entity.getType()));
+    }
+
     private static String category(EntityType type) {
         var entity = type.getEntityClass();
         if (Enemy.class.isAssignableFrom(entity)) return "Hostile mobs";
@@ -85,7 +90,7 @@ final class WorldEntities implements Listener {
         return "Other entities";
     }
 
-    private JsonObject list(World world) {
+    JsonObject list(World world) {
         var counts = new EnumMap<EntityType, Integer>(EntityType.class);
         for (Entity entity : world.getEntities()) {
             counts.merge(entity.getType(), 1, Integer::sum);
@@ -112,7 +117,7 @@ final class WorldEntities implements Listener {
         return reply;
     }
 
-    private JsonObject toggle(World world, String name, boolean enable) {
+    JsonObject toggle(World world, String name, boolean enable) {
         EntityType type;
         try {
             type = EntityType.valueOf(name);
@@ -239,6 +244,54 @@ final class WorldEntities implements Listener {
         String key = key(event.getEntity().getWorld(), event.getEntityType());
         if (hidden.has(key) && !key.equals(restoring)) {
             event.setCancelled(true);
+        }
+    }
+
+    @EventHandler
+    public void loaded(EntitiesLoadEvent event) {
+        if (hidden.isEmpty()) return;
+        World world = event.getWorld();
+        var candidates = event.getEntities().stream()
+                .filter(entity -> hiddenMob(world, entity))
+                .toList();
+        if (candidates.isEmpty()) return;
+        owner.getServer().getScheduler().runTask(owner, () -> archiveLoaded(world, candidates));
+    }
+
+    void archivePreviouslyLoadedMobs() {
+        if (hidden.isEmpty()) return;
+        for (var world : owner.getServer().getWorlds()) {
+            var candidates = world.getLivingEntities().stream().filter(entity -> hiddenMob(world, entity)).toList();
+            if (!candidates.isEmpty()) archiveLoaded(world, candidates);
+        }
+    }
+
+    private void archiveLoaded(World world, java.util.List<? extends Entity> candidates) {
+        var next = hidden.deepCopy();
+        var remove = new ArrayList<Entity>();
+        for (var entity : candidates) {
+            if (entity.getWorld() != world) continue;
+            String key = key(world, entity.getType());
+            if (!next.has(key)) continue;
+            var entry = snapshot(entity);
+            if (entry == null) continue;
+            var archive = next.getAsJsonArray(key);
+            boolean saved = false;
+            for (var old : archive) {
+                if (entry.get("uuid").equals(old.getAsJsonObject().get("uuid"))) {
+                    saved = true;
+                    break;
+                }
+            }
+            if (!saved) archive.add(entry);
+            remove.add(entity);
+        }
+        if (remove.isEmpty()) return;
+        try {
+            save(next);
+            remove.forEach(Entity::remove);
+        } catch (BridgeHttp.Failure failed) {
+            owner.getLogger().warning("Could not save archived mobs. Loaded entities were left in place.");
         }
     }
 }

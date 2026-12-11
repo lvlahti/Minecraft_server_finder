@@ -8,9 +8,9 @@ Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Pur
 
 | Platform | Download |
 | --- | --- |
-| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.23.0-preview.1/Minecraft-Server-Finder.exe) |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.24.0-preview.1/Minecraft-Server-Finder.exe) |
 | Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.20.0-preview.1/Minecraft-Server-Finder-Android.apk) |
-| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.17.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
+| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.18.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
@@ -150,6 +150,10 @@ Right-click the map to teleport selected players, create a warp or jail through 
 **Select Area** lets you drag between opposite corners. The four X/Z corners and inclusive block width and length are shown and can be copied. **Layers** toggles marker types. Its PlayerStatus layer filters the last 24 hours of audit events in the visible area. The event layer requires PlayerStatus 0.1.0-finder.4 and Bridge audit access. Map administration requires Bridge 1.17.0 with the corresponding server and player management permissions.
 
 **Server → Rules** on Windows configures timed jail after a PvP kill and permanent jail after a configurable kill threshold. Pick each jail from EssentialsX. Permanent jail takes priority and its release is handled by EssentialsX. Bridge counts PvP kills while either rule is enabled and stores the count in each player's saved data. Both rules start disabled.
+
+**Server → Mobs** on Windows requires Bridge 1.18.0 and its `server-settings` option. Select a world and search by species or Minecraft spawn category. Clear a species checkbox to archive its mobs and block new spawns in that world. Check it again to restore archived mobs and allow spawns. Bridge archives mobs from unloaded areas when those areas load. Mobs in vehicles, carrying passengers, or without a usable snapshot may be skipped. The table shows loaded and archived counts.
+
+Select a species and open **Attributes** to see its Minecraft defaults, set a numeric base override, or reset an override. Overrides apply to existing and future mobs and are stored per world and species. The world rules above the table control natural spawning, mob loot, and mob griefing for the entire selected world.
 
 Use **Default Game Mode** to change the Minecraft server's default. **Set Spawn** shows and updates the selected world's spawn. Beside **Set time**, click **Custom…** and enter a clock time such as `5:20 PM` for the selected world.
 

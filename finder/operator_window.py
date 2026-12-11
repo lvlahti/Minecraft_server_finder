@@ -43,6 +43,7 @@ from .operator_plugins import PluginsPanel
 from .operator_profile import ServerProfileCard
 from .operator_role import RoleWindow
 from .operator_map import OperatorMap
+from .operator_mobs import MobsPanel
 from .operator_rules import PvpRulesPanel
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
@@ -160,6 +161,11 @@ class OperatorDialog:
         server_pages.add(self.server_tab, text="Settings")
         self.rules = PvpRulesPanel(server_pages, self.io, lambda: self.connection)
         server_pages.add(self.rules, text="Rules")
+        self.mobs = MobsPanel(server_pages, self.io, lambda: self.connection,
+                              lambda: self.tabs.select() == str(server_page)
+                              and server_pages.select() == str(self.mobs))
+        server_pages.add(self.mobs, text="Mobs")
+        server_pages.bind("<<NotebookTabChanged>>", lambda _event: self.sync_mobs())
         self.server_hint = ttk.Label(self.server_tab, text="Connect to a server to view its settings.")
         self.server_hint.pack(anchor="nw", padx=6, pady=6)
         self.login_destination = None
@@ -254,6 +260,7 @@ class OperatorDialog:
         self.table.bind("<ButtonRelease-1>", self.online_role_cell)
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.health.refresh(), add="+")
+        self.tabs.bind("<<NotebookTabChanged>>", lambda _event: self.sync_mobs(), add="+")
         self.player_tabs.bind("<<NotebookTabChanged>>", lambda _event: self.schedule_live(0))
         self.tabs.bind("<Button-3>", self.group_menu)
         self.search.trace_add("write", self.reset_page)
@@ -455,6 +462,7 @@ class OperatorDialog:
     def show_roster(self, roster: OperatorRoster) -> None:
         changed = roster != self.roster
         self.roster = roster
+        self.sync_mobs()
         self.rules.sync()
         if self.tabs.select() == str(self.map_panel):
             self.map_panel.sync()
@@ -540,6 +548,9 @@ class OperatorDialog:
         more = page is not None and page.offset + len(page.players) < page.total
         self.offline_next.configure(state="normal" if more else "disabled")
 
+    def sync_mobs(self) -> None:
+        self.mobs.sync(self.roster.worlds if self.roster and self.connection else ())
+
     def disconnect(self) -> None:
         self.health.reset()
         if self.live_timer is not None:
@@ -568,6 +579,7 @@ class OperatorDialog:
         if self.connection is not None:
             self.connection.close()
         self.connection = None
+        self.sync_mobs()
         self.rules.sync(disconnected=True)
         self.map_panel.sync()
         self.roster = None
