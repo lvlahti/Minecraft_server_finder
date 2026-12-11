@@ -23,7 +23,7 @@ Open **Automatic Update** from the startup window or Operator Panel, or choose *
 
 Minecraft Theme uses `minecraft-theme-vX.Y.Z`. Classic, Modern, and Android use their own update tags. The unprefixed compatibility release is for older Classic and Android updaters. If Windows blocks writes to the EXE, download the matching edition from the All Editions release. Install a matching Bridge on the server separately. [Legacy updater migration](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.26.0)
 
-On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
+On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](https://github.com/lvlahti/Minecraft_server_finder/blob/apk/android/README.md)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
