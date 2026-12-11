@@ -1,3 +1,4 @@
+import gc
 import tkinter as tk
 from unittest import TestCase
 from unittest.mock import patch
@@ -7,6 +8,11 @@ from finder.operator_bridge import OperatorPlayer, OperatorRoster, OperatorWorld
 
 PLAYER = OperatorPlayer("Miner", "f9899f26-cf5f-4980-8d81-5c0ca52842a1", 10, None)
 NETHER = OperatorWorld("11824ba2-52ae-4404-ae8a-c302e61d3c64", "world_nether")
+
+
+def tearDownModule():
+    # Collect destroyed Tk dialog cycles before any worker can finalize them.
+    gc.collect()
 
 
 class TeleportDialogTest(TestCase):

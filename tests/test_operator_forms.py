@@ -1,3 +1,4 @@
+import gc
 import io
 import tkinter as tk
 from unittest import TestCase
@@ -11,6 +12,11 @@ from finder.operator_timelimit import ALL_DAY, DAYS, CalendarForm, ClockInput, e
 from finder.operator_bridge import OfflinePlayer
 from finder.reason_editor import ReasonEditor
 from tkinter import ttk
+
+
+def tearDownModule():
+    # Tcl variables in widget cycles must be finalized on the GUI thread.
+    gc.collect()
 
 
 class OperatorFormTests(TestCase):

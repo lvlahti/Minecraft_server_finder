@@ -3,6 +3,8 @@ name: Build Modern Windows Desktop
 on:
   workflow_dispatch:
   push:
+    branches:
+      - codex/modern-v2-ui
     tags:
       - modern-v2.*
 
