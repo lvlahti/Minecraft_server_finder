@@ -148,7 +148,7 @@ class ServerProfileCard:
                             background="#0E0E0E", foreground="white", padx=4, pady=2, state="disabled")
         self.motd.grid(row=0, column=1, columnspan=2, sticky="ew")
         self.status = ttk.Label(self.frame, text="Disconnected")
-        self.status.grid(row=1, column=1, sticky="w")
+        self.status.grid(row=1, column=1, sticky="w", padx=(0, 6))
         self.edit = ttk.Button(self.frame, text="Edit Profile…", command=self.open, state="disabled")
         self.edit.grid(row=1, column=2, sticky="e", pady=(3, 0))
 

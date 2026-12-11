@@ -27,12 +27,16 @@ import java.util.regex.Pattern;
 import org.bukkit.BanList;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Registry;
 import org.bukkit.ban.ProfileBanList;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
@@ -56,7 +60,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private static final Set<String> MODERATION_ACTIONS = Set.of("kick", "ban");
     private static final Set<String> GAME_ACTIONS = Set.of(
             "gamemode", "teleport-player", "teleport-coordinate", "teleport-warp", "teleport-home",
-            "heal", "kill", "freeze", "attribute", "jail", "burn");
+            "heal", "kill", "freeze", "attribute", "jail", "burn", "op", "give-item");
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
@@ -540,6 +544,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             row.addProperty("ping", player.getPing());
             row.addProperty("mode", player.getGameMode().name());
             row.addProperty("frozen", frozenPlayers.contains(player.getUniqueId()));
+            row.addProperty("op", player.isOp());
             metadata.add(row, player);
             String texture = textureId(player.getPlayerProfile().getTextures().getSkin());
             if (texture != null) {
@@ -910,10 +915,58 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     throw new BridgeHttp.Failure(422);
                 }
             }
+            case "op" -> player.setOp(flag(request, "value"));
+            case "give-item" -> giveItem(player, request);
             default -> throw new BridgeHttp.Failure(400);
         }
         getLogger().info("Finder Bridge " + action + " for " + id);
         return acknowledgement(id);
+    }
+
+    private void giveItem(Player player, JsonObject request) {
+        NamespacedKey key = NamespacedKey.fromString(text(request, "item", 120));
+        Material material = key == null ? null : Registry.MATERIAL.get(key);
+        if (material == null || !material.isItem() || material.isAir()) {
+            throw new BridgeHttp.Failure(422);
+        }
+        int amount = BridgeHttp.integer(request, "amount", 1, 2304);
+        Map<Enchantment, Integer> enchants = new HashMap<>();
+        if (request.has("enchantments") && !request.get("enchantments").isJsonNull()) {
+            var rawEnchants = request.get("enchantments");
+            if (!rawEnchants.isJsonObject() || rawEnchants.getAsJsonObject().size() > 32) {
+                throw new BridgeHttp.Failure(400);
+            }
+            var enchantRegistry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT);
+            for (var entry : rawEnchants.getAsJsonObject().entrySet()) {
+                NamespacedKey enchKey = NamespacedKey.fromString(entry.getKey());
+                Enchantment enchantment = enchKey == null ? null : enchantRegistry.get(enchKey);
+                if (enchantment == null) {
+                    throw new BridgeHttp.Failure(422);
+                }
+                if (!entry.getValue().isJsonPrimitive() || !entry.getValue().getAsJsonPrimitive().isNumber()) {
+                    throw new BridgeHttp.Failure(400);
+                }
+                double rawLevel = entry.getValue().getAsDouble();
+                if (!Double.isFinite(rawLevel) || rawLevel < 1 || rawLevel > 32767 || rawLevel != (int) rawLevel) {
+                    throw new BridgeHttp.Failure(400);
+                }
+                enchants.put(enchantment, (int) rawLevel);
+            }
+        }
+        int maxStack = Math.max(1, material.getMaxStackSize());
+        int remaining = amount;
+        while (remaining > 0) {
+            int stackSize = Math.min(remaining, maxStack);
+            ItemStack stack = new ItemStack(material, stackSize);
+            for (var entry : enchants.entrySet()) {
+                stack.addUnsafeEnchantment(entry.getKey(), entry.getValue());
+            }
+            Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
+            for (ItemStack leftover : overflow.values()) {
+                player.getWorld().dropItemNaturally(player.getLocation(), leftover);
+            }
+            remaining -= stackSize;
+        }
     }
 
     private JsonObject batch(JsonObject request) {

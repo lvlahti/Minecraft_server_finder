@@ -461,6 +461,7 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
 
         assets: dict[str, ImageTk.PhotoImage] = {}
         assets["dirt"] = ImageTk.PhotoImage(dirt_img, master=root)
+        assets["dark_dirt"] = ImageTk.PhotoImage(make_dark_dirt_tile(scale=4), master=root)
         assets["panel_dark"] = ImageTk.PhotoImage(
             make_panel_image(dirt_bg, outer="#000000", inner_tl="#555555", inner_br="#1C140E"),
             master=root,
@@ -492,7 +493,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
 
         setattr(root, "_mc_theme_assets", assets)
 
-        style.element_create("McDirt.border", "image", assets["dirt"], sticky="nsew")
+        style.element_create("McDirt.border", "image", assets["dirt"], sticky="nsew", width=1, height=1)
+        style.element_create("McDarkDirt.border", "image", assets["dark_dirt"], sticky="nsew", width=1, height=1)
         style.element_create(
             "McButton.border",
             "image",
@@ -563,6 +565,70 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         )
 
         style.layout("TFrame", [("McDirt.border", {"sticky": "nswe"})])
+        style.layout(
+            "TNotebook",
+            [("McDirt.border", {"sticky": "nswe", "children": [("Notebook.client", {"sticky": "nswe"})]})],
+        )
+        style.layout(
+            "TLabelframe",
+            [("McDirt.border", {"sticky": "nswe", "children": [("Labelframe.border", {"sticky": "nswe"})]})],
+        )
+        style.layout(
+            "TLabel",
+            [
+                (
+                    "McDirt.border",
+                    {
+                        "sticky": "nswe",
+                        "children": [
+                            (
+                                "Label.padding",
+                                {"sticky": "nswe", "children": [("Label.label", {"sticky": "nswe"})]},
+                            )
+                        ],
+                    },
+                )
+            ],
+        )
+        style.layout(
+            "Section.TLabel",
+            [
+                (
+                    "McDirt.border",
+                    {
+                        "sticky": "nswe",
+                        "children": [
+                            (
+                                "Label.padding",
+                                {"sticky": "nswe", "children": [("Label.label", {"sticky": "nswe"})]},
+                            )
+                        ],
+                    },
+                )
+            ],
+        )
+        style.layout(
+            "Status.TLabel",
+            [
+                (
+                    "Label.border",
+                    {
+                        "sticky": "nswe",
+                        "border": "1",
+                        "children": [
+                            (
+                                "Label.padding",
+                                {
+                                    "sticky": "nswe",
+                                    "border": "1",
+                                    "children": [("Label.label", {"sticky": "nswe"})],
+                                },
+                            )
+                        ],
+                    },
+                )
+            ],
+        )
         style.layout(
             "TButton",
             [
@@ -643,19 +709,27 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             "TCheckbutton",
             [
                 (
-                    "Checkbutton.padding",
+                    "McDirt.border",
                     {
                         "sticky": "nswe",
                         "children": [
-                            ("McCheck.indicator", {"side": "left", "sticky": ""}),
                             (
-                                "Checkbutton.focus",
+                                "Checkbutton.padding",
                                 {
-                                    "side": "left",
-                                    "sticky": "w",
-                                    "children": [("Checkbutton.label", {"sticky": "nswe"})],
+                                    "sticky": "nswe",
+                                    "children": [
+                                        ("McCheck.indicator", {"side": "left", "sticky": ""}),
+                                        (
+                                            "Checkbutton.focus",
+                                            {
+                                                "side": "left",
+                                                "sticky": "w",
+                                                "children": [("Checkbutton.label", {"sticky": "nswe"})],
+                                            },
+                                        ),
+                                    ],
                                 },
-                            ),
+                            )
                         ],
                     },
                 )
@@ -665,19 +739,27 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
             "TRadiobutton",
             [
                 (
-                    "Radiobutton.padding",
+                    "McDirt.border",
                     {
                         "sticky": "nswe",
                         "children": [
-                            ("McRadio.indicator", {"side": "left", "sticky": ""}),
                             (
-                                "Radiobutton.focus",
+                                "Radiobutton.padding",
                                 {
-                                    "side": "left",
-                                    "sticky": "",
-                                    "children": [("Radiobutton.label", {"sticky": "nswe"})],
+                                    "sticky": "nswe",
+                                    "children": [
+                                        ("McRadio.indicator", {"side": "left", "sticky": ""}),
+                                        (
+                                            "Radiobutton.focus",
+                                            {
+                                                "side": "left",
+                                                "sticky": "",
+                                                "children": [("Radiobutton.label", {"sticky": "nswe"})],
+                                            },
+                                        ),
+                                    ],
                                 },
-                            ),
+                            )
                         ],
                     },
                 )
@@ -726,8 +808,8 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
         "TButton",
         foreground=[("disabled", "#A0A0A0"), ("pressed", HOVER_TEXT), ("active", HOVER_TEXT)],
     )
-    style.configure("TLabel", background=dirt_bg, foreground=TEXT, font=(font_family, base_size))
-    style.configure("Section.TLabel", background=dirt_bg, foreground=GOLD, font=(font_family, base_size, "bold"))
+    style.configure("TLabel", background=dirt_bg, foreground=TEXT, font=(font_family, base_size), padding=(0, 0))
+    style.configure("Section.TLabel", background=dirt_bg, foreground=GOLD, font=(font_family, base_size, "bold"), padding=(0, 0))
     style.configure(
         "Status.TLabel",
         background="#111111",
@@ -835,9 +917,9 @@ def apply_minecraft_theme(root: tk.Misc, compact: bool = False) -> str:
     style.map("Treeview.Heading", foreground=[("active", HOVER_TEXT)])
     style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", HOVER_TEXT)])
 
-    style.configure("TCheckbutton", background=dirt_bg, foreground=TEXT, padding=(3, 2))
+    style.configure("TCheckbutton", background=dirt_bg, foreground=TEXT, padding=(3, 1))
     style.map("TCheckbutton", background=[("active", dirt_bg)], foreground=[("disabled", "#787878"), ("active", HOVER_TEXT)])
-    style.configure("TRadiobutton", background=dirt_bg, foreground=TEXT, padding=(3, 2))
+    style.configure("TRadiobutton", background=dirt_bg, foreground=TEXT, padding=(3, 1))
     style.map("TRadiobutton", background=[("active", dirt_bg)], foreground=[("disabled", "#787878"), ("active", HOVER_TEXT)])
     style.configure("TSeparator", background="#555555")
     style.configure("Horizontal.TProgressbar", thickness=15)

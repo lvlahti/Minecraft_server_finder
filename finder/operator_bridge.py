@@ -126,6 +126,7 @@ class OperatorPlayer:
     role: str = ""
     play_ticks: int | None = None
     remaining_millis: int | None = None
+    op: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -175,6 +176,7 @@ class OfflinePlayer:
     role: str = ""
     play_ticks: int | None = None
     remaining_millis: int | None = None
+    op: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -408,7 +410,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
                 texture = None
             players.append(OperatorPlayer(text_field(row["name"], 32), uid, number_field(row["ping"]), texture,
                                           plain_text(row.get("mode"), 12), row.get("frozen") is True,
-                                          *player_metadata(row)))
+                                          *player_metadata(row), op=row.get("op") is True))
         worlds = data.get("worlds", [])
         if not isinstance(worlds, list):
             raise ValueError
@@ -571,15 +573,47 @@ def send_player_action(connection: BridgeConnection, route: str, uuid: str, opti
         raise BridgeError("The bridge returned an invalid player action response.")
 
 
-def manage_online_players(connection: BridgeConnection, action: str, options: dict) -> BatchResult:
+def give_item_options(item: str, amount: int, enchantments: dict[str, int] | None = None) -> dict:
+    clean_item = text_field(item.strip(), 120)
+    if ":" not in clean_item or not clean_item:
+        raise ValueError("Choose a valid Minecraft item ID (e.g. minecraft:diamond_sword).")
+    count = number_field(amount, 1)
+    if count > 2304:
+        raise ValueError("Amount must be between 1 and 2,304.")
+    clean_enchants: dict[str, int] = {}
+    for key, level in (enchantments or {}).items():
+        clean_key = text_field(str(key).strip(), 120)
+        if ":" not in clean_key or not clean_key:
+            raise ValueError(f"Invalid enchantment ID: {key}")
+        lvl = number_field(level, 1)
+        if lvl > 32767:
+            raise ValueError(f"Enchantment level for {clean_key} must be between 1 and 32,767.")
+        clean_enchants[clean_key] = lvl
+    if len(clean_enchants) > 32:
+        raise ValueError("Choose up to 32 enchantments per item.")
+    payload: dict = {"item": clean_item, "amount": count}
+    if clean_enchants:
+        payload["enchantments"] = clean_enchants
+    return payload
+
+
+def manage_online_players(
+    connection: BridgeConnection,
+    action: str,
+    options: dict,
+    players: tuple[str, ...] | None = None,
+) -> BatchResult:
     roster = fetch_roster(connection)
     if not roster.bulk_actions:
         raise BridgeError("Update the server's Bridge to use actions for all online players.")
     destination = options.get("target") if action == "teleport-player" else None
-    players = [player.uuid for player in roster.players if player.uuid != destination]
+    if players is None:
+        target_ids = [player.uuid for player in roster.players if player.uuid != destination]
+    else:
+        target_ids = [str(UUID(uid)) for uid in dict.fromkeys(players) if str(UUID(uid)) != destination]
     applied = skipped = 0
-    for offset in range(0, len(players), BATCH_SIZE):
-        group = players[offset:offset + BATCH_SIZE]
+    for offset in range(0, len(target_ids), BATCH_SIZE):
+        group = target_ids[offset:offset + BATCH_SIZE]
         try:
             reply = request_json(connection, "/v1/player-batch", 2048, {**options, "action": action, "players": group})
             try:
@@ -589,7 +623,7 @@ def manage_online_players(connection: BridgeConnection, action: str, options: di
             except (KeyError, ValueError):
                 raise BridgeError("The bridge returned an invalid group action response.") from None
         except (BridgeError, SSHError) as error:
-            return BatchResult(applied, skipped, len(group), len(players) - offset - len(group), str(error))
+            return BatchResult(applied, skipped, len(group), len(target_ids) - offset - len(group), str(error))
         applied += confirmed
         skipped += missed
     return BatchResult(applied, skipped)

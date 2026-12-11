@@ -243,6 +243,13 @@ class ItemIcons:
     def _render_from_model(
         self, clients: list[ZipFile], client: ZipFile, ns: str, name: str
     ) -> Image.Image | None:
+        # 0. Flat 2D pane/bars/cross block sprites (e.g. iron_bars) look crispest flat 2D
+        if name in ("iron_bars", "iron_chain", "chain", "cobweb", "ladder", "glass_pane") or name.endswith("_stained_glass_pane"):
+            for key in (f"block/{name}", f"item/{name}"):
+                raw = self._resolve_texture(clients, f"{ns}:{key}", ns)
+                if raw is not None:
+                    return _fit_icon(raw)
+
         model_ref = self._resolve_item_model_ref(client, ns, name)
         if not model_ref:
             return None
@@ -268,6 +275,12 @@ class ItemIcons:
                         overlay = overlay.resize(base.size, Image.Resampling.NEAREST)
                     base = Image.alpha_composite(base, overlay)
             return _fit_icon(base)
+
+        if parent and any(k in parent for k in ("cross", "tinted_cross", "pane", "bars", "torch", "rail", "template_glass_pane")):
+            tex = textures.get("bars") or textures.get("pane") or textures.get("cross") or textures.get("torch") or textures.get("rail") or next(iter(textures.values()), "")
+            raw = self._resolve_texture(clients, tex, ns)
+            if raw is not None:
+                return _fit_icon(raw)
 
         # 2. 3D block cube from block model texture slots
         top_key = next((k for k in ("top", "up", "end", "all", "wall", "wool", "planks", "texture", "pattern") if k in textures), None)

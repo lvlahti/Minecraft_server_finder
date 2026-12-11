@@ -2,11 +2,16 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from math import isfinite
+from pathlib import Path
 import re
 import tkinter as tk
 from tkinter import ttk
 
+from PIL import Image, ImageTk
+
 from .confirmation import confirm_reset
+from .item_icons import ItemIcons
+from .minecraft import default_game_directory
 from .minecraft_window import when_finished
 from .operator_actions import GAME_MODES, clock_time_dialog, point_dialog
 from .operator_bridge import (
@@ -16,7 +21,7 @@ from .operator_bridge import (
 )
 from .operator_ssh import SSHError
 from .operator_world import point_label
-from .theme import refresh_mc_button
+from .theme import ROW_ALT, refresh_mc_button
 
 TIMES = {"Day": 1000, "Noon": 6000, "Night": 13000, "Midnight": 18000}
 JAVA_USERNAME = re.compile(r"[A-Za-z0-9_]{1,16}")
@@ -332,16 +337,77 @@ class ServerSettingsPanel:
         self.window.destroy()
 
 
+ATTRIBUTE_ICONS: dict[str, str] = {
+    "max_health": "minecraft:golden_apple",
+    "max_absorption": "minecraft:enchanted_golden_apple",
+    "follow_range": "minecraft:spyglass",
+    "knockback_resistance": "minecraft:shield",
+    "explosion_knockback_resistance": "minecraft:obsidian",
+    "movement_speed": "minecraft:sugar",
+    "flying_speed": "minecraft:elytra",
+    "sneaking_speed": "minecraft:leather_boots",
+    "movement_efficiency": "minecraft:soul_sand",
+    "water_movement_efficiency": "minecraft:heart_of_the_sea",
+    "attack_damage": "minecraft:diamond_sword",
+    "attack_knockback": "minecraft:stick",
+    "attack_speed": "minecraft:golden_sword",
+    "sweeping_damage_ratio": "minecraft:netherite_sword",
+    "armor": "minecraft:iron_chestplate",
+    "armor_toughness": "minecraft:netherite_chestplate",
+    "luck": "minecraft:emerald",
+    "jump_strength": "minecraft:rabbit_foot",
+    "gravity": "minecraft:anvil",
+    "safe_fall_distance": "minecraft:feather",
+    "fall_damage_multiplier": "minecraft:hay_block",
+    "step_height": "minecraft:oak_stairs",
+    "scale": "minecraft:slime_ball",
+    "block_interaction_range": "minecraft:spyglass",
+    "entity_interaction_range": "minecraft:fishing_rod",
+    "block_break_speed": "minecraft:iron_pickaxe",
+    "mining_efficiency": "minecraft:diamond_pickaxe",
+    "submerged_mining_speed": "minecraft:prismarine_shard",
+    "oxygen_bonus": "minecraft:turtle_helmet",
+    "burning_time": "minecraft:blaze_powder",
+    "camera_distance": "minecraft:ender_eye",
+    "spawn_reinforcements": "minecraft:zombie_head",
+    "tempt_range": "minecraft:wheat",
+    "waypoint_transmit_range": "minecraft:compass",
+    "waypoint_receive_range": "minecraft:compass",
+}
+
+
+def attribute_icon_item(key: str) -> str:
+    """Map an attribute key like minecraft:generic.max_health to a fitting Minecraft item ID."""
+    short = key.split(":", 1)[-1].lower()
+    for prefix in ("generic.", "player.", "zombie.", "horse."):
+        short = short.removeprefix(prefix)
+    if short in ATTRIBUTE_ICONS:
+        return ATTRIBUTE_ICONS[short]
+    for pattern, item_id in ATTRIBUTE_ICONS.items():
+        if pattern in short:
+            return item_id
+    return "minecraft:nether_star"
+
+
 class AttributeWindow:
     def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
-                 player: OperatorPlayer | None) -> None:
+                 player: OperatorPlayer | None, *, game_directory: Path | None = None,
+                 version: str = "", exports: Path | None = None,
+                 targets: tuple[OperatorPlayer, ...] | None = None) -> None:
         self.io, self.connection, self.player = io, connection, player
+        self.targets = targets
+        self.artwork = ItemIcons(game_directory or default_game_directory(), version, exports)
+        self.attr_photos: dict[str, ImageTk.PhotoImage] = {}
         self.rows: dict[str, PlayerAttribute] = {}
         self.busy = False
         self.window = tk.Toplevel(parent)
-        self.window.title(f"Attributes — {player.name if player else 'All online players'}")
+        target_name = (
+            player.name if player is not None
+            else (f"{len(targets)} selected players" if targets else "All online players")
+        )
+        self.window.title(f"Attributes — {target_name}")
         self.window.transient(parent)
-        self.window.minsize(555, 338)
+        self.window.minsize(610, 360)
         self.status = tk.StringVar(self.window, value="Reading attributes…")
         self.value = tk.StringVar(self.window)
         panel = ttk.Frame(self.window, padding=10)
@@ -349,17 +415,22 @@ class AttributeWindow:
         panel.columnconfigure(0, weight=1)
         panel.rowconfigure(0, weight=1)
         if player is None:
-            ttk.Label(panel, text="Values shown are for a sample player. Apply and Reset affect all online players.").grid(
+            scope = f"{len(targets)} selected players" if targets else "all online players"
+            ttk.Label(panel, text=f"Values shown are for a sample player. Apply and Reset affect {scope}.").grid(
                 row=0, column=0, columnspan=2, sticky="w", pady=(0, 6))
             panel.rowconfigure(0, weight=0)
             panel.rowconfigure(1, weight=1)
         table_row = int(player is None)
-        self.table = ttk.Treeview(panel, columns=("key", "base", "effective", "default"),
-                                  show="headings", selectmode="browse", height=10)
-        for column, label, width in (("key", "Attribute", 235), ("base", "Base", 82),
-                                      ("effective", "Effective", 92), ("default", "Default", 82)):
+        style = ttk.Style(self.window)
+        style.configure("Attribute.Treeview", rowheight=26)
+        self.table = ttk.Treeview(panel, style="Attribute.Treeview", columns=("base", "effective", "default"),
+                                  show=("tree", "headings"), selectmode="browse", height=10)
+        self.table.heading("#0", text="Attribute")
+        self.table.column("#0", width=275, minwidth=180, anchor="w", stretch=True)
+        for column, label, width in (("base", "Base", 86), ("effective", "Effective", 94), ("default", "Default", 86)):
             self.table.heading(column, text=label)
-            self.table.column(column, width=width, minwidth=50, anchor="w" if column == "key" else "e")
+            self.table.column(column, width=width, minwidth=55, anchor="e")
+        self.table.tag_configure("alternate", background=ROW_ALT)
         self.table.grid(row=table_row, column=0, sticky="nsew")
         bar = ttk.Scrollbar(panel, command=self.table.yview)
         bar.grid(row=table_row, column=1, sticky="ns")
@@ -429,7 +500,8 @@ class AttributeWindow:
         self.controls()
         if self.player is None:
             options = {"attribute": row.key, **({"reset": True} if reset else {"value": value})}
-            task = self.io.submit(manage_online_players, self.connection, "attribute", options)
+            target_ids = tuple(p.uuid for p in self.targets) if self.targets else None
+            task = self.io.submit(manage_online_players, self.connection, "attribute", options, target_ids)
             when_finished(self.window, task, self.finish_bulk)
             return
 
@@ -454,17 +526,45 @@ class AttributeWindow:
             selection = self.table.selection()
             self.table.delete(*self.table.get_children())
             self.rows = {row.key: row for row in rows}
-            for row in rows:
-                self.table.insert("", "end", iid=row.key, values=(row.key, f"{row.base:.12g}",
-                                  f"{row.effective:.12g}", f"{row.default:.12g}"))
+            for idx, row in enumerate(rows):
+                self.table.insert("", "end", iid=row.key, text=row.key,
+                                  values=(f"{row.base:.12g}", f"{row.effective:.12g}", f"{row.default:.12g}"),
+                                  tags=("alternate",) if idx % 2 else ())
             if selection and selection[0] in self.rows:
                 self.table.selection_set(selection[0])
                 self.table.see(selection[0])
             self.status.set(f"{len(rows):,} attributes available")
             self.select()
+            self._load_icons(rows)
         except (BridgeError, SSHError) as error:
             self.status.set(str(error))
             self.controls()
+
+    def _load_icons(self, rows: tuple[PlayerAttribute, ...]) -> None:
+        item_ids = tuple(dict.fromkeys(attribute_icon_item(row.key) for row in rows))
+        if item_ids:
+            task = self.io.submit(self.artwork.load, item_ids)
+            when_finished(self.window, task, lambda done: self._apply_icons(rows, done))
+
+    def _apply_icons(self, rows: tuple[PlayerAttribute, ...], task: Future[dict[str, Image.Image | None]]) -> None:
+        if not self.window.winfo_exists():
+            return
+        try:
+            images = task.result()
+        except Exception:
+            return
+        for row in rows:
+            if not self.table.exists(row.key):
+                continue
+            item_id = attribute_icon_item(row.key)
+            pil_img = images.get(item_id)
+            if pil_img is None:
+                continue
+            if item_id not in self.attr_photos:
+                self.attr_photos[item_id] = ImageTk.PhotoImage(
+                    pil_img.resize((20, 20), Image.Resampling.NEAREST), master=self.window
+                )
+            self.table.item(row.key, image=self.attr_photos[item_id])
 
     def close(self) -> None:
         self.window.destroy()
