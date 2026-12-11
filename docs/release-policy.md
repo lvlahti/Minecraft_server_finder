@@ -1,10 +1,11 @@
 # Release policy
 
-Classic, Modern, Android, and Bridge have independent release tracks. Classic remains supported alongside Modern.
+Each edition has its own automatic update track. The All Editions release uses `bundle-v*` and collects builds for manual download.
 
 | Product | Tags | Update artifact |
 | --- | --- | --- |
 | Classic Desktop | `classic-v1.*` | `Minecraft-Server-Finder-Classic.exe` |
+| Minecraft Theme Desktop | `minecraft-theme-v1.*` | `Minecraft-Server-Finder-Minecraft-Theme.exe` |
 | Modern Desktop | `modern-v2.*` | `Minecraft-Server-Finder-Modern.exe` |
 | Android | `android-v*` | `Minecraft-Server-Finder-Android.apk` |
 | Bridge | `bridge-v*` | `Minecraft-Finder-Bridge-Paper-26.3.jar` for the currently supported server line |

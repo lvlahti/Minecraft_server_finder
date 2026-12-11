@@ -1,28 +1,27 @@
 # Minecraft Server Finder
 
-Find Minecraft servers in an inclusive IPv4 range from a single Windows 98-style desktop window. The results show each server’s address, edition, version, player count, status response time, and message of the day.
+Find Minecraft servers and manage authorized servers from a desktop app. The default branch contains the Minecraft-themed edition. Results show the server address, edition, version, player count, response time, and message of the day.
 
 ## Download and run
 
-Classic is the supported Windows 98-style edition. Android and Bridge have independent versions. The Modern 2.x track is reserved for a separate Windows frontend.
+Download each edition from the [All Editions release](https://github.com/lvlahti/Minecraft_server_finder/releases/latest). The source branches are listed below.
 
-| Platform | Download |
+| Edition | Source branch |
 | --- | --- |
-| Classic 1.26.0 · Windows 10 or 11 x64 | [Classic release bundle](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/classic-v1.26.0) |
-| Android 1.21.0 · Android 7.0+ (ARM64 or x86-64) | [Android release](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/android-v1.21.0) |
-| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.19.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
-| TimeLimit 1.4.1 | [TimeLimit releases](https://github.com/lvlahti/lvl_timelimit/releases/tag/v1.4.1) |
-| PlayerStatus 0.1.0-finder.4 | [PlayerStatus release](https://github.com/lvlahti/lvl_PlayerStatus/releases/tag/v0.1.0-finder.4) |
+| Minecraft Theme | [main](https://github.com/lvlahti/Minecraft_server_finder/tree/main) |
+| Classic (Windows 98) | [windows98-theme](https://github.com/lvlahti/Minecraft_server_finder/tree/windows98-theme) |
+| Modern (Qt preview) | [modern](https://github.com/lvlahti/Minecraft_server_finder/tree/modern) |
+| Android | [apk](https://github.com/lvlahti/Minecraft_server_finder/tree/apk) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
-The Classic bundle includes the compatible server plugins, release notes, a compatibility manifest, and SHA-256 sums. The Windows executables are unsigned and may trigger SmartScreen warnings. [Release policy](docs/release-policy.md)
+The All Editions release includes Finder Bridge, release notes, a compatibility manifest, and SHA-256 sums. Optional integrations are distributed through their own GitHub releases. The Windows executables are unsigned and may trigger SmartScreen warnings. [TimeLimit](https://github.com/lvlahti/lvl_timelimit/releases) · [PlayerStatus](https://github.com/lvlahti/lvl_PlayerStatus/releases) · [Release policy](docs/release-policy.md)
 
 ### Update the Windows app
 
-Install the first update-capable EXE, v1.15.0-preview.1, from GitHub Releases. Open **Automatic Update** from the startup window or Operator Panel, or choose **Help → Automatic Update** in the finder. When an update is available, save any scan you want to keep and click **Update and Restart**. The app checks the download against GitHub's SHA-256, replaces the portable EXE in its current folder, and opens again. Saved settings and profiles live in the app data folder.
+Open **Automatic Update** from the startup window or Operator Panel, or choose **Help → Automatic Update** in the finder. When an update is available, save any scan you want to keep and click **Update and Restart**. The app checks the download against GitHub's SHA-256, replaces the portable EXE in its current folder, and opens again. Saved settings and profiles live in the app data folder.
 
-Preview builds can receive newer previews and stable releases. Stable builds receive stable releases. Classic uses `classic-v1.X.Y` and Android uses `android-vX.Y.Z`. The unprefixed compatibility release offers matching binaries under the filenames recognized by earlier Windows and Android updaters. If Windows blocks writes in the EXE folder, use the Classic download above. Install the matching Bridge manually on the server. [Legacy updater migration](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.26.0)
+Minecraft Theme uses `minecraft-theme-vX.Y.Z`. Classic, Modern, and Android use their own update tags. The unprefixed compatibility release is for older Classic and Android updaters. If Windows blocks writes to the EXE, download the matching edition from the All Editions release. Install a matching Bridge on the server separately. [Legacy updater migration](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.26.0)
 
 On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
 
