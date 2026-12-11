@@ -144,7 +144,8 @@ class ServerProfileCard:
         self.icon = ttk.Label(self.frame, anchor="center", text="—", width=8)
         self.icon.grid(row=0, column=0, rowspan=2, sticky="ns", padx=(0, 6))
         self.motd = tk.Text(self.frame, width=31, height=2, wrap="word", borderwidth=0,
-                            background="#252525", foreground="white", padx=4, pady=2, state="disabled")
+                            highlightthickness=1, highlightbackground="#555555",
+                            background="#0E0E0E", foreground="white", padx=4, pady=2, state="disabled")
         self.motd.grid(row=0, column=1, columnspan=2, sticky="ew")
         self.status = ttk.Label(self.frame, text="Disconnected")
         self.status.grid(row=1, column=1, sticky="w")

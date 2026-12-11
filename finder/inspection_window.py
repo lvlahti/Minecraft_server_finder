@@ -9,6 +9,7 @@ from tkinter import simpledialog, ttk
 from .inspection import check_java_query, check_status
 from .minecraft_window import when_finished
 from .models import PlayerList, ServerStatus
+from .theme import FACE, ROW_ALT
 
 
 class PlayersDialog:
@@ -20,6 +21,7 @@ class PlayersDialog:
         self.busy = False
 
         self.window = tk.Toplevel(parent)
+        self.window.configure(background=FACE)
         self.window.title("Online Players")
         self.window.transient(parent)
         self.window.minsize(468, 308)
@@ -52,7 +54,7 @@ class PlayersDialog:
         scrollbar = ttk.Scrollbar(frame, command=self.table.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         self.table.configure(yscrollcommand=scrollbar.set)
-        self.table.tag_configure("alternate", background="#f1f5f5")
+        self.table.tag_configure("alternate", background=ROW_ALT)
 
         controls = ttk.Frame(panel)
         controls.grid(row=4, column=0, sticky="ew", pady=(8, 0))

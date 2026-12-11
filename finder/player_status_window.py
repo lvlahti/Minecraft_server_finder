@@ -12,6 +12,7 @@ from .operator_bridge import BridgeError
 from .operator_ssh import SSHError
 from .operator_world import add_scrollbars
 from .player_status_admin import PlayerStatusDirectory
+from .theme import ROW_BG
 from .player_status import (
     CATEGORIES, HISTORY_LABELS, PERIODS, STATUS_LABELS, category_view, coordinates,
     display_counter, fetch_status, live_view, minecraft_items, skin_images, ui_time,
@@ -109,7 +110,7 @@ class PlayerStatusPanel(ttk.Frame):
         self.table.grid(row=0, column=0, sticky="nsew")
         self.table.bind("<<TreeviewSelect>>", lambda _event: self.navigation())
         add_scrollbars(self.results, self.table, 0, horizontal=True)
-        self.chart = tk.Canvas(self.results, background="#f5f7f7", height=160)
+        self.chart = tk.Canvas(self.results, background=ROW_BG, highlightthickness=1, highlightbackground="#555555", height=160)
 
         toolbar = ttk.Frame(self)
         toolbar.grid(row=5, column=0, sticky="ew")
@@ -449,16 +450,16 @@ class PlayerStatusPanel(ttk.Frame):
         height = self.chart.winfo_height()
         maximum = max((row.get("playtime_ms", 0) for row in series), default=0) or 1
         step = max(1, (width - 30) / len(series))
-        self.chart.create_text(8, 8, anchor="nw", text="Active time (blue) and AFK time (gray)")
+        self.chart.create_text(8, 8, anchor="nw", text="Active time (blue) and AFK time (gray)", fill="#E0E0E0")
         for index, row in enumerate(series):
             x = 15 + step * index
             base = height - 23
             active = min(maximum, row.get("active_ms", 0)) * (height - 53) / maximum
             afk = min(maximum, row.get("afk_ms", 0)) * (height - 53) / maximum
-            self.chart.create_rectangle(x, base - active, x + max(1, step - 2), base, fill="#20426b", width=0)
-            self.chart.create_rectangle(x, base - active - afk, x + max(1, step - 2), base - active, fill="#879597", width=0)
+            self.chart.create_rectangle(x, base - active, x + max(1, step - 2), base, fill="#55AAFF", width=0)
+            self.chart.create_rectangle(x, base - active - afk, x + max(1, step - 2), base - active, fill="#7A7A7A", width=0)
             if index in (0, len(series) - 1):
-                self.chart.create_text(x, height - 17, anchor="nw" if index == 0 else "ne", text=row["date"])
+                self.chart.create_text(x, height - 17, anchor="nw" if index == 0 else "ne", text=row["date"], fill="#E0E0E0")
 
     def navigation(self):
         view = self.view.get()

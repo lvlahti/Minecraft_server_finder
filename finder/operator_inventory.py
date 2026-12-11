@@ -16,12 +16,27 @@ from .operator_bridge import (
     clear_inventory, fetch_inventory, fetch_offline_inventory, move_inventory, trash_inventory,
 )
 from .operator_ssh import SSHError
+from .theme import (
+    FACE,
+    INV_BG,
+    INV_BORDER_DARK,
+    INV_BORDER_LIGHT,
+    INV_SILHOUETTE,
+    INV_SLOT_BG,
+    INV_SLOT_LIGHT,
+    INV_SLOT_SHADOW,
+    INV_TEXT,
+    TEXT,
+    TOOLTIP_BG,
+    TOOLTIP_BORDER,
+    resolve_font_family,
+)
 
 CELL = 44
 GAP = 4
 STEP = CELL + GAP
 POLL_MS = 1000
-TRASH_BOUNDS = (8, 238, 175, 270)
+TRASH_BOUNDS = (16, 250, 186, 286)
 
 
 class InventoryWindow:
@@ -52,22 +67,35 @@ class InventoryWindow:
         self.generation = 0
 
         self.window = tk.Toplevel(parent)
+        self.window.configure(background=FACE)
         name = player.name or player.uuid
         self.window.title(f"Inventory — {name}")
         self.window.transient(parent)
         self.window.resizable(False, False)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.bind("<Escape>", lambda _event: self.close())
+        self.font_family = resolve_font_family(self.window)
         self.detail = tk.StringVar(self.window)
         self.status = tk.StringVar(self.window, value="Reading inventory…")
         panel = ttk.Frame(self.window, padding=10)
         panel.pack(fill="both", expand=True)
         ttk.Label(panel, text=name, style="Section.TLabel").pack(anchor="w")
-        self.canvas = tk.Canvas(panel, width=566, height=278 if self.trash else 260,
-                                background="#c8cdce", highlightthickness=0)
-        self.canvas.pack(pady=(6, 2))
-        ttk.Label(panel, textvariable=self.detail, wraplength=545, width=70).pack(fill="x")
-        ttk.Label(panel, textvariable=self.status, wraplength=545, width=70).pack(fill="x", pady=(3, 0))
+        canvas_h = 304 if self.trash else 264
+        self.canvas = tk.Canvas(panel, width=588, height=canvas_h,
+                                background=FACE, highlightthickness=0)
+        self.canvas.pack(pady=(6, 4))
+        tooltip_outer = tk.Frame(panel, background=TOOLTIP_BG, padx=2, pady=2)
+        tooltip_outer.pack(fill="x", pady=(0, 3))
+        tooltip_border = tk.Frame(tooltip_outer, background=TOOLTIP_BORDER, padx=2, pady=2)
+        tooltip_border.pack(fill="both", expand=True)
+        tooltip_inner = tk.Frame(tooltip_border, background=TOOLTIP_BG, padx=8, pady=4)
+        tooltip_inner.pack(fill="both", expand=True)
+        tk.Label(
+            tooltip_inner, textvariable=self.detail, anchor="w", justify="left",
+            background=TOOLTIP_BG, foreground=TEXT, font=(self.font_family, 9),
+            wraplength=545,
+        ).pack(fill="x")
+        ttk.Label(panel, textvariable=self.status, wraplength=565, width=70).pack(fill="x", pady=(3, 0))
         controls = ttk.Frame(panel)
         controls.pack(fill="x", pady=(8, 0))
         ttk.Button(controls, text="Item Icons…", command=self.choose_icons).pack(side="left")
@@ -80,32 +108,88 @@ class InventoryWindow:
         ttk.Button(controls, text="Close", command=self.close).pack(side="right")
         self.build_cells()
         self.canvas.bind("<Motion>", self.hover)
-        self.canvas.bind("<Leave>", lambda _event: self.detail.set(""))
+        self.canvas.bind("<Leave>", self.leave_canvas)
         self.canvas.bind("<ButtonPress-1>", self.begin_drag)
         self.canvas.bind("<B1-Motion>", self.drag_item)
         self.canvas.bind("<ButtonRelease-1>", self.drop)
         self.poll()
 
+    def draw_equipment_silhouette(self, slot_index: int, x: int, y: int) -> None:
+        """Draw a classic vanilla Minecraft empty-slot pixel silhouette underneath items."""
+        cx = x + CELL // 2
+        cy = y + CELL // 2
+        s = INV_SILHOUETTE
+        if slot_index == 39:  # Helmet
+            self.canvas.create_rectangle(cx - 11, cy - 9, cx + 11, cy + 5, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 7, cy - 12, cx + 7, cy - 9, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 5, cy - 1, cx + 5, cy + 7, fill=INV_SLOT_BG, outline="")
+        elif slot_index == 38:  # Chestplate
+            self.canvas.create_rectangle(cx - 13, cy - 10, cx + 13, cy - 2, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 8, cy - 10, cx + 8, cy + 11, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 4, cy - 10, cx + 4, cy - 6, fill=INV_SLOT_BG, outline="")
+        elif slot_index == 37:  # Leggings
+            self.canvas.create_rectangle(cx - 9, cy - 11, cx + 9, cy - 3, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 9, cy - 4, cx - 2, cy + 11, fill=s, outline="")
+            self.canvas.create_rectangle(cx + 2, cy - 4, cx + 9, cy + 11, fill=s, outline="")
+        elif slot_index == 36:  # Boots
+            self.canvas.create_rectangle(cx - 10, cy - 5, cx - 2, cy + 10, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 12, cy + 4, cx - 2, cy + 10, fill=s, outline="")
+            self.canvas.create_rectangle(cx + 2, cy - 5, cx + 10, cy + 10, fill=s, outline="")
+            self.canvas.create_rectangle(cx + 2, cy + 4, cx + 12, cy + 10, fill=s, outline="")
+        elif slot_index == 40:  # Shield / Off-hand
+            self.canvas.create_rectangle(cx - 9, cy - 12, cx + 9, cy + 5, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 6, cy + 5, cx + 6, cy + 9, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 3, cy + 9, cx + 3, cy + 12, fill=s, outline="")
+            self.canvas.create_rectangle(cx - 5, cy - 7, cx + 5, cy + 2, fill=INV_SLOT_BG, outline="")
+
     def build_cells(self) -> None:
-        for label, x, y in (("Inventory", 8, 5), ("Hotbar", 8, 166), ("Equipment", 464, 5)):
-            self.canvas.create_text(x, y, text=label, anchor="nw", fill="#183967")
+        w = int(self.canvas["width"])
+        h = int(self.canvas["height"])
+        # Classic vanilla Minecraft #C6C6C6 container panel with pixel-beveled border
+        self.canvas.create_rectangle(0, 0, w - 1, h - 1, fill="#000000", outline="#000000")
+        self.canvas.create_rectangle(2, 2, w - 3, h - 3, fill=INV_BG, outline="")
+        # Outer white top/left bevel and dark gray bottom/right bevel
+        for i in range(2, 6):
+            self.canvas.create_line(2, i, w - 3 - (i - 2), i, fill=INV_BORDER_LIGHT)
+            self.canvas.create_line(i, 2, i, h - 3 - (i - 2), fill=INV_BORDER_LIGHT)
+            self.canvas.create_line(2 + (i - 2), h - 1 - i, w - 3, h - 1 - i, fill=INV_BORDER_DARK)
+            self.canvas.create_line(w - 1 - i, 2 + (i - 2), w - 1 - i, h - 3, fill=INV_BORDER_DARK)
+
+        label_font = (self.font_family, 9)
+        for label, x, y in (("Inventory", 16, 11), ("Hotbar", 16, 174), ("Equipment", 472, 11)):
+            self.canvas.create_text(x, y, text=label, anchor="nw", fill=INV_TEXT, font=label_font)
         for index in range(36):
-            self.cells[index] = (8 + index % 9 * STEP, 184 if index < 9 else 22 + (index // 9 - 1) * STEP)
+            self.cells[index] = (16 + index % 9 * STEP, 194 if index < 9 else 30 + (index // 9 - 1) * STEP)
         for row, (index, label) in enumerate(((39, "Head"), (38, "Chest"), (37, "Legs"), (36, "Feet"), (40, "Off hand"))):
-            x, y = 464, 22 + row * STEP
+            x, y = 472, 30 + row * STEP
             self.cells[index] = (x, y)
-            self.canvas.create_text(x + CELL + 5, y + CELL // 2, text=label, anchor="w", fill="#17252a")
-        for x, y in self.cells.values():
-            self.canvas.create_rectangle(x, y, x + CELL, y + CELL, fill="#e0e5e6", outline="#7c8689")
-            self.canvas.create_line(x + 1, y + CELL - 1, x + CELL - 1, y + CELL - 1, x + CELL - 1, y + 1, fill="white")
+            self.canvas.create_text(x + CELL + 7, y + CELL // 2, text=label, anchor="w", fill=INV_TEXT, font=(self.font_family, 8))
+        for index, (x, y) in self.cells.items():
+            # Authentic Minecraft 3D recessed slot: #8B8B8B interior, #373737 top/left, #FFFFFF bottom/right
+            self.canvas.create_rectangle(x, y, x + CELL, y + CELL, fill=INV_SLOT_BG, outline="")
+            self.canvas.create_line(x, y, x + CELL - 1, y, fill=INV_SLOT_SHADOW, width=2)
+            self.canvas.create_line(x, y, x, y + CELL - 1, fill=INV_SLOT_SHADOW, width=2)
+            self.canvas.create_line(x + 2, y + CELL - 1, x + CELL, y + CELL - 1, fill=INV_SLOT_LIGHT, width=2)
+            self.canvas.create_line(x + CELL - 1, y + 2, x + CELL - 1, y + CELL, fill=INV_SLOT_LIGHT, width=2)
+            # Neutral corner pixels matching vanilla slots
+            self.canvas.create_rectangle(x + CELL - 2, y, x + CELL, y + 2, fill=INV_SLOT_BG, outline="")
+            self.canvas.create_rectangle(x, y + CELL - 2, x + 2, y + CELL, fill=INV_SLOT_BG, outline="")
+            if index >= 36:
+                self.draw_equipment_silhouette(index, x, y)
         if self.trash:
             left, top, right, bottom = TRASH_BOUNDS
-            self.canvas.create_rectangle(left, top, right, bottom, fill="#e2dada", outline="#7c6464", tags="trash")
-            self.canvas.create_rectangle(left + 10, top + 11, left + 21, top + 23, outline="#752d2d")
-            self.canvas.create_line(left + 8, top + 9, left + 23, top + 9, fill="#752d2d", width=2)
-            self.canvas.create_line(left + 14, top + 6, left + 18, top + 6, fill="#752d2d", width=2)
-            self.canvas.create_text(left + 30, (top + bottom) // 2, text="Trash · Delete stack",
-                                    anchor="w", fill="#752d2d")
+            self.canvas.create_rectangle(left, top, right, bottom, fill="#8B7272", outline=INV_SLOT_SHADOW, width=2, tags="trash")
+            self.canvas.create_line(left + 2, bottom - 1, right, bottom - 1, fill=INV_SLOT_LIGHT, width=2)
+            self.canvas.create_line(right - 1, top + 2, right - 1, bottom, fill=INV_SLOT_LIGHT, width=2)
+            self.canvas.create_rectangle(left + 11, top + 12, left + 22, top + 24, outline="#AA0000", width=2)
+            self.canvas.create_line(left + 9, top + 10, left + 24, top + 10, fill="#AA0000", width=2)
+            self.canvas.create_line(left + 15, top + 7, left + 19, top + 7, fill="#AA0000", width=2)
+            self.canvas.create_text(left + 32, (top + bottom) // 2, text="Trash · Delete",
+                                    anchor="w", fill="#3F1414", font=(self.font_family, 8, "bold"))
+
+    def leave_canvas(self, _event: tk.Event) -> None:
+        self.canvas.delete("hover")
+        self.detail.set("")
 
     def hit_trash(self, x: int, y: int) -> bool:
         left, top, right, bottom = TRASH_BOUNDS
@@ -116,10 +200,19 @@ class InventoryWindow:
                      if left <= x < left + CELL and top <= y < top + CELL), None)
 
     def hover(self, event: tk.Event) -> None:
+        self.canvas.delete("hover")
         if self.hit_trash(event.x, event.y):
+            left, top, right, bottom = TRASH_BOUNDS
+            self.canvas.create_rectangle(left + 2, top + 2, right - 2, bottom - 2,
+                                         outline="#FF5555", width=2, tags="hover")
             self.detail.set("Drop a stack here to permanently delete it.")
             return
-        slot = self.slots.get(self.hit(event.x, event.y))
+        index = self.hit(event.x, event.y)
+        if index is not None:
+            left, top = self.cells[index]
+            self.canvas.create_rectangle(left + 2, top + 2, left + CELL - 2, top + CELL - 2,
+                                         outline="#FFFFFF", width=2, tags="hover")
+        slot = self.slots.get(index)
         if slot is None:
             self.detail.set("")
             return
@@ -128,16 +221,23 @@ class InventoryWindow:
 
     def paint(self) -> None:
         self.canvas.delete("items")
+        count_font = (self.font_family, 9, "bold")
         for index, slot in self.slots.items():
             left, top = self.cells[index]
             image = self.icons.get(slot.item)
             if image is not None:
                 self.canvas.create_image(left + CELL // 2, top + CELL // 2, image=image, tags="items")
             else:
-                self.canvas.create_text(left + CELL // 2, top + CELL // 2, text="?", fill="#40565a", tags="items")
+                self.canvas.create_text(left + CELL // 2 + 1, top + CELL // 2 + 1, text="?",
+                                        fill="#3F3F3F", font=count_font, tags="items")
+                self.canvas.create_text(left + CELL // 2, top + CELL // 2, text="?",
+                                        fill="#FFFFFF", font=count_font, tags="items")
             if slot.amount > 1:
+                self.canvas.create_text(left + CELL - 3, top + CELL - 2, text=str(slot.amount),
+                                        anchor="se", fill="#3F3F3F", font=count_font, tags="items")
                 self.canvas.create_text(left + CELL - 4, top + CELL - 3, text=str(slot.amount),
-                                        anchor="se", fill="#17252a", tags="items")
+                                        anchor="se", fill="#FFFFFF", font=count_font, tags="items")
+        self.canvas.tag_raise("hover")
         self.load_icons()
 
     def choose_icons(self) -> None:
@@ -236,7 +336,7 @@ class InventoryWindow:
             return
         self.canvas.delete("drag")
         if self.trash:
-            self.canvas.itemconfigure("trash", fill="#e8bcbc" if self.hit_trash(event.x, event.y) else "#e2dada")
+            self.canvas.itemconfigure("trash", fill="#B83B3B" if self.hit_trash(event.x, event.y) else "#8B7272")
         index, revision = self.drag
         if self.snapshot is not None and self.snapshot.revision == revision and index in self.slots:
             icon = self.icons.get(self.slots[index].item)
@@ -244,12 +344,12 @@ class InventoryWindow:
                 self.canvas.create_image(event.x, event.y, image=icon, tags="drag")
             else:
                 self.canvas.create_rectangle(event.x - 14, event.y - 14, event.x + 14, event.y + 14,
-                                             outline="#183967", width=2, tags="drag")
+                                             outline="#FFFF55", width=2, tags="drag")
 
     def drop(self, event: tk.Event) -> None:
         self.canvas.delete("drag")
         if self.trash:
-            self.canvas.itemconfigure("trash", fill="#e2dada")
+            self.canvas.itemconfigure("trash", fill="#8B7272")
         drag, self.drag = self.drag, None
         trash = self.hit_trash(event.x, event.y)
         target = self.hit(event.x, event.y)

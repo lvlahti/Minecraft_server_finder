@@ -9,6 +9,7 @@ from tkinter import messagebox, ttk
 from .minecraft_window import when_finished
 from .models import Endpoint, bounded_int
 from .monitoring import AlertSettings, DEFAULT_INTERVAL, HISTORY_PAGE_SIZE, Check, Downtime, Monitor, Summary
+from .theme import FACE, GOLD, ROW_ALT, ROW_BG, TEXT, TEXT_MUTED, resolve_font_family
 
 
 def display_time(value: float | None) -> str:
@@ -25,10 +26,17 @@ def show_alert(parent: tk.Tk, messages: tuple[str, ...]) -> tk.Toplevel:
     window.withdraw()
     window.overrideredirect(True)
     window.attributes("-topmost", True)
-    panel = ttk.Frame(window, padding=10, relief="raised", borderwidth=2)
+    window.configure(background="#000000")
+    outer = tk.Frame(window, background="#000000", padx=2, pady=2)
+    outer.pack(fill="both", expand=True)
+    border = tk.Frame(outer, background="#555555", padx=2, pady=2)
+    border.pack(fill="both", expand=True)
+    panel = tk.Frame(border, background="#212121", padx=10, pady=8)
     panel.pack(fill="both", expand=True)
+    font_family = resolve_font_family(parent)
     ttk.Button(panel, text="Close", command=window.destroy).pack(side="right", padx=(8, 0), anchor="n")
-    ttk.Label(panel, text="\n".join(messages), wraplength=355).pack(side="left")
+    tk.Label(panel, text="\n".join(messages), wraplength=355, justify="left", anchor="w",
+             background="#212121", foreground=GOLD, font=(font_family, 9)).pack(side="left")
     window.update_idletasks()
     x = max(0, window.winfo_screenwidth() - window.winfo_reqwidth() - 18)
     y = max(0, window.winfo_screenheight() - window.winfo_reqheight() - 62)
@@ -40,7 +48,7 @@ def show_alert(parent: tk.Tk, messages: tuple[str, ...]) -> tk.Toplevel:
 
 class HistoryChart(tk.Canvas):
     def __init__(self, parent: ttk.LabelFrame, field: str, color: str) -> None:
-        super().__init__(parent, background="white", highlightthickness=0, height=104)
+        super().__init__(parent, background=ROW_BG, highlightthickness=1, highlightbackground="#555555", height=104)
         self.field, self.color = field, color
         self.samples: tuple[Check, ...] = ()
         self.bind("<Configure>", self.draw)
@@ -57,7 +65,7 @@ class HistoryChart(tk.Canvas):
         points = [(check, getattr(check, self.field)) for check in reversed(self.samples)]
         values = [value for _, value in points if value is not None]
         if not values:
-            self.create_text(width // 2, height // 2, text="No reported values", fill="#49585e")
+            self.create_text(width // 2, height // 2, text="No reported values", fill=TEXT_MUTED)
             return
         top, bottom, left, right = 10, height - 23, 45, width - 12
         timestamps = [check.checked for check, _ in points]
@@ -66,13 +74,13 @@ class HistoryChart(tk.Canvas):
         maximum = max(1, max(values))
         for value in (0, maximum):
             y = bottom - (bottom - top) * value / maximum
-            self.create_line(left, y, right, y, fill="#d2d8d9")
-            self.create_text(left - 5, y, text=str(value), anchor="e", fill="#17252a")
-        self.create_line(left, top, left, bottom, fill="#7c8689")
+            self.create_line(left, y, right, y, fill="#2C2C2C")
+            self.create_text(left - 5, y, text=str(value), anchor="e", fill="#E0E0E0")
+        self.create_line(left, top, left, bottom, fill="#6E6E6E")
         label = lambda t: datetime.fromtimestamp(t).strftime("%m-%d %H:%M:%S")
-        self.create_text(left, height - 10, text=label(start), anchor="w", fill="#17252a")
+        self.create_text(left, height - 10, text=label(start), anchor="w", fill="#E0E0E0")
         if span > 0:
-            self.create_text(right, height - 10, text=label(end), anchor="e", fill="#17252a")
+            self.create_text(right, height - 10, text=label(end), anchor="e", fill="#E0E0E0")
 
         previous = None
         for check, value in points:
@@ -103,6 +111,7 @@ class MonitorDialog:
         self.timer: str | None = None
 
         self.window = tk.Toplevel(parent)
+        self.window.configure(background=FACE)
         self.window.title("Server Monitoring")
         self.window.transient(parent)
         self.window.minsize(630, 445)
@@ -163,7 +172,7 @@ class MonitorDialog:
         chart_tab.rowconfigure((0, 1), weight=1)
         self.charts = []
         for index, (title, field, color) in enumerate((
-            ("Ping history (ms)", "ping", "#087c80"), ("Players online", "players", "#234d83"),
+            ("Ping history (ms)", "ping", "#55FFFF"), ("Players online", "players", "#55FF55"),
         )):
             box = ttk.LabelFrame(chart_tab, text=title, padding=4)
             box.grid(row=index, column=0, sticky="nsew", pady=(0, 4))
@@ -202,7 +211,7 @@ class MonitorDialog:
         scrollbar = ttk.Scrollbar(frame, command=table.yview)
         scrollbar.grid(row=0, column=1, sticky="ns")
         table.configure(yscrollcommand=scrollbar.set)
-        table.tag_configure("alternate", background="#f1f5f5")
+        table.tag_configure("alternate", background=ROW_ALT)
         return table
 
     def paging(self, parent: ttk.Frame, row: int, downtime: bool) -> tuple[ttk.Button, ttk.Button]:

@@ -37,23 +37,29 @@ from .results_window import show_filters, show_notes
 from .scanner import ScanProgress, ScanSession
 from .snapshots import LoadedScan, load_scan, save_scan
 from .storage import ScanRecord, export_csv, load_records, save_record
+from .theme import (
+    FACE,
+    LIGHT,
+    ROW_ALT,
+    ROW_BG,
+    SELECTED,
+    SHADOW,
+    TEXT,
+    apply_minecraft_theme,
+    load_minecraft_font,
+)
 from .update_window import show_updates
 from .usage import format_bytes, working_set_bytes
 
-FACE = "#c8cdce"
-LIGHT = "#f0f3f2"
-SHADOW = "#7c8689"
-TEXT = "#17252a"
-SELECTED = "#183967"
 SERVER_ROW_SIZE = 36
 RESULT_COLUMNS = (
-    ("address", "Address", 150, "w"),
-    ("edition", "Edition", 72, "w"),
+    ("address", "Address", 168, "w"),
+    ("edition", "Edition", 76, "w"),
     ("favorite", "★", 38, "center"),
-    ("saved", "In Java", 62, "center"),
-    ("version", "Version", 106, "w"),
-    ("players", "Players", 67, "e"),
-    ("ping", "Ping (ms)", 71, "e"),
+    ("saved", "In Java", 74, "center"),
+    ("version", "Version", 112, "w"),
+    ("players", "Players", 84, "e"),
+    ("ping", "Ping (ms)", 88, "e"),
     ("motd", "Server message", 218, "w"),
     ("checked", "Last Checked", 161, "w"),
 )
@@ -75,13 +81,18 @@ def toolbar_icons(root: tk.Tk) -> dict[str, tk.PhotoImage]:
     icons = {name: tk.PhotoImage(master=root, width=16, height=16) for name in ("start", "pause", "stop", "export")}
     for column in range(9):
         inset = (column + 1) // 2
-        icons["start"].put("#246441", to=(3 + column, 3 + inset, 4 + column, 13 - inset))
-    icons["pause"].put("#865310", to=(4, 3, 7, 13))
-    icons["pause"].put("#865310", to=(9, 3, 12, 13))
-    icons["stop"].put("#9c3834", to=(3, 3, 13, 13))
-    icons["export"].put(SELECTED, to=(2, 2, 14, 14))
-    icons["export"].put(LIGHT, to=(5, 3, 11, 6))
-    icons["export"].put("#bad2d6", to=(4, 9, 12, 13))
+        icons["start"].put("#006600", to=(4 + column, 4 + inset, 5 + column, 14 - inset))
+        icons["start"].put("#55FF55", to=(3 + column, 3 + inset, 4 + column, 13 - inset))
+    icons["pause"].put("#553300", to=(5, 4, 8, 14))
+    icons["pause"].put("#553300", to=(10, 4, 13, 14))
+    icons["pause"].put("#FFFF55", to=(4, 3, 7, 13))
+    icons["pause"].put("#FFFF55", to=(9, 3, 12, 13))
+    icons["stop"].put("#550000", to=(4, 4, 14, 14))
+    icons["stop"].put("#FF5555", to=(3, 3, 13, 13))
+    icons["export"].put("#003333", to=(3, 3, 15, 15))
+    icons["export"].put("#00AAAA", to=(2, 2, 14, 14))
+    icons["export"].put("#55FFFF", to=(4, 3, 12, 7))
+    icons["export"].put("#FFFFFF", to=(5, 9, 11, 13))
     return icons
 
 
@@ -127,8 +138,8 @@ class FinderWindow:
         root.title("Minecraft Server Finder")
         screen_width, screen_height = root.winfo_screenwidth(), root.winfo_screenheight()
         self.compact = screen_height < 780
-        width = min(1060, screen_width - 32)
-        height = min(680, screen_height - 98)
+        width = min(1140, screen_width - 32)
+        height = min(690, screen_height - 98)
         left = (screen_width - width) // 2
         top = (screen_height - height - 80) // 2
         root.geometry(f"{width}x{height}+{left}+{top}")
@@ -189,29 +200,7 @@ class FinderWindow:
 
     @staticmethod
     def configure_styles(root: tk.Tk, compact: bool) -> None:
-        for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
-            font.nametofont(name, root=root).configure(family="Tahoma", size=9)
-        style = ttk.Style(root)
-        style.theme_use("clam")
-        style.configure(".", background=FACE, foreground=TEXT, bordercolor=SHADOW,
-                        lightcolor=LIGHT, darkcolor=SHADOW, troughcolor=FACE)
-        style.configure("TButton", padding=(9, 3 if compact else 4), relief="raised")
-        style.configure("TEntry", fieldbackground="white", padding=1 if compact else 4)
-        style.map("TEntry", fieldbackground=[("disabled", "#e2e5e4"), ("readonly", "#f1f3f2")])
-        style.map("TButton", background=[("pressed", "#b1b9bb"), ("active", "#dce1e1")])
-        style.configure("TLabelframe", relief="groove")
-        style.configure("Section.TLabel", foreground=SELECTED, font=("Tahoma", 9, "bold"))
-        style.configure("TNotebook", tabmargins=(3, 1, 3, 0), padding=1)
-        style.configure("TNotebook.Tab", padding=(13, 5))
-        style.map("TNotebook.Tab", background=[("selected", LIGHT), ("active", "#dce1e1")])
-        style.configure("Treeview", rowheight=23, background="white", fieldbackground="white", relief="sunken")
-        style.configure("Server.Treeview", rowheight=SERVER_ROW_SIZE)
-        style.layout("Server.Treeview.Item", [
-            ("Treeitem.padding", {"sticky": "nswe", "children": [("Treeitem.image", {"side": "left", "sticky": ""})]})
-        ])
-        style.configure("Treeview.Heading", background=FACE, foreground=TEXT, padding=(4, 5), relief="raised")
-        style.map("Treeview", background=[("selected", SELECTED)], foreground=[("selected", "white")])
-        style.configure("Horizontal.TProgressbar", background="#087c80", troughcolor="white", thickness=14)
+        apply_minecraft_theme(root, compact)
 
     def create_menu(self) -> None:
         bar = tk.Menu(self.root, tearoff=False)
@@ -272,23 +261,23 @@ class FinderWindow:
         toolbar.pack(fill="x")
         self.icons = toolbar_icons(self.root)
         self.start_button = ttk.Button(toolbar, text="Start", image=self.icons["start"], compound="left",
-                                       width=7, command=self.start)
+                                       command=self.start)
         self.pause_button = ttk.Button(toolbar, text="Pause", image=self.icons["pause"], compound="left",
-                                       width=7, command=self.pause)
+                                       command=self.pause)
         self.stop_button = ttk.Button(toolbar, text="Stop", image=self.icons["stop"], compound="left",
-                                      width=7, command=self.stop)
+                                      command=self.stop)
         self.refresh_button = ttk.Button(toolbar, text="Refresh Servers", command=self.refresh)
         self.export_button = ttk.Button(toolbar, text="Export CSV", image=self.icons["export"], compound="left",
                                         command=self.export)
         self.add_button = ttk.Button(toolbar, text="Add to Minecraft…", command=self.add_to_minecraft)
-        self.start_button.pack(side="left", padx=(0, 5))
-        self.pause_button.pack(side="left", padx=(0, 5))
+        self.start_button.pack(side="left", padx=(0, 4))
+        self.pause_button.pack(side="left", padx=(0, 4))
         self.stop_button.pack(side="left")
-        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=7, pady=2)
-        self.refresh_button.pack(side="left", padx=(0, 5))
-        self.export_button.pack(side="left", padx=(0, 5))
+        ttk.Separator(toolbar, orient="vertical").pack(side="left", fill="y", padx=6, pady=2)
+        self.refresh_button.pack(side="left", padx=(0, 4))
+        self.export_button.pack(side="left", padx=(0, 4))
         self.add_button.pack(side="left")
-        ttk.Button(toolbar, text="Saved Servers…", command=self.open_saved_servers).pack(side="right")
+        ttk.Button(toolbar, text="Saved Servers…", command=self.open_saved_servers).pack(side="right", padx=(6, 0))
 
     def create_status_bar(self) -> None:
         bar = ttk.Frame(self.root, padding=(4, 3, 4, 4), relief="ridge", borderwidth=2)
@@ -298,14 +287,14 @@ class FinderWindow:
             (self.status_text, 12), (self.progress_text, 24), (self.servers_text, 13), (self.elapsed_text, 8),
             (self.ram_text, 13), (self.traffic_text, 19),
         )):
-            ttk.Label(bar, textvariable=variable, width=width, padding=(8, 3), relief="sunken").grid(
+            ttk.Label(bar, textvariable=variable, width=width, padding=(8, 3), style="Status.TLabel").grid(
                 row=0, column=index, sticky="ew", padx=2
             )
 
     def create_settings(self, parent: ttk.Frame) -> None:
         gap = 2 if self.compact else 12
         row_gap = 1 if self.compact else 3
-        box = ttk.LabelFrame(parent, text="Scan settings", padding=6 if self.compact else 12, width=219)
+        box = ttk.LabelFrame(parent, text="Scan settings", padding=6 if self.compact else 12, width=232)
         box.grid(row=0, column=0, sticky="ns", padx=(0, 10))
         box.grid_columnconfigure(0, weight=1)
         ttk.Label(box, text="IPv4 range", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w")
@@ -374,7 +363,7 @@ class FinderWindow:
         detail = ttk.Frame(self.results_tab)
         detail.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         detail.columnconfigure(2, weight=1)
-        self.empty_preview = ImageTk.PhotoImage(Image.new("RGBA", (64, 64), FACE), master=self.root)
+        self.empty_preview = ImageTk.PhotoImage(Image.new("RGBA", (64, 64), ROW_BG), master=self.root)
         self.server_preview = ttk.Label(detail, image=self.empty_preview, relief="sunken")
         self.server_preview.grid(row=0, column=0, padx=(0, 8), sticky="w")
         ttk.Label(detail, text="Message", padding=(0, 0, 8, 0)).grid(row=0, column=1, sticky="w")
@@ -412,7 +401,7 @@ class FinderWindow:
         table.grid(row=0, column=0, sticky="nsew")
         if icons:
             table.heading("#0", text="Icon", anchor="center")
-            table.column("#0", width=SERVER_ROW_SIZE, minwidth=SERVER_ROW_SIZE, stretch=False, anchor="center")
+            table.column("#0", width=52, minwidth=52, stretch=False, anchor="center")
         for name, label, width, anchor in columns:
             table.heading(name, text=label, anchor="w")
             table.column(name, width=width, minwidth=width if name not in stretch else 82,
@@ -422,7 +411,7 @@ class FinderWindow:
         vertical.grid(row=0, column=1, sticky="ns")
         horizontal.grid(row=1, column=0, sticky="ew")
         table.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        table.tag_configure("alternate", background="#f1f5f5")
+        table.tag_configure("alternate", background=ROW_ALT)
         return table
 
     def create_log(self, parent: ttk.Frame) -> None:
@@ -432,7 +421,8 @@ class FinderWindow:
         frame = ttk.Frame(box)
         frame.pack(fill="x")
         self.log = tk.Text(frame, height=1 if self.compact else 4, wrap="word", state="disabled", relief="sunken", borderwidth=2,
-                           background="#f7f8f7", foreground=TEXT, font=("Consolas", 9), padx=5, pady=3)
+                           background=ROW_BG, foreground="#E0E0E0", insertbackground=TEXT, selectbackground=SELECTED,
+                           font=(load_minecraft_font(), 8 if self.compact else 9), padx=5, pady=3)
         self.log.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(frame, orient="vertical", command=self.log.yview)
         scroll.pack(side="right", fill="y")

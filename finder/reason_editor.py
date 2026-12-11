@@ -12,9 +12,10 @@ class ReasonEditor:
         self.limit = limit
         ttk.Label(parent, text=title).pack(anchor="w")
         self.entry = tk.Text(parent, width=48, height=4, wrap="word", relief="sunken", borderwidth=2,
-                             highlightthickness=0, padx=6, pady=5, undo=True, exportselection=False,
-                             background="#252525", foreground="#ffffff", insertbackground="#ffffff",
-                             selectbackground="#245995", selectforeground="", font="TkDefaultFont")
+                             highlightthickness=1, highlightbackground="#A0A0A0", padx=6, pady=5, undo=True,
+                             exportselection=False, background="#000000", foreground="#ffffff",
+                             insertbackground="#ffffff", selectbackground="#2B3E66", selectforeground="",
+                             font="TkDefaultFont")
         self.entry.pack(fill="x")
         self.tags: dict[str, str] = {}
         self.fonts: dict[str, font.Font] = {}

@@ -54,6 +54,7 @@ from .operator_tools import (
 )
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
+from .theme import FACE, ROW_ALT
 from .update_window import show_updates
 
 PAGE_SIZE = 40
@@ -76,6 +77,7 @@ class OperatorDialog:
     def __init__(self, parent: tk.Tk, trust_file: Path, ssh_defaults: SSHLogin, *, standalone: bool = False,
                  game_directory: Path | None = None) -> None:
         self.window = parent if standalone else tk.Toplevel(parent)
+        self.window.configure(background=FACE)
         self.window.title(f"Operator Panel — {__version__}")
         if not standalone:
             self.window.transient(parent)
@@ -210,15 +212,15 @@ class OperatorDialog:
         self.table = ttk.Treeview(frame, style="Operator.Treeview", columns=columns,
                                   show=("tree", "headings"), selectmode="browse", height=9)
         for column, title, width, stretch in (
-            ("#0", "Avatar", 60, False), ("name", "Player", 130, True),
-            ("uuid", "UUID", 242, True), ("ping", "Ping (ms)", 70, False),
-            ("mode", "Game Mode", 90, False),
+            ("#0", "Avatar", 70, False), ("name", "Player", 130, True),
+            ("uuid", "UUID", 242, True), ("ping", "Ping (ms)", 92, False),
+            ("mode", "Game Mode", 96, False),
             *((key, label, width, False) for key, label, width in PLAYER_DETAILS),
         ):
             self.table.heading(column, text=title)
             self.table.column(column, width=width, minwidth=width, stretch=stretch,
                               anchor="e" if column == "ping" else "w")
-        self.table.tag_configure("alternate", background="#f1f5f5")
+        self.table.tag_configure("alternate", background=ROW_ALT)
         self.table.grid(row=0, column=0, sticky="nsew")
         add_scrollbars(frame, self.table, 0, horizontal=True)
 
@@ -243,12 +245,12 @@ class OperatorDialog:
         self.create_offline_tab()
         self.create_bans_tab()
 
-        fallback = Image.new("RGBA", (20, 20), "#bcc5c7")
+        fallback = Image.new("RGBA", (20, 20), "#2B2B2B")
         draw = ImageDraw.Draw(fallback)
-        draw.rectangle((4, 3, 15, 15), fill="#d2dbdc", outline="#4e6265", width=2)
-        draw.rectangle((7, 8, 8, 9), fill="#4e6265")
-        draw.rectangle((11, 8, 12, 9), fill="#4e6265")
-        draw.line((8, 12, 11, 12), fill="#4e6265")
+        draw.rectangle((4, 3, 15, 15), fill="#4E4E4E", outline="#1A1A1A", width=2)
+        draw.rectangle((7, 8, 8, 9), fill="#E0E0E0")
+        draw.rectangle((11, 8, 12, 9), fill="#E0E0E0")
+        draw.line((8, 12, 11, 12), fill="#A0A0A0")
         self.fallback = ImageTk.PhotoImage(fallback, master=self.window)
         self.player_actions = tk.Menu(self.window, tearoff=False)
         self.mode_actions = tk.Menu(self.player_actions, tearoff=False)

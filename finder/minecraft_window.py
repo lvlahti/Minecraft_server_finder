@@ -17,6 +17,7 @@ from .minecraft import (
     remove_java_servers,
 )
 from .models import ServerStatus
+from .theme import FACE, ROW_ALT
 
 RELOAD_JAVA = "Refresh Multiplayer in Java to see the changes."
 SAVED_COLUMNS = (
@@ -53,6 +54,7 @@ class MinecraftImportDialog:
         self.saving = False
 
         self.window = tk.Toplevel(parent)
+        self.window.configure(background=FACE)
         self.window.title("Add to Minecraft")
         self.window.transient(parent)
         self.window.resizable(False, False)
@@ -155,6 +157,7 @@ class SavedServersDialog:
         self.reverse = False
 
         self.window = tk.Toplevel(parent)
+        self.window.configure(background=FACE)
         self.window.title("Saved Java Servers")
         self.window.transient(parent)
         self.window.minsize(550, 325)
@@ -187,7 +190,7 @@ class SavedServersDialog:
         self.table.grid(row=0, column=0, sticky="nsew")
         self.table.bind("<<TreeviewSelect>>", self.select_server)
         self.table.bind("<Control-a>", self.select_all)
-        self.table.tag_configure("alternate", background="#f1f5f5")
+        self.table.tag_configure("alternate", background=ROW_ALT)
         vertical = ttk.Scrollbar(table_frame, command=self.table.yview)
         horizontal = ttk.Scrollbar(table_frame, orient="horizontal", command=self.table.xview)
         vertical.grid(row=0, column=1, sticky="ns")

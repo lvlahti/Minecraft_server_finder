@@ -7,6 +7,7 @@ from tkinter import ttk
 from .library import ServerNotes
 from .models import bounded_int
 from .results import ResultFilters
+from .theme import INPUT_BG, SELECTED, TEXT
 
 
 def show_filters(parent: tk.Tk, filters: ResultFilters, apply: Callable[[ResultFilters], None]) -> None:
@@ -77,7 +78,8 @@ def show_notes(parent: tk.Tk, address: str, notes: ServerNotes, save: Callable[[
     ttk.Label(panel, text="Tags (comma-separated)").grid(row=2, column=0, sticky="w", pady=(6, 2))
     ttk.Entry(panel, textvariable=tags).grid(row=3, column=0, sticky="ew")
     ttk.Label(panel, text="Note").grid(row=4, column=0, sticky="w", pady=(6, 2))
-    note = tk.Text(panel, width=47, height=5, wrap="word", relief="sunken", borderwidth=2, font="TkTextFont")
+    note = tk.Text(panel, width=47, height=5, wrap="word", relief="sunken", borderwidth=2, font="TkTextFont",
+                   background=INPUT_BG, foreground=TEXT, insertbackground=TEXT, selectbackground=SELECTED)
     note.grid(row=5, column=0, sticky="nsew")
     note.insert("1.0", notes.note)
 
