@@ -463,9 +463,11 @@ class OperatorDialog:
         changed = roster != self.roster
         self.roster = roster
         self.sync_mobs()
+        self.update_map_heads()
         self.rules.sync()
         if self.tabs.select() == str(self.map_panel):
             self.map_panel.sync()
+            self.request_avatars()
         detected = ", ".join(f"{name} {version}" for name, version in roster.plugins)
         text = f"{roster.server} · {roster.minecraft} · {len(roster.players):,} / {roster.maximum:,} online"
         self.summary.set(text + (f"\nDetected plugins: {detected}" if detected else ""))
@@ -478,14 +480,18 @@ class OperatorDialog:
             self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection)
         elif not roster.server_settings:
             self.clear_settings("Server settings are disabled in this server's Bridge.")
-        if roster.plugin_controls or roster.entity_controls or roster.luckperms_admin or roster.player_status:
+        if (roster.plugin_controls or roster.entity_controls or roster.luckperms_admin or roster.player_status
+                or roster.world_guard or roster.world_edit):
             if self.plugins is None and self.connection is not None:
                 self.plugins_hint.pack_forget()
-                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster, self.disconnect, self.show_map_event)
+                self.plugins = PluginsPanel(self.plugins_tab, self.io, self.connection, roster, self.disconnect,
+                                            self.show_map_event, self.navigate_world_tools, self.refresh_regions)
             elif self.plugins is not None and changed:
                 self.plugins.update_roster(roster)
         else:
             self.clear_plugins("No plugin controls are available on this server.")
+        if changed:
+            self.map_panel.regions.setup(roster.world_guard, self.edit_map_region)
         if not roster.offline_archive and self.archived.get():
             self.archived.set(False)
             self.reset_offline_page()
@@ -551,6 +557,28 @@ class OperatorDialog:
     def sync_mobs(self) -> None:
         self.mobs.sync(self.roster.worlds if self.roster and self.connection else ())
 
+    def navigate_world_tools(self, world, *, points=None, selection=None, callback=None, preview=None) -> None:
+        previous = self.tabs.select()
+        self.tabs.select(self.map_panel)
+        self.map_panel.sync()
+
+        def return_selection(result):
+            if previous in self.tabs.tabs():
+                self.tabs.select(previous)
+            callback(result)
+
+        self.map_panel.regions.navigate(world, points=points, selection=selection,
+                                       callback=return_selection if callback else None, preview=preview)
+
+    def refresh_regions(self) -> None:
+        self.map_panel.regions.invalidate(clear=True)
+        self.map_panel.draw()
+        self.map_panel.schedule(0)
+
+    def edit_map_region(self, world, region) -> None:
+        if self.plugins and self.roster.world_guard:
+            self.plugins.guard.open(world, (region,))
+
     def disconnect(self) -> None:
         self.health.reset()
         if self.live_timer is not None:
@@ -579,6 +607,7 @@ class OperatorDialog:
         if self.connection is not None:
             self.connection.close()
         self.connection = None
+        self.map_panel.regions.setup(False, None)
         self.sync_mobs()
         self.rules.sync(disconnected=True)
         self.map_panel.sync()
@@ -587,6 +616,7 @@ class OperatorDialog:
         self.live_failed = False
         self.avatar_future = None
         self.photos.clear()
+        self.map_panel.set_player_heads({})
         self.ssh_setup.clear_passwords()
         self.show_ssh_form(True)
         self.summary.set("")
@@ -704,9 +734,13 @@ class OperatorDialog:
     def request_avatars(self) -> None:
         if self.avatar_future is not None:
             return
+        players = self.visible.values()
+        if self.roster and self.tabs.select() == str(self.map_panel):
+            visible_ids = {marker.get("uuid") for marker in self.map_panel.markers if marker["type"] == "player"}
+            players = (player for player in self.roster.players if player.uuid in visible_ids)
         textures = tuple(dict.fromkeys(
-            player.texture for player in self.visible.values() if player.texture and player.texture not in self.photos
-        ))
+            player.texture for player in players if player.texture and player.texture not in self.photos
+        ))[:64]
         if textures:
             self.avatar_future = self.io.submit(fetch_heads, textures)
             when_finished(self.window, self.avatar_future, self.finish_avatars)
@@ -724,7 +758,13 @@ class OperatorDialog:
             image = self.photos.get(player.texture) or self.fallback
             self.row_photos[uuid] = image
             self.table.item(uuid, image=image)
-        self.request_avatars()
+        self.update_map_heads()
+
+    def update_map_heads(self) -> None:
+        if self.roster:
+            self.map_panel.set_player_heads({
+                player.uuid: self.photos.get(player.texture) or self.fallback for player in self.roster.players
+            })
 
     def player_menu(self, event: tk.Event) -> None:
         uuid = self.table.identify_row(event.y)

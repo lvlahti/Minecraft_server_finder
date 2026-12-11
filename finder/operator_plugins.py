@@ -24,9 +24,14 @@ from .player_status_window import PlayerStatusPanel
 JAIL_DESTINATIONS = {"Previous location": "back", "Spawn": "spawn", "Stay in place": "off"}
 
 
+from .operator_regions import WorldGuardPanel, point_text
+from .operator_worldedit import WorldEditPanel
+
+
 class PluginsPanel:
     def __init__(self, parent: ttk.Frame, io: ThreadPoolExecutor, connection: BridgeConnection,
-                 roster: OperatorRoster, switch_server=lambda: None, show_map=None) -> None:
+                 roster: OperatorRoster, switch_server=lambda: None, show_map=None,
+                 navigate=lambda *_args, **_kwargs: None, refresh_map=lambda: None) -> None:
         self.io, self.connection = io, connection
         self.roster = roster
         self.can_ban = roster.moderation
@@ -66,6 +71,8 @@ class PluginsPanel:
         self.status_tab = ttk.Frame(self.tabs)
         self.player_status = PlayerStatusPanel(self.status_tab, io, connection, switch_server, show_map)
         self.player_status.pack(fill="both", expand=True)
+        self.guard = WorldGuardPanel(self.tabs, io, connection, navigate, refresh_map)
+        self.edit = WorldEditPanel(self.tabs, io, connection, navigate, self.define_region)
         self.tabs.bind("<<NotebookTabChanged>>", self.plugin_tab_changed)
         self.build_authme()
         self.build_essentials()
@@ -178,6 +185,8 @@ class PluginsPanel:
         self.roster = roster
         self.time_panel.update_players()
         self.player_status.update_roster(roster)
+        self.guard.update_roster(roster)
+        self.edit.update_roster(roster)
         self.can_ban, self.can_time_ban = roster.moderation, roster.extended_actions
         worlds = tuple(world.name for world in roster.worlds)
         if self.world_box.cget("values") != worlds:
@@ -194,12 +203,20 @@ class PluginsPanel:
     def plugin_tab_changed(self, _event=None):
         if self.tabs.select() == str(self.status_tab):
             self.player_status.activate()
+        elif self.tabs.select() == str(self.guard):
+            self.guard.refresh()
+        elif self.tabs.select() == str(self.edit):
+            self.edit.refresh()
 
     def refresh(self) -> None:
         if self.tabs.select() == str(self.status_tab):
             self.player_status.refresh()
         elif self.tabs.select() == str(self.time_tab):
             self.time_panel.refresh()
+        elif self.tabs.select() == str(self.guard):
+            self.guard.refresh()
+        elif self.tabs.select() == str(self.edit):
+            self.edit.refresh()
         elif self.luck_panel and self.overview is not None and self.tabs.select() == str(self.luck_tab):
             self.luck_panel.refresh()
         elif self.roster.plugin_controls:
@@ -213,7 +230,9 @@ class PluginsPanel:
         for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials),
                                     (self.luck_tab, "LuckPerms", self.roster.luckperms_admin),
                                     (self.time_tab, "TimeLimit", self.roster.time_limit_admin),
-                                    (self.status_tab, "PlayerStatus", self.roster.player_status)):
+                                    (self.status_tab, "PlayerStatus", self.roster.player_status),
+                                    (self.guard, "WorldGuard", self.roster.world_guard),
+                                    (self.edit, "WorldEdit", self.roster.world_edit)):
             if visible and str(tab) not in self.tabs.tabs():
                 self.tabs.insert(0 if tab == self.auth_tab and self.tabs.tabs() else "end", tab, text=label)
             elif not visible and str(tab) in self.tabs.tabs():
@@ -244,7 +263,7 @@ class PluginsPanel:
             self.load_accounts()
         elif overview.essentials:
             self.status.set("Live EssentialsX settings.")
-        elif self.roster.luckperms_admin or self.roster.time_limit_admin:
+        elif self.roster.luckperms_admin or self.roster.time_limit_admin or self.roster.world_guard or self.roster.world_edit:
             self.status.set("")
         elif self.roster.entity_controls:
             self.status.set("World entity controls available.")
@@ -443,7 +462,17 @@ class PluginsPanel:
             self.status.set(str(error))
         self.controls()
 
+    def define_region(self, world, selection) -> None:
+        if not self.roster.world_guard:
+            return
+        self.guard.open(world, ())
+        editor = self.guard.editor
+        editor.points.set(point_text(selection["points"]))
+        editor.low.set(str(selection["minY"]))
+        editor.high.set(str(selection["maxY"]))
+
     def close(self) -> None:
+        self.guard.close()
         for timer in (self.search_timer, self.account_timer):
             if timer is not None:
                 self.window.after_cancel(timer)

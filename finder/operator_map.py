@@ -14,6 +14,7 @@ from tkinter import filedialog, simpledialog, ttk
 from PIL import Image, ImageTk
 
 from .map_controls import MapTools, area_corners
+from .map_regions import MapRegions
 from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image
 from .minecraft_window import when_finished
 from .operator_bridge import BridgeError, request_json
@@ -55,11 +56,14 @@ class OperatorMap(ttk.Frame):
         self.image_key = None
         self.event_error = None
         self.drag = None
+        self.space_held = False
+        self.player_heads = {}
         self.world_name = tk.StringVar(self)
         self.status = tk.StringVar(self, "Connect to a server to open its map.")
         self.pointer = tk.StringVar(self)
         self.zoom = tk.StringVar(self)
         self.tools = MapTools(self)
+        self.regions = MapRegions(self)
         self.canvas_markers = {}
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(0, 5))
@@ -78,6 +82,7 @@ class OperatorMap(ttk.Frame):
         actions = ttk.Frame(self)
         actions.pack(fill="x", pady=(0, 5))
         self.tools.build(actions)
+        self.regions.build(actions)
         self.canvas = tk.Canvas(self, background="#242b31", highlightthickness=0, relief="sunken", borderwidth=2,
                                 takefocus=True)
         self.canvas.pack(fill="both", expand=True)
@@ -89,18 +94,23 @@ class OperatorMap(ttk.Frame):
         self.canvas.bind("<Button-3>", self.tools.menu)
         self.canvas.bind("<B1-Motion>", self.pan)
         self.canvas.bind("<ButtonRelease-1>", self.end_drag)
+        self.winfo_toplevel().bind("<KeyPress-space>", self.space_pressed, add="+")
+        self.winfo_toplevel().bind("<KeyRelease-space>", self.space_released, add="+")
+        self.canvas.bind("<FocusOut>", self.space_released)
+        self.canvas.bind("<Escape>", lambda _event: self.regions.finish(False))
         self.canvas.tag_bind("marker", "<Enter>", lambda _event: self.canvas.configure(cursor="hand2"))
         self.canvas.tag_bind("marker", "<Leave>", lambda _event: self.canvas.configure(cursor=""))
         ttk.Label(self, textvariable=self.pointer).pack(anchor="e")
         ttk.Label(self, textvariable=self.status, wraplength=770).pack(anchor="w")
         ttk.Label(self, textvariable=self.tools.info, wraplength=820).pack(anchor="w")
+        ttk.Label(self, textvariable=self.regions.info, wraplength=950).pack(anchor="w")
         legend = ttk.Frame(self)
         legend.pack(fill="x", pady=(4, 0))
         for kind, color in MARKER_COLORS.items():
             if kind == "preview":
                 continue
             tk.Label(legend, text=kind.title(), background=color, foreground="#182024", padx=6).pack(side="left", padx=(0, 4))
-        ttk.Label(legend, text="Drag to pan · Wheel to zoom · North is up").pack(side="right")
+        ttk.Label(legend, text="Space + drag to pan · Wheel to zoom · North is up").pack(side="right")
         self.bind("<Map>", lambda _event: self.sync(resume=True))
         self.bind("<Unmap>", lambda _event: self.cancel_timer())
         self.bind("<Destroy>", lambda _event: self.cancel_timer())
@@ -125,6 +135,8 @@ class OperatorMap(ttk.Frame):
             self.worlds.clear()
             self.worlds_dirty = True
             self.world_id = self.event = self.target = None
+            self.regions.pending = None
+            self.regions.reset_world()
             self.clear_tiles()
             self.tools.reset()
             self.tools.event_types = None
@@ -169,6 +181,7 @@ class OperatorMap(ttk.Frame):
         if not world:
             return
         self.world_id = world["world"]
+        self.regions.reset_world()
         self.center = (world["x"], world["z"])
         self.generation += 1
         self.event = self.event_error = None
@@ -259,6 +272,7 @@ class OperatorMap(ttk.Frame):
                 self.restore_tiles(visible)
                 return
             self.tools.poll_events()
+            self.regions.poll()
             if now - self.marker_at >= (1 if self.tools.follow else 3):
                 marker_request = {"action": "map-markers", "world": self.world_id}
                 if self.tools.follow:
@@ -301,6 +315,7 @@ class OperatorMap(ttk.Frame):
                                 self.world_name.set(next(iter(self.worlds)))
                                 self.select_world()
                             self.locate_event()
+                            self.regions.arrive(checked=True)
                             self.schedule(0)
                         else:
                             self.world_name.set("")
@@ -310,6 +325,7 @@ class OperatorMap(ttk.Frame):
                             self.markers = []
                             self.draw()
                             self.status.set("No loaded worlds.")
+                            self.regions.arrive(checked=True)
                             self.schedule(3000)
                         return
                     if "markers" in data:
@@ -472,6 +488,7 @@ class OperatorMap(ttk.Frame):
                 self.image_key = key
             canvas.create_image(0, 0, anchor="nw", image=self.image, tags=("map-content",))
         self.draw_area()
+        self.regions.draw()
         self.canvas_markers.clear()
         for index, marker in enumerate(self.tools.visible_points()):
             x, y = self.to_canvas(marker["x"], marker["z"])
@@ -480,12 +497,17 @@ class OperatorMap(ttk.Frame):
             color = marker.get("color", MARKER_COLORS[marker["type"]])
             tag = f"point-{index}"
             self.canvas_markers[tag] = marker
-            canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="#11181d", tags=("map-content", "marker", tag))
-            canvas.create_text(x + 7, y, text=marker["name"], anchor="w", fill=color, tags=("map-content", "marker", tag))
+            tags = ("map-content", "marker", tag)
+            head = self.player_heads.get(marker.get("uuid")) if marker["type"] == "player" else None
+            if head is None:
+                canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="#11181d", tags=tags)
+            else:
+                canvas.create_image(x, y, image=head, tags=tags)
+            canvas.create_text(x + (13 if head else 7), y, text=marker["name"], anchor="w", fill=color, tags=tags)
             canvas.tag_bind(tag, "<ButtonRelease-1>", lambda _event, item=marker: self.inspect_marker(item))
 
     def inspect_marker(self, marker):
-        if self.drag and self.drag[2] or self.tools.selecting.get():
+        if self.drag and self.drag[2] or self.tools.selecting.get() or self.regions.pick_mode or self.space_held:
             return
         if marker["type"] == "event":
             self.tools.event_detail(marker)
@@ -522,13 +544,20 @@ class OperatorMap(ttk.Frame):
         self.draw()
 
     def start_drag(self, event):
-        if self.tools.selecting.get():
+        self.canvas.focus_set()
+        if self.regions.pick_mode and not self.space_held:
+            self.regions.start(event)
+            return
+        if self.tools.selecting.get() and not self.space_held:
             self.tools.selection_start(event)
             return
         self.drag = (event.x, event.y, False)
 
     def pan(self, event):
-        if self.tools.selecting.get():
+        if self.regions.pick_mode and self.drag is None:
+            self.regions.move(event)
+            return
+        if self.tools.selecting.get() and self.drag is None:
             self.tools.selection_update(event)
             return
         if self.drag:
@@ -546,7 +575,10 @@ class OperatorMap(ttk.Frame):
             self.motion(event)
 
     def end_drag(self, event):
-        if self.tools.selecting.get():
+        if self.regions.pick_mode and self.drag is None:
+            self.regions.move(event)
+            return
+        if self.tools.selecting.get() and self.drag is None:
             self.tools.selection_update(event)
             return
         if self.drag and self.drag[2]:
@@ -554,9 +586,26 @@ class OperatorMap(ttk.Frame):
             self.schedule(0)
         self.drag = None
 
+    def space_pressed(self, event):
+        if self.winfo_ismapped() and (event.widget is self.canvas or
+                self.canvas.winfo_containing(*self.canvas.winfo_pointerxy()) is self.canvas):
+            self.space_held = True
+            return "break"
+        return None
+
+    def space_released(self, _event):
+        self.space_held = False
+
+    def set_player_heads(self, images):
+        if images != self.player_heads:
+            self.player_heads = images
+            if self.winfo_ismapped() and not (self.drag and self.drag[2]):
+                self.draw()
+
     def motion(self, event):
         x, z = self.to_world(event.x, event.y)
         self.pointer.set(f"X {floor(x):,}    Z {floor(z):,}")
+        self.regions.motion(event)
 
     def resize(self, _event):
         self.draw()

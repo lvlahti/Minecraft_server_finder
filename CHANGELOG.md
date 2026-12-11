@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.25.0-preview.1
+
+- Windows Map shows online player skin heads, supports Space-drag, and can draw or edit WorldGuard selections.
+- **Plugins → WorldGuard** adds player memberships, region geometry, owners and members, parent and priority, single or bulk flag changes, and a map overlay.
+- **Plugins → WorldEdit** adds selection previews, common block operations, a server clipboard, schematics, undo/redo, and editable panel limits.
+- **Server → Mobs** uses larger checkbox images and keeps the whole Enabled cell clickable.
+
 ## v1.24.0-preview.1
 
 - Windows Operator Panel adds **Server → Mobs**, with Minecraft spawn categories, a searchable catalog, per-world archival and restoration, and live and archived counts.

@@ -167,7 +167,8 @@ final class BridgeHttp implements AutoCloseable {
             return allowed(operations.plugins()).apply(payload);
         }
         if (path.equals("/v1/server-health") || path.equals("/v1/login-teleport") || path.equals("/v1/dimensions")
-                || path.equals("/v1/pvp-rules") || path.equals("/v1/server-map") || path.equals("/v1/mobs")) {
+                || path.equals("/v1/pvp-rules") || path.equals("/v1/server-map") || path.equals("/v1/mobs")
+                || path.equals("/v1/worldguard") || path.equals("/v1/worldedit")) {
             requireMethod(request, "POST");
             var payload = body(request);
             String action = text(payload, "action", 24);
@@ -178,6 +179,10 @@ final class BridgeHttp implements AutoCloseable {
                 case "/v1/pvp-rules" -> action.equals("pvp-rules-read") || action.equals("pvp-rules-write");
                 case "/v1/mobs" -> java.util.Set.of("mob-list", "mob-toggle", "mob-natural", "mob-attributes",
                         "mob-attribute-set", "mob-attribute-reset", "mob-world-rule").contains(action);
+                case "/v1/worldguard" -> java.util.Set.of("wg-list", "wg-map", "wg-detail", "wg-flags",
+                        "wg-define", "wg-redefine", "wg-member", "wg-options", "wg-delete").contains(action);
+                case "/v1/worldedit" -> java.util.Set.of("we-settings", "we-save-settings", "we-preview", "we-apply",
+                        "we-undo", "we-redo", "we-transform", "we-schematics", "we-load", "we-save", "we-delete").contains(action);
                 default -> action.equals("login-teleport-read") || action.equals("login-teleport-write");
             };
             if (!matching) throw new Failure(400);

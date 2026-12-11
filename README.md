@@ -8,9 +8,9 @@ Download the Windows app, Android app, and Minecraft Finder Bridge for Paper/Pur
 
 | Platform | Download |
 | --- | --- |
-| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.24.0-preview.1/Minecraft-Server-Finder.exe) |
+| Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.25.0-preview.1/Minecraft-Server-Finder.exe) |
 | Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.20.0-preview.1/Minecraft-Server-Finder-Android.apk) |
-| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.18.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
+| Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.19.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
@@ -148,6 +148,12 @@ The Windows Operator Panel's **Map** tab shows a top-down view of the selected w
 Right-click the map to teleport selected players, create a warp or jail through EssentialsX, add a named local marker with a custom color, or copy a point. The destination preview chooses a safe surface by default. Fill the Y override to use a specific height. Warp and jail markers have a delete action with confirmation. **Find** searches the current world or accepts X and Z. To follow a player, right-click their marker. Panning stops following.
 
 **Select Area** lets you drag between opposite corners. The four X/Z corners and inclusive block width and length are shown and can be copied. **Layers** toggles marker types. Its PlayerStatus layer filters the last 24 hours of audit events in the visible area. The event layer requires PlayerStatus 0.1.0-finder.4 and Bridge audit access. Map administration requires Bridge 1.17.0 with the corresponding server and player management permissions.
+
+Hold **Space** and drag to move the map while an area or polygon tool is active. Online markers include each player's cached skin head when the server publishes a texture.
+
+**Plugins → WorldGuard** requires Bridge 1.19.0 and WorldGuard with its WorldEdit dependency. Use **Players** to find an online or known offline player's regions and **Regions** to create, reshape, or manage regions in the selected world. Ctrl-click several rows and choose **Flags** to change one named flag on those regions. **World Flags** edits that world's global region. The map can show and edit regions in the visible area. Flags, owners, members, parents, and priorities use WorldGuard's own data.
+
+**Plugins → WorldEdit** provides rectangle and polygon selections, common block edits, schematic management, and a destination preview on the map. Clipboard, undo, and redo are scoped to the panel session. The settings page controls the Bridge panel's limits, within WorldEdit's configured block limit. Set `worldedit-admin: false` or `worldguard-admin: false` in Bridge to disable either integration. Both are optional. See [WorldEdit for Paper](https://hangar.papermc.io/EngineHub/WorldEdit/) and [WorldGuard for 26.3](https://dev.bukkit.org/projects/worldguard/files/9420358).
 
 **Server → Rules** on Windows configures timed jail after a PvP kill and permanent jail after a configurable kill threshold. Pick each jail from EssentialsX. Permanent jail takes priority and its release is handled by EssentialsX. Bridge counts PvP kills while either rule is enabled and stores the count in each player's saved data. Both rules start disabled.
 

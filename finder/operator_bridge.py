@@ -44,6 +44,24 @@ ERROR_MESSAGES = {
     "entity-save": "Bridge could not save the entity snapshots on the server.",
     "mob-save": "Bridge could not save the mob attribute settings on the server.",
     "mob-value": "Enter a valid base value. Health must be at least 1 and scale must be 0.0625–16.",
+    "wg-world": "WorldGuard protection is unavailable in that world.",
+    "wg-region": "That WorldGuard region no longer exists.",
+    "wg-id": "Enter a valid WorldGuard region ID.",
+    "wg-conflict": "That region ID already exists or its region is unavailable.",
+    "wg-parent": "WorldGuard rejected circular inheritance.",
+    "wg-member": "Enter a valid player or group identifier.",
+    "wg-save": "WorldGuard could not save its region data.",
+    "wg-flag-value": "WorldGuard rejected the flag value or group. Check its format.",
+    "world-selection": "Enter valid coordinates and world heights. Polygon edges must not cross.",
+    "we-volume": "The operation exceeds the effective WorldEdit block limit.",
+    "we-input": "WorldEdit rejected the block pattern, mask, or operation parameters.",
+    "we-cuboid": "Stack and Move require a rectangular selection.",
+    "we-bounds": "The selection or destination is outside the world's boundaries.",
+    "we-clipboard": "Copy a selection or load a schematic first.",
+    "we-history": "There are no edits in this history direction.",
+    "we-file": "WorldEdit could not read or write that schematic.",
+    "we-file-name": "Use a simple schematic filename without folders.",
+    "we-file-exists": "A schematic with the same name already exists.",
     "essentials-api": "EssentialsX could not complete the request. Check the server log.",
     "essentials-disabled": "EssentialsX support is unavailable on this server.",
     "essentials-profile": "EssentialsX could not find this UUID in its player records.",
@@ -145,6 +163,8 @@ class OperatorRoster:
     time_limit_admin: bool = False
     server_profile: bool = False
     player_status: bool = False
+    world_guard: bool = False
+    world_edit: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -398,7 +418,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             number_field(data["maxPlayers"]),
             data["inventoryRead"],
             tuple(("EssentialsX" if name == "Essentials" else name, text_field(data["plugins"][name], 64))
-                  for name in ("OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn")
+                  for name in ("OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit")
                   if name in data["plugins"]),
             tuple(sorted(players, key=lambda player: player.name.casefold())),
             data.get("inventoryWrite") is True,
@@ -422,6 +442,8 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("timeLimitAdmin") is True,
             data.get("serverProfile") is True,
             data.get("playerStatus") is True,
+            data.get("worldGuard") is True,
+            data.get("worldEdit") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None

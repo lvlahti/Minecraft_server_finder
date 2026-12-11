@@ -108,6 +108,7 @@ class MapTools:
                 menu.add_command(label="Event Details…", command=lambda: self.event_detail(marker))
         if self.follow:
             menu.add_command(label="Stop Following", command=self.stop_follow)
+        self.panel.regions.add_menu(menu, event)
         try:
             menu.tk_popup(event.x_root, event.y_root)
         finally:

@@ -71,6 +71,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private EssentialsAccess essentials;
     private WorldEntities entities;
     private MobControls mobs;
+    private WorldGuardControls worldGuard;
+    private WorldEditControls worldEdit;
     private PluginControls pluginControls;
     private ServerProfile profile;
     private LoginTeleport loginTeleport;
@@ -110,6 +112,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             var base = getDataFolder().toPath();
             directory = new PlayerDirectory(getServer(), base.resolve("offline-archives.json"));
             var plugins = getServer().getPluginManager();
+            if (serverSettings) {
+                if (getConfig().getBoolean("worldguard-admin", true) && plugins.isPluginEnabled("WorldGuard")) {
+                    enableWorldGuard(plugins.getPlugin("WorldGuard"));
+                }
+                if (getConfig().getBoolean("worldedit-admin", true) && plugins.isPluginEnabled("WorldEdit")) {
+                    enableWorldEdit(plugins.getPlugin("WorldEdit"));
+                }
+            }
             openInv = inventoryRead ? OpenInvAccess.detect(plugins.getPlugin("OpenInv")) : null;
             var authMePlugin = plugins.getPlugin("AuthMe");
             boolean authMeAdmin = getConfig().getBoolean("authme-admin", true);
@@ -221,6 +231,14 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             }
                         }
                         return onServer(() -> {
+                            if (name.startsWith("wg-")) {
+                                if (worldGuard == null) throw new BridgeHttp.Failure(403);
+                                return worldGuard.execute(action);
+                            }
+                            if (name.startsWith("we-")) {
+                                if (worldEdit == null) throw new BridgeHttp.Failure(403);
+                                return worldEdit.execute(action);
+                            }
                             if (name.startsWith("mob-")) {
                                 if (mobs == null) throw new BridgeHttp.Failure(403);
                                 return mobs.execute(action);
@@ -446,6 +464,26 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         return result;
     }
 
+    private void enableWorldGuard(org.bukkit.plugin.Plugin plugin) {
+        try {
+            if (plugin instanceof com.sk89q.worldguard.bukkit.WorldGuardPlugin installed) {
+                worldGuard = new WorldGuardControls(installed);
+            }
+        } catch (RuntimeException | LinkageError invalid) {
+            getLogger().warning("WorldGuard panel unavailable: " + invalid.getClass().getSimpleName());
+        }
+    }
+
+    private void enableWorldEdit(org.bukkit.plugin.Plugin plugin) {
+        try {
+            if (plugin instanceof com.sk89q.worldedit.bukkit.WorldEditPlugin installed) {
+                worldEdit = new WorldEditControls(installed, this);
+            }
+        } catch (IOException | RuntimeException | LinkageError invalid) {
+            getLogger().warning("WorldEdit panel unavailable: " + invalid.getClass().getSimpleName());
+        }
+    }
+
     private JsonObject roster() {
         JsonObject result = new JsonObject();
         result.addProperty("protocol", 1);
@@ -472,6 +510,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("pluginControls", pluginControls.available());
         result.addProperty("timeLimitAdmin", pluginControls.timeLimitAvailable());
         result.addProperty("serverProfile", profile != null);
+        result.addProperty("worldGuard", worldGuard != null && worldGuard.enabled());
+        result.addProperty("worldEdit", worldEdit != null && worldEdit.enabled());
         result.addProperty("playerStatus", true);
         if (playerManagement || serverSettings) {
             JsonArray worlds = new JsonArray();
@@ -484,7 +524,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             result.add("worlds", worlds);
         }
         JsonObject plugins = new JsonObject();
-        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn"}) {
+        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit"}) {
             Plugin plugin = getServer().getPluginManager().getPlugin(name);
             if (plugin != null && plugin.isEnabled()) {
                 plugins.addProperty(name, plugin.getDescription().getVersion());

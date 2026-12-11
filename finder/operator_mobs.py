@@ -7,6 +7,8 @@ from math import isfinite
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from PIL import Image, ImageDraw, ImageTk
+
 from .minecraft_window import when_finished
 from .operator_bridge import BridgeConnection, BridgeError, OperatorWorld, decimal_field, number_field, request_json, text_field
 from .operator_ssh import SSHError
@@ -127,6 +129,7 @@ class MobsPanel(ttk.Frame):
         frame.rowconfigure(0, weight=1)
         frame.columnconfigure(0, weight=1)
         self.table = ttk.Treeview(frame, columns=("allowed", "loaded", "saved", "overrides"), selectmode="browse")
+        self.check_images = {checked: self.checkbox_image(checked) for checked in (False, True)}
         for key, label, width in (("#0", "Mob / Minecraft spawn category", 245), ("allowed", "Enabled", 74),
                                   ("loaded", "Loaded", 75), ("saved", "Archived", 85),
                                   ("overrides", "Overrides", 85)):
@@ -210,8 +213,8 @@ class MobsPanel(ttk.Frame):
                     self.table.insert("", "end", iid=group_id, text=group,
                                       open=group_id in opened or group_id not in old_groups or bool(search))
                 self.rows[entity.kind] = row
-                self.table.insert(group_id, "end", iid=entity.kind, text=name,
-                                  values=("☑" if entity.enabled else "☐", entity.loaded, entity.saved, row.overrides))
+                self.table.insert(group_id, "end", iid=entity.kind, text=name, image=self.check_images[entity.enabled],
+                                  values=("On" if entity.enabled else "Off", entity.loaded, entity.saved, row.overrides))
             for (value, _), enabled in zip(self.flags.values(), self.snapshot.flags, strict=True):
                 value.set(enabled)
         if selected and self.table.exists(selected[0]):
@@ -254,8 +257,20 @@ class MobsPanel(ttk.Frame):
         self.render()
 
     def check_clicked(self, event) -> None:
-        if self.table.identify_column(event.x) == "#1":
+        if self.table.identify_column(event.x) == "#1" or "image" in self.table.identify_element(event.x, event.y):
             self.toggle(self.rows.get(self.table.identify_row(event.y)))
+
+    def checkbox_image(self, checked: bool) -> ImageTk.PhotoImage:
+        side = max(14, round(self.winfo_fpixels("11p")))
+        image = Image.new("RGBA", (side, side), "#ffffff")
+        draw = ImageDraw.Draw(image)
+        draw.line((0, side - 1, 0, 0, side - 1, 0), fill="#666666")
+        draw.line((1, side - 2, 1, 1, side - 2, 1), fill="#282828")
+        draw.line((1, side - 1, side - 1, side - 1, side - 1, 1), fill="#dcdcdc")
+        if checked:
+            draw.line((side * .22, side * .52, side * .43, side * .72, side * .79, side * .26),
+                      fill="#161616", width=max(2, side // 6), joint="curve")
+        return ImageTk.PhotoImage(image, master=self)
 
     def toggle(self, row: MobRow | None) -> None:
         if row is None or self.task is not None:
