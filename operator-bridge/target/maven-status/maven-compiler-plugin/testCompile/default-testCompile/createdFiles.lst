@@ -1,0 +1,12 @@
+io\github\lvlahti\finderbridge\DimensionAccessTest.class
+io\github\lvlahti\finderbridge\WhitelistControlsTest.class
+io\github\lvlahti\finderbridge\BridgeHttpTest.class
+io\github\lvlahti\finderbridge\ServerHealthTest.class
+io\github\lvlahti\finderbridge\MapActionsTest$1.class
+io\github\lvlahti\finderbridge\ServerMapTest$1.class
+io\github\lvlahti\finderbridge\MapActionsTest.class
+io\github\lvlahti\finderbridge\ServerMapTest.class
+io\github\lvlahti\finderbridge\MapTerrainTest.class
+io\github\lvlahti\finderbridge\UpdateCheckTest.class
+io\github\lvlahti\finderbridge\PlayerDirectoryTest.class
+io\github\lvlahti\finderbridge\PvpJailRulesTest.class

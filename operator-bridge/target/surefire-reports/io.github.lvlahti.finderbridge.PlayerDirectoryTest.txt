@@ -1,0 +1,4 @@
+-------------------------------------------------------------------------------
+Test set: io.github.lvlahti.finderbridge.PlayerDirectoryTest
+-------------------------------------------------------------------------------
+Tests run: 4, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.049 s -- in io.github.lvlahti.finderbridge.PlayerDirectoryTest

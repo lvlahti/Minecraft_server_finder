@@ -1,0 +1,15 @@
+name: MinecraftFinderBridge
+main: io.github.lvlahti.finderbridge.FinderBridge
+version: '1.19.0'
+api-version: '26.3'
+description: Live players, inventory, and moderation for Minecraft Server Finder
+softdepend: [OpenInv, AuthMe, LuckPerms, Essentials, EssentialsSpawn, lvl-timelimit, lvl_PlayerStatus, WorldEdit, WorldGuard]
+commands:
+  finderbridge:
+    description: Show Minecraft Finder Bridge help or check for updates
+    usage: /finderbridge help
+    aliases: [minecraftfinderbridge]
+permissions:
+  finderbridge.update:
+    description: Allow manual Minecraft Finder Bridge update checks
+    default: op
