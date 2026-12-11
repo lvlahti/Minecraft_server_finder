@@ -1,11 +1,11 @@
 # Changelog
 
-## Classic 1.26.0
+## Classic 1.26.0 (unreleased)
 
 - Finalizes the Windows 98-style Classic edition from the 1.25 preview line.
 - Includes the cached live map, region and cartography tools, WorldGuard, WorldEdit, mob controls, and all earlier operator integrations.
-- Publishes signed Android 1.21.0, Bridge 1.19.0 for Paper/Purpur 26.3, TimeLimit 1.4.1, and PlayerStatus 0.1.0-finder.4 in the milestone bundle.
-- Classic and Android use independent update tracks. An unprefixed migration release offers the same verified binaries to older installations.
+- Includes Android 1.21.0, Bridge 1.19.0 for Paper/Purpur 26.3, TimeLimit 1.4.1, and PlayerStatus 0.1.0-finder.4 in the milestone candidate.
+- Classic and Android support independent update tracks. The planned unprefixed migration release will offer matching binaries to older installations.
 
 ## v1.25.0-preview.1
 

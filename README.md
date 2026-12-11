@@ -8,19 +8,21 @@ Classic is the supported Windows 98-style edition. Android and Bridge have indep
 
 | Platform | Download |
 | --- | --- |
-| Classic 1.26.0 · Windows 10 or 11 x64 | [Minecraft-Server-Finder-Classic.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/classic-v1.26.0/Minecraft-Server-Finder-Classic.exe) |
-| Android 1.21.0 · Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/classic-v1.26.0/Minecraft-Server-Finder-Android.apk) |
+| Classic 1.25.0 preview · Windows 10 or 11 x64 | [Minecraft-Server-Finder.exe](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.25.0-preview.1/Minecraft-Server-Finder.exe) |
+| Android 1.20.0 preview · Android 7.0+ (ARM64 or x86-64) | [Minecraft-Server-Finder-Android.apk](https://github.com/lvlahti/Minecraft_server_finder/releases/download/v1.20.0-preview.1/Minecraft-Server-Finder-Android.apk) |
 | Paper or Purpur 26.3 (Java 25) | [Minecraft-Finder-Bridge-Paper-26.3.jar](https://github.com/lvlahti/Minecraft_server_finder/releases/download/bridge-v1.19.0/Minecraft-Finder-Bridge-Paper-26.3.jar) |
 | TimeLimit 1.4.1 | [TimeLimit releases](https://github.com/lvlahti/lvl_timelimit/releases/tag/v1.4.1) |
 | PlayerStatus 0.1.0-finder.4 | [PlayerStatus release](https://github.com/lvlahti/lvl_PlayerStatus/releases/tag/v0.1.0-finder.4) |
 
 Open the portable Windows executable or install the signed Android APK. Choose **Minecraft Server Finder** or **Operator Panel** at startup. For Operator Panel, install the matching Bridge JAR on the Minecraft server and connect over SSH.
 
+Classic 1.26.0 and Android 1.21.0 are release candidates. The download table lists the currently published builds.
+
 ### Update the Windows app
 
 Install the first update-capable EXE, v1.15.0-preview.1, from GitHub Releases. Open **Automatic Update** from the startup window or Operator Panel, or choose **Help → Automatic Update** in the finder. When an update is available, save any scan you want to keep and click **Update and Restart**. The app checks the download against GitHub's SHA-256, replaces the portable EXE in its current folder, and opens again. Saved settings and profiles live in the app data folder.
 
-Preview builds can receive newer previews and stable releases. Stable builds receive stable releases. Classic uses `classic-v1.X.Y` and Android uses `android-vX.Y.Z`. The one-time `v1.26.0` compatibility release offers matching binaries under the filenames recognized by earlier Windows and Android updaters. If Windows blocks writes in the EXE folder, use the Classic download above. Install the matching Bridge manually on the server.
+Preview builds can receive newer previews and stable releases. Stable builds receive stable releases. Starting with the milestone, Classic uses `classic-v1.X.Y` and Android uses `android-vX.Y.Z`. The planned unprefixed `v1.26.0` compatibility release will offer matching binaries under the filenames recognized by earlier Windows and Android updaters. If Windows blocks writes in the EXE folder, use the Classic download above. Install the matching Bridge manually on the server.
 
 On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
 
