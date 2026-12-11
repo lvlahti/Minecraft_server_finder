@@ -1,4 +1,4 @@
 -------------------------------------------------------------------------------
 Test set: io.github.lvlahti.finderbridge.MapActionsTest
 -------------------------------------------------------------------------------
-Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.236 s -- in io.github.lvlahti.finderbridge.MapActionsTest
+Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.244 s -- in io.github.lvlahti.finderbridge.MapActionsTest
