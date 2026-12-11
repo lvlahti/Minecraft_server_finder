@@ -57,6 +57,7 @@ from .operator_tools import (
 from .operator_world import HomesWindow, add_scrollbars
 from .storage import atomic_text
 from .theme import DirtWorkspace, FACE, ROW_ALT, pixel_size, refresh_mc_button, toggle_fullscreen
+from .ui_icons import pixel_icon
 from .update_window import show_updates
 
 PAGE_SIZE = 40
@@ -148,6 +149,7 @@ class OperatorDialog:
         connection_area.grid(row=1, column=0, sticky="ew")
         connection_area.columnconfigure(0, weight=1)
         self.ssh_header = ttk.Button(titlebar, text="▾ SSH Connection",
+                                     image=pixel_icon(titlebar, "connection"), compound="left",
                                      command=lambda: self.show_ssh_form(not self.ssh_open))
         self.ssh_header.pack(side="right")
         settings = self.ssh_form = ttk.Frame(connection_area, padding=8, relief="groove", borderwidth=2)
@@ -164,9 +166,9 @@ class OperatorDialog:
         self.tabs = ttk.Notebook(panel, style="Workspace.TNotebook")
         self.tabs.grid(row=3, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
-        self.tabs.add(self.players_tab, text="Players")
+        self.tabs.add(self.players_tab, text="Players", image=pixel_icon(self.tabs, "players"), compound="left")
         server_page = ttk.Frame(self.tabs, padding=6)
-        self.tabs.add(server_page, text="Server")
+        self.tabs.add(server_page, text="Server", image=pixel_icon(self.tabs, "operator"), compound="left")
         server_pages = ttk.Notebook(server_page)
         server_pages.pack(fill="both", expand=True)
         self.server_tab = ttk.Frame(server_pages)
@@ -186,14 +188,14 @@ class OperatorDialog:
         ttk.Button(self.server_tools, text="Teleport after login…", command=self.open_login_destination).pack(side="left")
         ttk.Button(self.server_tools, text="Dimension access…", command=self.open_dimensions).pack(side="left", padx=(5, 0))
         self.map_panel = OperatorMap(self.tabs, self.io, lambda: self.connection, trust_file.with_name("operator-map.sqlite3"))
-        self.tabs.add(self.map_panel, text="Map")
+        self.tabs.add(self.map_panel, text="Map", image=pixel_icon(self.tabs, "map"), compound="left")
         self.health_tab = ttk.Frame(self.tabs)
-        self.tabs.add(self.health_tab, text="Health")
+        self.tabs.add(self.health_tab, text="Health", image=pixel_icon(self.tabs, "health"), compound="left")
         self.health = ServerHealthPanel(self.health_tab, self.io, lambda: self.connection,
                                        lambda: self.tabs.select() == str(self.health_tab))
         self.health.pack(fill="both", expand=True)
         self.plugins_tab = ttk.Frame(self.tabs, padding=6)
-        self.tabs.add(self.plugins_tab, text="Plugins")
+        self.tabs.add(self.plugins_tab, text="Plugins", image=pixel_icon(self.tabs, "plugins"), compound="left")
         self.plugins_hint = ttk.Label(self.plugins_tab, text="Connect to a server to view its plugins.")
         self.plugins_hint.pack(anchor="nw", padx=6, pady=6)
         self.player_tabs = ttk.Notebook(self.players_tab)
@@ -236,7 +238,8 @@ class OperatorDialog:
         controls.grid(row=2, column=0, sticky="ew", pady=(7, 0))
         self.copy_button = ttk.Button(controls, text="Copy UUID", command=self.copy_uuid)
         self.copy_button.pack(side="left")
-        self.inventory_button = ttk.Button(controls, text="Open Inventory…", command=self.view_inventory)
+        self.inventory_button = ttk.Button(controls, text="Open Inventory…", command=self.view_inventory,
+                                           image=pixel_icon(controls, "inventory"), compound="left")
         self.inventory_button.pack(side="left", padx=(5, 0))
         self.next_button = ttk.Button(controls, text="Next", command=lambda: self.move_page(1))
         self.next_button.pack(side="right", padx=5)
@@ -247,7 +250,8 @@ class OperatorDialog:
         footer.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         ttk.Button(footer, text="Close", command=self.close).pack(side="right", padx=(5, 0))
         if standalone:
-            ttk.Button(footer, text="Automatic Update…", command=lambda: show_updates(
+            ttk.Button(footer, text="Automatic Update…", image=pixel_icon(footer, "refresh"), compound="left",
+                       command=lambda: show_updates(
                 self.window, self.close, self.update_restart_blocker)).pack(side="right", padx=(5, 0))
         ttk.Label(footer, textvariable=self.status, wraplength=560).pack(side="left", fill="x", expand=True)
         self.create_offline_tab()

@@ -444,7 +444,8 @@ def render_shadowed_button_states(
     else:
         norm_pil = _render_button_label_pil(text, icon_pil, font_size, TEXT, "#242221")
         act_pil = _render_button_label_pil(text, icon_pil, font_size, HOVER_TEXT, "#2b2927")
-        dis_pil = _render_button_label_pil(text, icon_pil, font_size, TEXT_MUTED, "#242221")
+        dimmed_icon = ImageEnhance.Brightness(icon_pil).enhance(0.68)
+        dis_pil = _render_button_label_pil(text, dimmed_icon, font_size, TEXT_MUTED, "#242221")
     return (
         ImageTk.PhotoImage(norm_pil, master=root),
         ImageTk.PhotoImage(act_pil, master=root),

@@ -14,6 +14,7 @@ from finder.operator_window import OperatorDialog
 from finder.theme import (FACE, TEXT, TEXT_MUTED, apply_minecraft_theme,
                           launcher_background, load_launcher_background, load_launcher_tile, load_minecraft_font, pixel_size,
                           refresh_mc_button)
+from finder.ui_icons import pixel_icon
 from finder.update_window import show_updates
 from finder.updates import APPLY_UPDATE, acknowledge_restart, apply_update_command
 from finder.window import FinderWindow
@@ -63,16 +64,18 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
                                     fill=TEXT_MUTED, font=(font_family, 10), anchor="nw")
     divider = selector.create_line(0, 0, 0, 0, fill="#74685d")
     cards = []
-    for headline, caption, action in (
-        ("Find servers", "Java & Bedrock server list", finder_mode),
-        ("Operator Panel", "Manage your server over SSH", operator_mode),
+    for headline, caption, action, icon in (
+        ("Find servers", "Java & Bedrock server list", finder_mode, "finder"),
+        ("Operator Panel", "Manage your server over SSH", operator_mode, "operator"),
     ):
-        button = ttk.Button(selector, text=headline, style="Launcher.TButton", command=action)
+        button = ttk.Button(selector, text=headline, style="Launcher.TButton", command=action,
+                            image=pixel_icon(selector, icon, large=True), compound="left")
         button_id = selector.create_window(0, 0, window=button, anchor="nw")
         caption_id = selector.create_text(0, 0, text=caption, fill=TEXT_MUTED,
                                           font=(font_family, 10), anchor="nw")
         cards.append((button, button_id, caption_id))
-    update = ttk.Button(selector, text="Automatic Update…", command=lambda: show_updates(root, root.destroy))
+    update = ttk.Button(selector, text="Automatic Update…", image=pixel_icon(selector, "refresh"), compound="left",
+                        command=lambda: show_updates(root, root.destroy))
     update_win = selector.create_window(0, 0, window=update, anchor="se")
 
     def toggle_fullscreen(_event=None) -> str:

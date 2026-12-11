@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 
 from . import __version__
 from .images import server_images
@@ -50,9 +50,9 @@ from .theme import (
     load_minecraft_font,
     pixel_size,
     refresh_mc_button,
-    register_icon_pil,
     toggle_fullscreen,
 )
+from .ui_icons import pixel_icon
 from .update_window import show_updates
 from .usage import format_bytes, working_set_bytes
 
@@ -80,46 +80,6 @@ class ResultPage:
     live: bool = True
     through: int = 0
     filters: ResultFilters = ResultFilters()
-
-
-def toolbar_icons(root: tk.Tk) -> dict[str, ImageTk.PhotoImage]:
-    pil_icons: dict[str, Image.Image] = {}
-    start_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(start_img)
-    for col in range(9):
-        inset = (col + 1) // 2
-        sd.line((4 + col, 4 + inset, 4 + col, 13 - inset), fill="#006600")
-        sd.line((3 + col, 3 + inset, 3 + col, 12 - inset), fill="#55FF55")
-    pil_icons["start"] = start_img
-
-    pause_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    pd = ImageDraw.Draw(pause_img)
-    pd.rectangle((5, 4, 7, 13), fill="#553300")
-    pd.rectangle((10, 4, 12, 13), fill="#553300")
-    pd.rectangle((4, 3, 6, 12), fill="#FFFF55")
-    pd.rectangle((9, 3, 11, 12), fill="#FFFF55")
-    pil_icons["pause"] = pause_img
-
-    stop_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    std = ImageDraw.Draw(stop_img)
-    std.rectangle((4, 4, 13, 13), fill="#550000")
-    std.rectangle((3, 3, 12, 12), fill="#FF5555")
-    pil_icons["stop"] = stop_img
-
-    exp_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
-    ed = ImageDraw.Draw(exp_img)
-    ed.rectangle((3, 3, 14, 14), fill="#003333")
-    ed.rectangle((2, 2, 13, 13), fill="#00AAAA")
-    ed.rectangle((4, 3, 11, 6), fill="#55FFFF")
-    ed.rectangle((5, 9, 10, 12), fill="#FFFFFF")
-    pil_icons["export"] = exp_img
-
-    icons: dict[str, ImageTk.PhotoImage] = {}
-    for name, pil_img in pil_icons.items():
-        photo = ImageTk.PhotoImage(pil_img, master=root)
-        register_icon_pil(root, photo, pil_img)
-        icons[name] = photo
-    return icons
 
 
 class FinderWindow:
@@ -291,7 +251,6 @@ class FinderWindow:
         self.settings_button.pack(side="right")
         ttk.Button(heading, text="Saved servers…", command=self.open_saved_servers).pack(side="right", padx=(0, 6))
         ttk.Separator(self.workspace).pack(fill="x", padx=7)
-        self.icons = toolbar_icons(self.root)
         self.root.bind("<F11>", lambda _event: toggle_fullscreen(self.root))
 
     def toggle_scan_setup(self) -> None:
@@ -355,12 +314,12 @@ class FinderWindow:
             entry.grid(row=row, column=1, sticky="ew", pady=row_gap)
             self.settings_controls.append(entry)
         ttk.Separator(box).grid(row=13, column=0, columnspan=2, sticky="ew", pady=gap)
-        self.start_button = ttk.Button(box, text="Start scan", image=self.icons["start"], compound="left",
+        self.start_button = ttk.Button(box, text="Start scan", image=pixel_icon(self.root, "start"), compound="left",
                                        command=self.start)
         self.start_button.grid(row=14, column=0, columnspan=2, sticky="ew")
-        self.pause_button = ttk.Button(box, text="Pause", image=self.icons["pause"], compound="left", command=self.pause)
+        self.pause_button = ttk.Button(box, text="Pause", image=pixel_icon(self.root, "pause"), compound="left", command=self.pause)
         self.pause_button.grid(row=15, column=0, sticky="ew", padx=(0, 4), pady=(4, 0))
-        self.stop_button = ttk.Button(box, text="Stop", image=self.icons["stop"], compound="left", command=self.stop)
+        self.stop_button = ttk.Button(box, text="Stop", image=pixel_icon(self.root, "stop"), compound="left", command=self.stop)
         self.stop_button.grid(row=15, column=1, sticky="ew", pady=(4, 0))
 
     def create_tabs(self, parent: ttk.Frame) -> None:
@@ -399,11 +358,13 @@ class FinderWindow:
 
         result_actions = ttk.Frame(self.results_tab)
         result_actions.grid(row=2, column=0, sticky="ew", pady=(6, 0))
-        self.refresh_button = ttk.Button(result_actions, text="Refresh", command=self.refresh)
+        self.refresh_button = ttk.Button(result_actions, text="Refresh", image=pixel_icon(result_actions, "refresh"),
+                                         compound="left", command=self.refresh)
         self.refresh_button.pack(side="left", padx=(0, 5))
-        self.add_button = ttk.Button(result_actions, text="Add to Minecraft…", command=self.add_to_minecraft)
+        self.add_button = ttk.Button(result_actions, text="Add to Minecraft…",
+                                     image=pixel_icon(result_actions, "add"), compound="left", command=self.add_to_minecraft)
         self.add_button.pack(side="left", padx=(0, 5))
-        self.export_button = ttk.Button(result_actions, text="Export CSV", image=self.icons["export"],
+        self.export_button = ttk.Button(result_actions, text="Export CSV", image=pixel_icon(self.root, "export"),
                                         compound="left", command=self.export)
         self.export_button.pack(side="right")
 
@@ -702,7 +663,7 @@ class FinderWindow:
         busy = self.session is not None
         scanning = busy and self.state != "Stopping"
         pause_label = "Resume" if self.state == "Paused" else "Pause"
-        pause_icon = self.icons["start" if self.state == "Paused" else "pause"]
+        pause_icon = pixel_icon(self.root, "start" if self.state == "Paused" else "pause")
         idle_state = "disabled" if busy else "normal"
         active_state = "normal" if scanning else "disabled"
         start_state = "normal" if not busy and not any((self.page_future, self.export_future, self.open_future)) else "disabled"
