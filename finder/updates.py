@@ -29,8 +29,11 @@ REPOSITORY = "lvlahti/Minecraft_server_finder"
 RELEASES_PAGE = f"https://github.com/{REPOSITORY}/releases"
 RELEASES_API = f"https://api.github.com/repos/{REPOSITORY}/releases"
 WINDOWS_ASSET = "Minecraft-Server-Finder.exe"
+CLASSIC_ASSET = "Minecraft-Server-Finder-Classic.exe"
+MODERN_ASSET = "Minecraft-Server-Finder-Modern.exe"
 DOWNLOAD_HOSTS = frozenset({"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"})
-VERSION_PATTERN = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-preview\.([1-9][0-9]*))?")
+VERSION_PATTERN = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(alpha|beta|preview|rc)\.([1-9][0-9]*))?")
+CHANNEL_ORDER = {"alpha": 0, "beta": 1, "preview": 2, "rc": 3, None: 4}
 DIGEST_PATTERN = re.compile(r"[a-f0-9]{64}")
 STAGE_PREFIX = ".finder-update-"
 STAGE_NAME = re.compile(r"\.finder-update-[a-z0-9_]+")
@@ -59,52 +62,72 @@ class UpdateRelease:
     tag: str
     size: int
     digest: str
+    filename: str = WINDOWS_ASSET
 
     @property
     def download_url(self) -> str:
-        return f"{RELEASES_PAGE}/download/{self.tag}/{WINDOWS_ASSET}"
+        return f"{RELEASES_PAGE}/download/{self.tag}/{self.filename}"
 
 
-def version_key(text: str) -> tuple[int, int, int, bool, int] | None:
+def version_key(text: str) -> tuple[int, int, int, int, int] | None:
     match = VERSION_PATTERN.fullmatch(text) if len(text) <= 40 else None
     if match is None:
         return None
-    major, minor, patch, preview = match.groups()
-    return int(major), int(minor), int(patch), preview is None, int(preview or 0)
+    major, minor, patch, channel_name, channel_number = match.groups()
+    return int(major), int(minor), int(patch), CHANNEL_ORDER[channel_name], int(channel_number or 0)
 
 
-def select_update(releases: Iterable[object], current: str) -> UpdateRelease | None:
+def track_asset(releases: Iterable[object], current: str, track: str, filename: str, *,
+                major: int | None = None, legacy: str | None = None,
+                before_legacy: tuple[int, int, int] | None = None) -> tuple[str, dict, str] | None:
     installed = version_key(current)
     if installed is None:
         raise UpdateError("This build has an unrecognized version number.")
-    newest = installed
     candidate = None
+    rank = (installed, False)
     for release in releases:
         if not isinstance(release, dict) or release.get("draft") is not False:
             continue
         tag = release.get("tag_name")
-        key = version_key(tag) if isinstance(tag, str) and tag.startswith("v") else None
-        if not key or key <= newest:
+        if not isinstance(tag, str):
             continue
-        preview = not key[3]
-        if release.get("prerelease") is not preview or (preview and installed[3]):
+        dedicated = tag.startswith(f"{track}-v")
+        key = version_key(tag[len(track) + 1:]) if dedicated else version_key(tag) if legacy and tag.startswith("v") else None
+        if not key or key <= installed or major is not None and key[0] != major:
+            continue
+        if not dedicated and before_legacy is not None and key[:3] >= before_legacy:
+            continue
+        if (key, dedicated) <= rank:
+            continue
+        preview = key[3] != CHANNEL_ORDER[None]
+        if release.get("prerelease") is not preview or (preview and installed[3] == CHANNEL_ORDER[None]):
             continue
         assets = release.get("assets")
         if not isinstance(assets, list):
             continue
-        asset = next((item for item in assets if isinstance(item, dict) and item.get("name") == WINDOWS_ASSET
+        asset_name = filename if dedicated else legacy
+        asset = next((item for item in assets if isinstance(item, dict) and item.get("name") == asset_name
                       and item.get("state") == "uploaded"), None)
         if asset is not None:
-            newest, candidate = key, (tag, asset)
-    if candidate is None:
+            rank, candidate = (key, dedicated), (tag, asset, asset_name)
+    return candidate
+
+
+def select_update(releases: Iterable[object], current: str, *, edition: str = "classic") -> UpdateRelease | None:
+    tracks = {"classic": (CLASSIC_ASSET, 1, WINDOWS_ASSET), "modern": (MODERN_ASSET, 2, None)}
+    if edition not in tracks:
+        raise UpdateError("This desktop edition has no release track.")
+    filename, major, legacy = tracks[edition]
+    selected = track_asset(releases, current, edition, filename, major=major, legacy=legacy)
+    if selected is None:
         return None
-    tag, asset = candidate
+    tag, asset, name = selected
     size = asset.get("size")
     raw_digest = asset.get("digest")
     digest = raw_digest.lower()[7:] if isinstance(raw_digest, str) and raw_digest.startswith("sha256:") else ""
     if type(size) is not int or size < 64 or not DIGEST_PATTERN.fullmatch(digest):
         raise UpdateError("GitHub did not provide a valid size and SHA-256 for the new Windows release.")
-    update = UpdateRelease(tag, size, digest)
+    update = UpdateRelease(tag, size, digest, name)
     if asset.get("browser_download_url") != update.download_url:
         raise UpdateError("GitHub returned an unexpected link for the new Windows release.")
     return update
@@ -157,8 +180,8 @@ def published_releases() -> Iterator[object]:
             return
 
 
-def check_for_update(current: str = __version__) -> UpdateRelease | None:
-    return select_update(published_releases(), current)
+def check_for_update(current: str = __version__, *, edition: str = "classic") -> UpdateRelease | None:
+    return select_update(published_releases(), current, edition=edition)
 
 
 def portable_executable() -> Path | None:

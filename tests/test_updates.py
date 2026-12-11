@@ -8,10 +8,10 @@ from unittest import TestCase, mock
 from finder import updates
 
 
-def release_row(tag: str) -> dict:
-    release = updates.UpdateRelease(tag, 100, "f" * 64)
-    return {"tag_name": tag, "draft": False, "prerelease": "-preview." in tag, "assets": [
-        {"name": updates.WINDOWS_ASSET, "state": "uploaded", "size": release.size,
+def release_row(tag: str, filename=updates.WINDOWS_ASSET) -> dict:
+    release = updates.UpdateRelease(tag, 100, "f" * 64, filename)
+    return {"tag_name": tag, "draft": False, "prerelease": any(f"-{kind}." in tag for kind in ("alpha", "beta", "preview", "rc")), "assets": [
+        {"name": filename, "state": "uploaded", "size": release.size,
          "digest": "sha256:" + release.digest, "browser_download_url": release.download_url},
     ]}
 
@@ -21,6 +21,23 @@ def x64_payload() -> bytes:
 
 
 class ReleaseSelectionTests(TestCase):
+    def test_editions_ignore_other_tracks_and_classic_prefers_its_dedicated_asset(self):
+        releases = [release_row("v1.26.0"), release_row("classic-v1.26.0", updates.CLASSIC_ASSET),
+                    release_row("v9.0.0"), release_row("modern-v2.8.0", updates.MODERN_ASSET),
+                    release_row("android-v8.0.0", updates.CLASSIC_ASSET)]
+        classic = updates.select_update(releases, "1.25.0-preview.1")
+        self.assertEqual((classic.tag, classic.filename), ("classic-v1.26.0", updates.CLASSIC_ASSET))
+        modern = updates.select_update(releases, "2.0.0-rc.1", edition="modern")
+        self.assertEqual((modern.tag, modern.filename), ("modern-v2.8.0", updates.MODERN_ASSET))
+
+    def test_modern_prerelease_order_and_asset_identity(self):
+        releases = [release_row("modern-v2.0.0-alpha.10", updates.MODERN_ASSET),
+                    release_row("modern-v2.0.0-beta.2", updates.MODERN_ASSET),
+                    release_row("modern-v2.0.0-rc.1", updates.MODERN_ASSET),
+                    release_row("modern-v2.0.0", updates.CLASSIC_ASSET)]
+        self.assertEqual(updates.select_update(releases, "2.0.0-alpha.1", edition="modern").tag, "modern-v2.0.0-rc.1")
+        self.assertIsNone(updates.select_update(releases, "2.0.0", edition="modern"))
+
     def test_preview_picks_newest_eligible_desktop_version(self):
         desktop = release_row("v1.15.0-preview.11")
         older = release_row("v1.15.0-preview.9")

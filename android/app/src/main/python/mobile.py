@@ -412,12 +412,12 @@ class Operator:
 
 
 class Runtime:
-    def __init__(self, directory):
+    def __init__(self, directory, version=None):
         self.path = Path(directory).resolve()
         (self.path / "exports").mkdir(parents=True, exist_ok=True)
         self.finder = Finder(self.path)
         self.operator = Operator(self.path)
-        self.updates = AndroidUpdates(self.path / "updates")
+        self.updates = AndroidUpdates(self.path / "updates", version)
 
     def dispatch(self, method, encoded):
         finder, op = self.finder, self.operator
@@ -447,8 +447,8 @@ class Runtime:
         self.operator.disconnect()
 
 
-def create_runtime(directory):
-    return Runtime(directory)
+def create_runtime(directory, version=None):
+    return Runtime(directory, version)
 
 
 def calendar_date(value, jalali=False):

@@ -1109,7 +1109,7 @@ class FinderWindow:
         )
 
     def about(self) -> None:
-        messagebox.showinfo("About", f"Minecraft Server Finder {__version__}\nJava and Bedrock server discovery",
+        messagebox.showinfo("About", f"Minecraft Server Finder Classic {__version__}\nJava and Bedrock server discovery",
                             parent=self.root)
 
     def update_restart_blocker(self) -> str:

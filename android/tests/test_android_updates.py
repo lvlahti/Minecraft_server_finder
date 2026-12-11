@@ -22,6 +22,12 @@ def release(tag, *, android=True, draft=False):
 
 
 class AndroidUpdateTests(TestCase):
+    def test_android_ignores_classic_bundle_and_legacy_migration_alias(self):
+        rows = [release("classic-v1.26.0"), release("v1.26.0"),
+                release("modern-v2.0.0"), release("android-v1.22.0")]
+        self.assertEqual(select_release(rows, "1.21.0").tag, "android-v1.22.0")
+        self.assertIsNone(select_release(rows[:-1], "1.21.0"))
+
     def test_preview_selects_apk_and_ignores_desktop_only_and_drafts(self):
         rows = [release("v1.20.0-preview.1", android=False), release("v1.19.0-preview.1", draft=True),
                 release("v1.18.0-preview.1")]

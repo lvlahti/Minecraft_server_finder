@@ -4,9 +4,8 @@ from dataclasses import asdict, dataclass
 from hashlib import sha256
 from pathlib import Path
 
-from finder import __version__
 from finder.updates import (BLOCK_SIZE, DIGEST_PATTERN, DOWNLOAD_HOSTS, RELEASES_PAGE,
-                            UpdateError, open_release_url, published_releases, version_key)
+                            UpdateError, open_release_url, published_releases, track_asset)
 
 ANDROID_ASSET = "Minecraft-Server-Finder-Android.apk"
 MAX_APK = 256 * 1024 * 1024
@@ -24,30 +23,13 @@ class AndroidRelease:
 
 
 def select_release(releases, current):
-    installed = version_key(current)
-    if installed is None:
+    if not current:
         raise UpdateError("Unrecognized Android version.")
-    newest, candidate = installed, None
-    for release in releases:
-        if not isinstance(release, dict) or release.get("draft") is not False:
-            continue
-        tag = release.get("tag_name")
-        key = version_key(tag) if isinstance(tag, str) and tag.startswith("v") else None
-        if not key or key <= newest:
-            continue
-        preview = not key[3]
-        if release.get("prerelease") is not preview or (preview and installed[3]):
-            continue
-        assets = release.get("assets")
-        if not isinstance(assets, list):
-            continue
-        for asset in assets:
-            if isinstance(asset, dict) and asset.get("name") == ANDROID_ASSET and asset.get("state") == "uploaded":
-                newest, candidate = key, (tag, asset)
-                break
+    candidate = track_asset(releases, current, "android", ANDROID_ASSET,
+                            legacy=ANDROID_ASSET, before_legacy=(1, 26, 0))
     if candidate is None:
         return None
-    tag, asset = candidate
+    tag, asset, _ = candidate
     size, digest = asset.get("size"), asset.get("digest")
     if type(size) is not int or not 100 <= size <= MAX_APK or not isinstance(digest, str):
         raise UpdateError("GitHub did not report a valid APK size or digest.")
@@ -60,13 +42,14 @@ def select_release(releases, current):
 
 
 class AndroidUpdates:
-    def __init__(self, directory):
+    def __init__(self, directory, version=None):
         self.directory = Path(directory)
+        self.version = version
         self.release = None
 
     def check(self):
-        self.release = select_release(published_releases(), __version__)
-        return {"installed": __version__, "release": asdict(self.release) if self.release else None}
+        self.release = select_release(published_releases(), self.version)
+        return {"installed": self.version, "release": asdict(self.release) if self.release else None}
 
     def download(self, tag):
         release = self.release

@@ -97,7 +97,8 @@ public final class FinderActivity extends Activity {
             if (!Python.isStarted()) {
                 Python.start(new AndroidPlatform(getApplicationContext()));
             }
-            runtime = Python.getInstance().getModule("mobile").callAttr("create_runtime", getFilesDir().getPath());
+            runtime = Python.getInstance().getModule("mobile").callAttr("create_runtime",
+                    getFilesDir().getPath(), BuildConfig.VERSION_NAME);
         }
         return runtime;
     }
