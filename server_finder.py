@@ -12,7 +12,7 @@ from finder.diagnostics import record, record_callback_error, start_diagnostics
 from finder.operator_ssh import SSHLogin
 from finder.operator_window import OperatorDialog
 from finder.theme import (BORDER, FACE, PANEL_BG, TEXT, TEXT_MUTED, apply_minecraft_theme,
-                          launcher_background, load_launcher_background, load_minecraft_font, pixel_size,
+                          launcher_background, load_launcher_background, load_launcher_tile, load_minecraft_font, pixel_size,
                           refresh_mc_button)
 from finder.update_window import show_updates
 from finder.updates import APPLY_UPDATE, acknowledge_restart, apply_update_command
@@ -38,7 +38,8 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
     direction: bool | None = None
     origin = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
     local_background = load_launcher_background(origin)
-    record(f"Launcher background: {'local WebP' if local_background is not None else 'built-in tile'}")
+    dirt_tile = load_launcher_tile(pixel_size(root, 3))
+    record(f"Launcher background: {'local WebP' if local_background is not None else 'pixel tile'}")
 
     def leave_startup() -> None:
         if repaint is not None:
@@ -98,8 +99,8 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
         nonlocal backdrop, repaint, direction
         repaint = None
         width, height = max(1, selector.winfo_width()), max(1, selector.winfo_height())
-        backdrop = ImageTk.PhotoImage(launcher_background(local_background, (width, height),
-                                                         scale=pixel_size(root, 6)), master=selector)
+        backdrop = ImageTk.PhotoImage(launcher_background(local_background, (width, height), tile=dirt_tile),
+                                     master=selector)
         selector.itemconfigure(background_id, image=backdrop)
         horizontal = width >= pixel_size(root, 650)
         if direction != horizontal:

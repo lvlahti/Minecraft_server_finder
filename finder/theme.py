@@ -14,7 +14,7 @@ from tkinter import font, ttk
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont, ImageOps, ImageTk
 
-from .mc_assets import _procedural_dirt
+from .mc_assets import _procedural_dirt, read_mc_texture
 
 # Classic Minecraft Menu & Multiplayer palette
 FACE = "#181512"
@@ -174,27 +174,27 @@ def load_launcher_background(directory: Path) -> Image.Image | None:
     return None
 
 
-def launcher_background(image: Image.Image | None, size: tuple[int, int], *, scale: int = 4) -> Image.Image:
+def load_launcher_tile(scale: int) -> Image.Image:
+    """Read the player's installed texture and scale each texel by an integer."""
+    texture = read_mc_texture("block/dirt.png")
+    if texture is None or texture.size != (16, 16):
+        return make_dirt_tile(scale=scale)
+    shaded = ImageEnhance.Brightness(texture.convert("RGB")).enhance(0.52)
+    edge = texture.width * scale
+    return shaded.resize((edge, edge), Image.Resampling.NEAREST)
+
+
+def launcher_background(image: Image.Image | None, size: tuple[int, int], *, tile: Image.Image) -> Image.Image:
     if image is not None:
         return ImageOps.fit(image, size, method=Image.Resampling.NEAREST)
-    return make_tiled_dirt(*size, scale=scale)
-
-
-def make_dark_dirt_tile(scale: int = 4) -> Image.Image:
-    """Load a darker dirt tile for recessed panels."""
-    return make_dirt_tile(scale=scale, brightness=0.24)
-
-
-def make_tiled_dirt(width: int, height: int, *, dark: bool = False, scale: int = 4) -> Image.Image:
-    """Tile the Minecraft dirt texture across an arbitrary (width, height) canvas."""
-    width = max(1, width)
-    height = max(1, height)
-    tile = make_dark_dirt_tile(scale=scale) if dark else make_dirt_tile(scale=scale)
+    width, height = size
     tw, th = tile.size
-    canvas = Image.new("RGBA", (width, height))
+    canvas = Image.new("RGB", size)
+    strip = Image.new("RGB", (width, th))
+    for x in range(0, width, tw):
+        strip.paste(tile, (x, 0))
     for y in range(0, height, th):
-        for x in range(0, width, tw):
-            canvas.paste(tile, (x, y))
+        canvas.paste(strip, (0, y))
     return canvas
 
 

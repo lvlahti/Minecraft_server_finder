@@ -219,4 +219,4 @@ From the repository directory, using the environment created above:
 
 Open `dist\Minecraft-Server-Finder-Minecraft-Theme.exe` to run the portable build. The app's updater accepts `minecraft-theme-v*` releases with that filename.
 
-To use a personal startup background, put `Overworld_background.webp` next to the executable. The launcher preserves the image's pixel edges when scaling. Press F11 to switch between full-screen and windowed mode on the startup screen.
+The startup background repeats the dirt texture from an installed Minecraft client. Its pixels stay the same size as the window expands. The app uses a built-in tile when a compatible client texture is unavailable. To override the tiled background with a personal image, put `Overworld_background.webp` next to the executable. Press F11 to switch between full-screen and windowed mode on the startup screen.
