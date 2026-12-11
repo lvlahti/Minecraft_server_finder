@@ -24,7 +24,7 @@ Install the first update-capable EXE, v1.15.0-preview.1, from GitHub Releases. O
 
 Preview builds can receive newer previews and stable releases. Stable builds receive stable releases. Classic uses `classic-v1.X.Y` and Android uses `android-vX.Y.Z`. The unprefixed compatibility release offers matching binaries under the filenames recognized by earlier Windows and Android updaters. If Windows blocks writes in the EXE folder, use the Classic download above. Install the matching Bridge manually on the server. [Legacy updater migration](https://github.com/lvlahti/Minecraft_server_finder/releases/tag/v1.26.0)
 
-On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](android/README.md)
+On Android, Java multiplayer lists and client art archives open through the document picker. [Android source and build instructions](https://github.com/lvlahti/Minecraft_server_finder/blob/apk/android/README.md)
 
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
