@@ -29,7 +29,7 @@ On Android, Java multiplayer lists and client art archives open through the docu
 1. Enter the first and last IPs of a network you manage or have permission to check. You can also enter an IPv4 CIDR such as `192.168.0.0/22` in **Start IP or CIDR**. The end field is disabled in CIDR mode and the full block is checked. Use the same IP twice to check one host.
 2. Select Java Edition, Bedrock Edition, or both. The default ports are `25565` for Java and `19132` for Bedrock. Enable **Custom port** to use one port for all selected editions.
 3. Choose **Start**. **Live** displays new results as they arrive. **Pause** lets current checks finish and holds the remaining IPs until you resume. **Stop** cancels the remaining checks and keeps all results collected so far.
-4. Use **Prev** and **Next** to browse results. Clicking a column sorts the results collected at that moment. Choose **Live** to return to new results. Select a row to read its message or double-click it to copy its address. **Export CSV** saves every result collected when you confirm the export.
+4. Use **Prev** and **Next** to browse results. Clicking a column sorts the results collected at that moment. Choose **Live** to return to new results. Select a row to read its message or double-click it to copy its address. **Export CSV** saves every result collected when you confirm the export..
 
 After a scan, choose **Refresh Servers** to update the saved servers' status using their original edition and port. It uses the timeout and worker settings from the scan. **No reply** means the server did not answer the refresh. The app keeps the last known details and leaves the ping field empty in subsequent CSV exports.
 
