@@ -1,0 +1,16 @@
+Minecraft Server Finder Modern includes unmodified Qt 6.12.1,
+PySide6 Essentials 6.12.1, and Shiboken6 6.12.1 under LGPL version 3.
+See lgpl-3.0.txt and gpl-3.0.txt in this directory.
+
+Qt source code
+https://download.qt.io/archive/qt/6.12/6.12.1/single/
+https://code.qt.io/cgit/qt/qtbase.git/?h=v6.12.1
+
+PySide6 and Shiboken6 source code
+https://code.qt.io/cgit/pyside/pyside-setup.git/?h=v6.12.1
+
+Application source and tools for rebuilding with a modified Qt runtime
+https://github.com/lvlahti/Minecraft_server_finder/tree/modern-v2.0.0-alpha.1
+See docs/modern-build.md. An unpacked build can use ABI-compatible
+replacement libraries. You may modify the included LGPL libraries and
+reverse engineer the application as needed to debug those modifications.

@@ -1,6 +1,5 @@
 """Live world map for the Windows Operator Panel."""
 
-from base64 import b64decode
 from binascii import Error as Base64Error
 from collections import OrderedDict
 from math import ceil, floor, log2
@@ -15,7 +14,8 @@ from PIL import Image, ImageTk
 
 from .map_controls import MapTools, area_corners
 from .map_regions import MapRegions
-from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image
+from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile
+from .map_transport import fetch_map
 from .minecraft_window import when_finished
 from .operator_bridge import BridgeError, request_json
 from .operator_ssh import SSHError
@@ -399,31 +399,7 @@ class OperatorMap(ttk.Frame):
 
     @staticmethod
     def fetch(connection, requests, store, namespace):
-        responses = []
-        for payload in requests:
-            data = request_json(connection, "/v1/server-map", 512 * 1024, payload)
-            if "compressed" in data or "image" in data:
-                size = (payload["width"], payload["height"])
-                expected = size[0] * size[1] * 3
-                if "compressed" in data:
-                    stream = zlib.decompressobj()
-                    pixels = stream.decompress(b64decode(data["compressed"], validate=True), expected + 1)
-                    if not stream.eof or stream.unused_data:
-                        raise BridgeError("Bridge returned an incomplete map image.")
-                else:
-                    pixels = b64decode(data["image"], validate=True)
-                if len(pixels) != expected:
-                    raise BridgeError("Bridge returned an incomplete map image.")
-                tile = Tile(terrain_image(Image.frombytes("RGB", size, pixels)),
-                            data.get("revision", ""), data["pending"])
-                if data["available"] or not data["pending"]:
-                    data["frame"] = tile
-                    if data["available"]:
-                        store.write(namespace, (payload["x"], payload["z"], payload["step"]), tile)
-            if payload["action"] == "map-image":
-                data["tile"] = payload["x"], payload["z"], payload["step"]
-            responses.append(data)
-        return responses
+        return fetch_map(connection, requests, store, namespace, request=request_json)
 
     def visible_tiles(self, step=None):
         width = self.canvas.winfo_width()

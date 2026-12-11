@@ -5,14 +5,11 @@ from functools import partial
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from .enginehub import point_text, selection_points, worldguard
 from .minecraft_window import when_finished
-from .operator_bridge import BridgeError, fetch_offline, request_json
+from .operator_bridge import BridgeError, fetch_offline
 from .operator_ssh import SSHError
 from .operator_world import ServerPopup, add_scrollbars
-
-
-def worldguard(connection, world, action, **options):
-    return request_json(connection, "/v1/worldguard", 1024 * 1024, {"world": world, "action": action, **options})
 
 
 def grid_table(parent, columns, selectmode="browse", height=9):
@@ -33,23 +30,6 @@ def grid_table(parent, columns, selectmode="browse", height=9):
 def names(row, domain):
     contacts = row.get(domain, [])
     return ", ".join(("Group " if contact["kind"] == "group" else "") + contact["label"] for contact in contacts)
-
-
-def selection_points(raw: str) -> list[dict]:
-    points = []
-    for pair in raw.split(";"):
-        coords = pair.replace(",", " ").split()
-        if len(coords) != 2:
-            raise ValueError("Each point needs an X and a Z. Separate points with semicolons.")
-        x, z = map(int, coords)
-        points.append({"x": x, "z": z})
-    if not 2 <= len(points) <= 64:
-        raise ValueError("Enter two opposite corners or 3–64 polygon vertices.")
-    return points
-
-
-def point_text(points):
-    return "; ".join(f"{point['x']} {point['z']}" for point in points)
 
 
 class WorldGuardPanel(ttk.Frame):

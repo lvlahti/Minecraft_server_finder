@@ -5,15 +5,11 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 from uuid import uuid4
 
+from .enginehub import point_text, selection_points, worldedit
 from .minecraft_window import when_finished
-from .operator_bridge import BridgeError, request_json
-from .operator_regions import grid_table, point_text, selection_points
+from .operator_bridge import BridgeError
+from .operator_regions import grid_table
 from .operator_ssh import SSHError
-
-
-def worldedit(connection, session, action, **options):
-    return request_json(connection, "/v1/worldedit", 128 * 1024,
-                        {"session": session, "action": action, **options})
 
 
 OPERATIONS = ("Set", "Replace", "Walls", "Outline", "Stack", "Move", "Copy", "Cut", "Paste")
