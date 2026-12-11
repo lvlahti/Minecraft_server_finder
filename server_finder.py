@@ -5,13 +5,13 @@ import sys
 import tkinter as tk
 from tkinter import ttk
 
-from PIL import ImageTk
+from PIL import Image, ImageDraw, ImageFilter, ImageTk
 
 from finder.clipboard import install_clipboard_shortcuts
 from finder.diagnostics import record, record_callback_error, start_diagnostics
 from finder.operator_ssh import SSHLogin
 from finder.operator_window import OperatorDialog
-from finder.theme import (BORDER, FACE, PANEL_BG, TEXT, TEXT_MUTED, apply_minecraft_theme,
+from finder.theme import (FACE, TEXT, TEXT_MUTED, apply_minecraft_theme,
                           launcher_background, load_launcher_background, load_launcher_tile, load_minecraft_font, pixel_size,
                           refresh_mc_button)
 from finder.update_window import show_updates
@@ -34,8 +34,8 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
     selector = tk.Canvas(root, background=FACE, highlightthickness=0)
     selector.pack(fill="both", expand=True)
     backdrop: ImageTk.PhotoImage | None = None
+    glass: ImageTk.PhotoImage | None = None
     repaint: str | None = None
-    direction: bool | None = None
     origin = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
     local_background = load_launcher_background(origin)
     dirt_tile = load_launcher_tile(pixel_size(root, 3))
@@ -56,29 +56,22 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
         leave_startup()
         OperatorDialog(root, history_path.with_name("operator-known-hosts"), SSHLogin(), standalone=True)
 
-    panel = tk.Frame(selector, background=PANEL_BG, highlightbackground=BORDER, highlightthickness=2,
-                     padx=pixel_size(root, 24), pady=pixel_size(root, 22))
-    title = tk.Label(panel, text="Server Finder", background=PANEL_BG, foreground=TEXT,
-                     font=(font_family, 31, "bold"), anchor="w")
-    title.pack(fill="x")
-    tk.Label(panel, text="Find servers or open the operator workspace.", background=PANEL_BG,
-             foreground=TEXT_MUTED, font=(font_family, 10), anchor="w", justify="left").pack(fill="x", pady=(4, 16))
-    ttk.Separator(panel).pack(fill="x")
-    buttons = ttk.Frame(panel)
-    buttons.pack(fill="x", pady=(15, 0))
-    buttons.columnconfigure(0, weight=1)
-    buttons.columnconfigure(1, weight=1)
+    background_id = selector.create_image(0, 0, anchor="nw")
+    glass_id = selector.create_image(0, 0, anchor="nw")
+    title = selector.create_text(0, 0, text="Server Finder", fill=TEXT, anchor="nw")
+    subtitle = selector.create_text(0, 0, text="Find servers or open the operator workspace.",
+                                    fill=TEXT_MUTED, font=(font_family, 10), anchor="nw")
+    divider = selector.create_line(0, 0, 0, 0, fill="#74685d")
     cards = []
     for headline, caption, action in (
         ("Find servers", "Java & Bedrock server list", finder_mode),
         ("Operator Panel", "Manage your server over SSH", operator_mode),
     ):
-        card = ttk.Frame(buttons, padding=(4, 4))
-        button = ttk.Button(card, text=headline, style="Launcher.TButton", command=action)
-        button.pack(fill="x", ipady=pixel_size(root, 7))
-        ttk.Label(card, text=caption, style="Muted.TLabel").pack(anchor="w", padx=4, pady=(5, 0))
-        cards.append((card, button))
-    panel_win = selector.create_window(width // 2, height // 2, window=panel)
+        button = ttk.Button(selector, text=headline, style="Launcher.TButton", command=action)
+        button_id = selector.create_window(0, 0, window=button, anchor="nw")
+        caption_id = selector.create_text(0, 0, text=caption, fill=TEXT_MUTED,
+                                          font=(font_family, 10), anchor="nw")
+        cards.append((button, button_id, caption_id))
     update = ttk.Button(selector, text="Automatic Update…", command=lambda: show_updates(root, root.destroy))
     update_win = selector.create_window(0, 0, window=update, anchor="se")
 
@@ -92,26 +85,49 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
     screen_button = ttk.Button(selector, text="Full screen", command=toggle_fullscreen)
     screen_win = selector.create_window(0, 0, window=screen_button, anchor="ne")
     fullscreen_binding = root.bind("<F11>", toggle_fullscreen, add="+")
-    background_id = selector.create_image(0, 0, anchor="nw")
-    selector.tag_lower(background_id)
 
     def redraw() -> None:
-        nonlocal backdrop, repaint, direction
+        nonlocal backdrop, glass, repaint
         repaint = None
         width, height = max(1, selector.winfo_width()), max(1, selector.winfo_height())
-        backdrop = ImageTk.PhotoImage(launcher_background(local_background, (width, height), tile=dirt_tile),
-                                     master=selector)
+        background = launcher_background(local_background, (width, height), tile=dirt_tile)
+        backdrop = ImageTk.PhotoImage(background, master=selector)
         selector.itemconfigure(background_id, image=backdrop)
-        horizontal = width >= pixel_size(root, 650)
-        if direction != horizontal:
-            direction = horizontal
-            title.configure(font=(font_family, 31 if horizontal else 23, "bold"))
-            for index, (card, _) in enumerate(cards):
-                card.grid(row=0 if horizontal else index, column=index if horizontal else 0,
-                          columnspan=1 if horizontal else 2, sticky="ew", pady=(0, 5))
-        margin = pixel_size(root, 20)
-        selector.coords(panel_win, width // 2, height // 2)
-        selector.itemconfigure(panel_win, width=max(1, min(pixel_size(root, 800), width - 2 * margin)))
+
+        def px(value: int) -> int:
+            return pixel_size(root, value)
+
+        horizontal = width >= px(650)
+        margin = px(20)
+        panel_width = max(1, min(px(800), width - 2 * margin))
+        panel_height = px(228 if horizontal else 316)
+        left, top = (width - panel_width) // 2, (height - panel_height) // 2
+        right, bottom = left + panel_width, top + panel_height
+        blurred = background.crop((left, top, right, bottom)).convert("RGB").filter(ImageFilter.GaussianBlur(px(3)))
+        tint = Image.new("RGB", blurred.size, "#141316")
+        pane = Image.blend(blurred, tint, 0.63)
+        ImageDraw.Draw(pane).rectangle((0, 0, panel_width - 1, panel_height - 1), outline="#80776e")
+        glass = ImageTk.PhotoImage(pane, master=selector)
+        selector.coords(glass_id, left, top)
+        selector.itemconfigure(glass_id, image=glass)
+
+        inset = px(26)
+        content_x, content_width = left + inset, max(1, panel_width - 2 * inset)
+        selector.itemconfigure(title, font=(font_family, 31 if horizontal else 23, "bold"))
+        selector.coords(title, content_x, top + px(22))
+        selector.itemconfigure(subtitle, width=content_width)
+        selector.coords(subtitle, content_x, top + px(78 if horizontal else 68))
+        line_y = top + px(110)
+        selector.coords(divider, content_x, line_y, right - inset, line_y)
+        gap = px(10)
+        button_width = (content_width - gap) // 2 if horizontal else content_width
+        for index, (_, button_id, caption_id) in enumerate(cards):
+            x = content_x + index * (button_width + gap) if horizontal else content_x
+            y = top + px(127 if horizontal else 127 + index * 88)
+            selector.coords(button_id, x, y)
+            selector.itemconfigure(button_id, width=max(1, button_width), height=px(52))
+            selector.coords(caption_id, x + px(4), y + px(57))
+
         selector.coords(screen_win, width - margin, margin)
         selector.coords(update_win, width - margin, height - margin)
 
@@ -123,7 +139,7 @@ def show_startup(root: tk.Tk, history_path: Path) -> None:
 
     selector.bind("<Configure>", schedule_redraw)
     schedule_redraw()
-    cards[0][1].focus_set()
+    cards[0][0].focus_set()
 
 
 def main() -> None:
