@@ -38,6 +38,8 @@ from .operator_bridge import (
 from .operator_inventory import InventoryWindow
 from .operator_dimensions import DimensionDialog
 from .operator_give_item import GiveItemDialog
+from .operator_effects import EffectsDialog
+from .item_icons import ItemIcons
 from .operator_health import ServerHealthPanel
 from .operator_login_teleport import LoginTeleportDialog
 from .operator_players_table import OnlinePlayersTable
@@ -774,6 +776,7 @@ class OperatorDialog:
             "inventory": inv,
             "teleport": mgmt,
             "give_item": mgmt,
+            "effects": mgmt,
             "attribute": mgmt,
         }
 
@@ -872,6 +875,12 @@ class OperatorDialog:
         elif action == "attribute":
             if self.can_manage():
                 self.open_attributes(target)
+        elif action == "effects" and self.can_manage():
+            artwork = ItemIcons(self.game_directory, roster.minecraft, self.exports)
+            EffectsDialog(self.window, self.io, connection, artwork, {},
+                          lambda effects: bool(effects) and self.send_game_action(
+                              connection, "Potion Effects", "effects", target, {"effects": effects}
+                          ))
 
     @staticmethod
     def _target_label(target: OperatorPlayer | tuple[OperatorPlayer, ...] | None) -> str:
@@ -1359,6 +1368,7 @@ class OperatorDialog:
             version,
             self.exports,
             lambda options: self.send_game_action(connection, "GiveItem", "give-item", target, options),
+            connection=connection,
         )
 
     @staticmethod

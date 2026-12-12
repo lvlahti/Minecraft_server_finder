@@ -15,6 +15,7 @@ from .item_icons import ItemIcons
 from .mc_assets import discover_minecraft_archives
 from .minecraft_window import when_finished
 from .operator_bridge import give_item_options
+from .operator_effects import EffectsDialog
 from .theme import FACE, GOLD, ROW_ALT, resolve_font_family
 
 FALLBACK_ITEMS: tuple[str, ...] = (
@@ -188,6 +189,8 @@ class GiveItemDialog:
         version: str,
         exports: Path | None,
         on_submit: Callable[[dict], bool],
+        *,
+        connection=None,
     ) -> None:
         self.io = io
         self.on_submit = on_submit
@@ -197,12 +200,14 @@ class GiveItemDialog:
         self.filtered: tuple[str, ...] = self.catalog
         self.selected_item = "minecraft:diamond_sword" if "minecraft:diamond_sword" in self.catalog else self.catalog[0]
         self.enchantments: dict[str, int] = {}
+        self.effects: dict[str, dict] = {}
         self.row_photos: dict[str, ImageTk.PhotoImage] = {}
         self.preview_photo: ImageTk.PhotoImage | None = None
         self.icon_task: Future[dict[str, Image.Image | None]] | None = None
         self.icon_gen = 0
 
         self.window = tk.Toplevel(parent)
+        self.window.withdraw()
         self.window.configure(background=FACE)
         self.window.title(f"GiveItem — {target_label}")
         self.window.transient(parent)
@@ -261,10 +266,11 @@ class GiveItemDialog:
         preview = ttk.Frame(left)
         preview.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
         preview.columnconfigure(1, weight=1)
-        self.preview_icon = tk.Label(
-            preview, width=40, height=40, background="#8B8B8B", relief="sunken", borderwidth=2
-        )
-        self.preview_icon.grid(row=0, column=0, rowspan=2, padx=(0, 8), sticky="w")
+        icon_slot = tk.Frame(preview, width=44, height=44)
+        icon_slot.grid(row=0, column=0, rowspan=2, padx=(0, 8), sticky="w")
+        icon_slot.pack_propagate(False)
+        self.preview_icon = tk.Label(icon_slot, background="#8B8B8B", relief="sunken", borderwidth=2)
+        self.preview_icon.pack(fill="both", expand=True)
         ttk.Label(preview, textvariable=self.preview_title, style="Section.TLabel").grid(row=0, column=1, sticky="w")
         id_row = ttk.Frame(preview)
         id_row.grid(row=1, column=1, sticky="ew", pady=(2, 0))
@@ -324,6 +330,11 @@ class GiveItemDialog:
         ebuttons.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         ttk.Button(ebuttons, text="Remove", command=self.remove_enchantment).pack(side="left")
         ttk.Button(ebuttons, text="Clear Enchants", command=self.clear_enchantments).pack(side="left", padx=(6, 0))
+        if connection is not None:
+            self.effects_button = ttk.Button(right, text="Item Effects…", command=lambda: EffectsDialog(
+                self.window, self.io, connection, self.artwork, self.effects, self.set_effects, "Item Effects"
+            ))
+            self.effects_button.grid(row=6, column=0, sticky="w", pady=(6, 0))
 
         # Footer
         footer = ttk.Frame(panel)
@@ -340,6 +351,7 @@ class GiveItemDialog:
         self.enchant_search.trace_add("write", lambda *_: self._filter_enchants())
         self.render_items()
         self.load_preview_icon(self.selected_item)
+        self.window.deiconify()
         self.search_entry.focus_set()
 
     @staticmethod
@@ -476,12 +488,20 @@ class GiveItemDialog:
         self.preview_title.set(display_item_name(item_id))
         self.load_preview_icon(item_id)
 
+    def set_effects(self, effects: dict) -> bool:
+        self.effects = effects
+        self.effects_button.configure(text=f"Item Effects ({len(effects)})…" if effects else "Item Effects…")
+        return True
+
     def build_payload(self) -> dict:
         item_id = self.custom_item.get().strip()
         if ":" not in item_id and item_id:
             item_id = f"minecraft:{item_id.lower().replace(' ', '_')}"
         amount = int(self.amount.get().strip())
-        return give_item_options(item_id, amount, self.enchantments)
+        payload = give_item_options(item_id, amount, self.enchantments)
+        if self.effects:
+            payload["effects"] = self.effects
+        return payload
 
     def submit(self) -> None:
         try:

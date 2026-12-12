@@ -5,6 +5,8 @@ import static io.github.lvlahti.finderbridge.BridgeHttp.number;
 import static io.github.lvlahti.finderbridge.BridgeHttp.text;
 
 import com.google.gson.JsonArray;
+import java.util.ArrayList;
+import java.util.List;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.net.URL;
@@ -36,6 +38,12 @@ import org.bukkit.ban.ProfileBanList;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.enchantments.Enchantment;
+import org.bukkit.inventory.meta.PotionMeta;
+import org.bukkit.potion.PotionEffect;
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.Consumable;
+import io.papermc.paper.datacomponent.item.consumable.ConsumeEffect;
+import io.papermc.paper.datacomponent.item.consumable.ItemUseAnimation;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import io.papermc.paper.registry.RegistryAccess;
@@ -63,7 +71,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private static final Set<String> MODERATION_ACTIONS = Set.of("kick", "ban");
     private static final Set<String> GAME_ACTIONS = Set.of(
             "gamemode", "teleport-player", "teleport-coordinate", "teleport-warp", "teleport-home",
-            "heal", "kill", "freeze", "attribute", "attribute-reset-all", "jail", "unjail", "burn", "op", "give-item");
+            "heal", "kill", "freeze", "attribute", "attribute-reset-all", "jail", "unjail", "burn", "op", "give-item", "effects");
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
@@ -828,8 +836,18 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     }
 
     private JsonObject playerAction(JsonObject request) {
-        UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
         String action = text(request, "action", 24);
+        if (action.equals("effect-catalog")) {
+            JsonObject result = new JsonObject();
+            result.addProperty("protocol", 1);
+            JsonArray keys = new JsonArray();
+            for (var effect : Registry.EFFECT) {
+                keys.add(effect.getKey().toString());
+            }
+            result.add("effects", keys);
+            return result;
+        }
+        UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
         Player player = getServer().getPlayer(id);
         if (player == null || !player.isOnline()) {
             return null;
@@ -926,6 +944,11 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             case "attribute-reset-all" -> resetAllAttributes(player);
             case "op" -> player.setOp(flag(request, "value"));
             case "give-item" -> giveItem(player, request);
+            case "effects" -> {
+                for (var effect : readEffects(request)) {
+                    player.addPotionEffect(effect);
+                }
+            }
             default -> throw new BridgeHttp.Failure(400);
         }
         getLogger().info("Finder Bridge " + action + " for " + id);
@@ -939,6 +962,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             throw new BridgeHttp.Failure(422);
         }
         int amount = BridgeHttp.integer(request, "amount", 1, 2304);
+        var effects = request.has("effects") ? readEffects(request) : List.<PotionEffect>of();
         Map<Enchantment, Integer> enchants = new HashMap<>();
         if (request.has("enchantments") && !request.get("enchantments").isJsonNull()) {
             var rawEnchants = request.get("enchantments");
@@ -970,12 +994,46 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             for (var entry : enchants.entrySet()) {
                 stack.addUnsafeEnchantment(entry.getKey(), entry.getValue());
             }
+            if (!effects.isEmpty()) {
+                if (stack.getItemMeta() instanceof PotionMeta potion) {
+                    effects.forEach(effect -> potion.addCustomEffect(effect, true));
+                    stack.setItemMeta(potion);
+                } else {
+                    var existing = stack.getData(DataComponentTypes.CONSUMABLE);
+                    var consumable = existing == null
+                            ? Consumable.consumable().consumeSeconds(1.6f).animation(ItemUseAnimation.EAT)
+                            : existing.toBuilder();
+                    stack.setData(DataComponentTypes.CONSUMABLE,
+                            consumable.addEffect(ConsumeEffect.applyStatusEffects(effects, 1f)).build());
+                }
+            }
             Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
             for (ItemStack leftover : overflow.values()) {
                 player.getWorld().dropItemNaturally(player.getLocation(), leftover);
             }
             remaining -= stackSize;
         }
+    }
+
+    private static List<PotionEffect> readEffects(JsonObject request) {
+        var raw = request.get("effects");
+        if (raw == null || !raw.isJsonObject() || raw.getAsJsonObject().isEmpty()
+                || raw.getAsJsonObject().size() > 32) {
+            throw new BridgeHttp.Failure(400);
+        }
+        List<PotionEffect> effects = new ArrayList<>();
+        for (var entry : raw.getAsJsonObject().entrySet()) {
+            NamespacedKey key = NamespacedKey.fromString(entry.getKey());
+            var type = key == null ? null : Registry.EFFECT.get(key);
+            if (type == null || !entry.getValue().isJsonObject()) {
+                throw new BridgeHttp.Failure(422);
+            }
+            JsonObject spec = entry.getValue().getAsJsonObject();
+            int seconds = BridgeHttp.integer(spec, "seconds", 1, Integer.MAX_VALUE / 20);
+            int level = BridgeHttp.integer(spec, "level", 1, 256);
+            effects.add(new PotionEffect(type, seconds * 20, level - 1));
+        }
+        return effects;
     }
 
     private JsonObject batch(JsonObject request) {
@@ -1137,16 +1195,22 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     }
 
     private static void resetAllAttributes(Player player) {
+        boolean rejected = false;
         for (var attribute : Registry.ATTRIBUTE) {
             var instance = player.getAttribute(attribute);
             if (instance == null) {
                 continue;
             }
             try {
-                applyAttributeValue(player, attribute, instance, defaultAttributeValue(attribute, instance));
+                double expected = defaultAttributeValue(attribute, instance);
+                applyAttributeValue(player, attribute, instance, expected);
+                rejected |= Double.compare(instance.getBaseValue(), expected) != 0;
             } catch (IllegalArgumentException ignored) {
-                // Skip non-resettable or clamped attributes if Paper rejects a boundary value
+                rejected = true;
             }
+        }
+        if (rejected) {
+            throw new BridgeHttp.Failure(422);
         }
     }
 

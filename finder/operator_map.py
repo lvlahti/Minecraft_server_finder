@@ -341,8 +341,12 @@ class OperatorMap(ttk.Frame):
                     if (key := data.get("tile")) is not None:
                         self.checked[key] = monotonic()
                         if (frame := data.get("frame")) is not None:
+                            previous = self.tiles.get(key)
+                            if previous is not None and frame.revision and previous.revision == frame.revision:
+                                frame = Tile(previous.image, frame.revision, frame.pending)
+                            else:
+                                redraw = True
                             self.remember(key, frame)
-                            redraw = True
                         elif key in self.tiles:
                             previous = self.tiles[key]
                             self.remember(key, Tile(previous.image, previous.revision, data["pending"]))
@@ -476,8 +480,8 @@ class OperatorMap(ttk.Frame):
             if self.image_key != key:
                 frame = Image.new("RGBA", (width, height), (*BACKGROUND, 255))
                 for left, top, right, bottom, scale, image in layers:
-                    x, y = max(0, floor(left)), max(0, floor(top))
-                    end_x, end_y = min(width, ceil(right)), min(height, ceil(bottom))
+                    x, y = max(0, round(left)), max(0, round(top))
+                    end_x, end_y = min(width, round(right)), min(height, round(bottom))
                     if x >= end_x or y >= end_y:
                         continue
                     part = image.transform((end_x - x, end_y - y), Image.Transform.AFFINE,

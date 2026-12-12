@@ -191,7 +191,6 @@ class MobsPanel(ttk.Frame):
     def render(self) -> None:
         selected = self.table.selection()
         opened = {item for item in self.table.get_children() if self.table.item(item, "open")}
-        old_groups = set(self.table.get_children())
         children = self.table.get_children()
         if children:
             self.table.delete(*children)
@@ -211,7 +210,7 @@ class MobsPanel(ttk.Frame):
                 group_id = f"group:{entity.category}"
                 if not self.table.exists(group_id):
                     self.table.insert("", "end", iid=group_id, text=group,
-                                      open=group_id in opened or group_id not in old_groups or bool(search))
+                                      open=group_id in opened or bool(search))
                 self.rows[entity.kind] = row
                 self.table.insert(group_id, "end", iid=entity.kind, text=name, image=self.check_images[entity.enabled],
                                   values=("On" if entity.enabled else "Off", entity.loaded, entity.saved, row.overrides))

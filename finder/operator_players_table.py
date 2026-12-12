@@ -27,24 +27,25 @@ from .theme import (
     resolve_font_family,
 )
 
-# Exact 8 action buttons replacing the UUID column:
+# Action buttons shown alongside each online player:
 # (action_key, primary_item, fallback_item, single_tooltip, group_tooltip)
 PLAYER_ACTIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ("op", "minecraft:nether_star", "minecraft:gold_ingot", "Make Player Operator", "Make All / Selected Operators"),
-    ("ban", "minecraft:iron_bars", "minecraft:barrier", "Ban Player", "Ban All / Selected"),
+    ("ban", "minecraft:barrier", "minecraft:redstone", "Ban Player", "Ban All / Selected"),
     ("kick", "minecraft:iron_boots", "minecraft:leather_boots", "Kick Player", "Kick All / Selected"),
-    ("jail", "minecraft:iron_chain", "minecraft:chain", "Jail Player", "Jail All / Selected"),
+    ("jail", "minecraft:iron_bars", "minecraft:iron_chain", "Jail Player", "Jail All / Selected"),
     ("inventory", "minecraft:chest", "minecraft:barrel", "Open Inventory", "Browse Inventories"),
-    ("teleport", "minecraft:ender_pearl", "minecraft:compass", "Teleport Player", "Teleport All / Selected"),
-    ("give_item", "minecraft:enchanted_book", "minecraft:book", "GiveItem", "GiveItem to All / Selected"),
-    ("attribute", "minecraft:golden_apple", "minecraft:apple", "Attributes", "Attributes (All / Selected)"),
+    ("teleport", "minecraft:ender_eye", "minecraft:ender_pearl", "Teleport Player", "Teleport All / Selected"),
+    ("give_item", "minecraft:bundle", "minecraft:chest", "GiveItem", "GiveItem to All / Selected"),
+    ("attribute", "minecraft:command_block", "minecraft:comparator", "Attributes", "Attributes (All / Selected)"),
+    ("effects", "minecraft:potion", "minecraft:glass_bottle", "Potion Effects", "Potion Effects (All / Selected)"),
 )
 
 _COL_WIDTHS = {
     "check": 28,
     "avatar": 66,
     "player": 134,
-    "actions": 258,
+    "actions": 286,
     "ping": 58,
     "mode": 98,
     "remaining": 88,
@@ -297,13 +298,18 @@ class OnlinePlayersTable(ttk.Frame):
 
         signature = (
             tuple(
-                (p.uuid, p.name, p.ping, p.mode, p.op, p.jailed, p.frozen, remaining_time(p), player_details(p))
+                (p.uuid, p.name, p.op, p.jailed, p.frozen)
                 for p in players
             ),
             tuple(sorted(self.action_states.items())),
         )
         if signature == self._last_signature:
             self.update_avatars(avatars)
+            for player in players:
+                for column, value in self._player_values(player):
+                    label = self._value_labels[player.uuid, column]
+                    if label.cget("text") != value:
+                        label.configure(text=value)
             return
         self._last_signature = signature
         self._rebuild_rows()
@@ -318,6 +324,7 @@ class OnlinePlayersTable(ttk.Frame):
         self.tooltip.hide()
         for child in self.rows_host.winfo_children():
             child.destroy()
+        self._value_labels: dict[tuple[str, str], tk.Label] = {}
         self._row_frames.clear()
         self._avatar_labels.clear()
         self._check_labels.clear()
@@ -398,7 +405,7 @@ class OnlinePlayersTable(ttk.Frame):
                     return
                 if p is not None:
                     self._select_uuid(p.uuid)
-                    self.on_action(k, p)
+                    self.on_action(k, self.players_by_uuid[p.uuid])
                 else:
                     self.on_action(k, self.bulk_target())
 
@@ -501,9 +508,31 @@ class OnlinePlayersTable(ttk.Frame):
         self._build_icon_buttons(act_cell, bg, player, row_btns)
         self._row_action_buttons[player.uuid] = row_btns
 
+        clickable_widgets: list[tk.Widget] = [row, av_cell, av_lbl, name_cell, name_lbl]
+        for col, txt in self._player_values(player):
+            c = self._make_cell(row, _COL_WIDTHS[col], bg, expand=(col == "playtime"))
+            lbl = tk.Label(
+                c, text=txt, background=bg, foreground=TEXT,
+                font=(self.font_family, 9), anchor="e" if col == "ping" else "w", padx=5,
+                cursor="hand2" if col == "role" else "arrow",
+            )
+            self._value_labels[player.uuid, col] = lbl
+            lbl.pack(fill="both", expand=True)
+            if col == "role":
+                lbl.bind("<Button-1>", lambda _e, uid=player.uuid: (self._select_uuid(uid), self.on_role(self.players_by_uuid[uid])))
+            else:
+                clickable_widgets.append(lbl)
+
+        for w in clickable_widgets:
+            w.bind("<Button-1>", lambda _e, uid=player.uuid: self._select_uuid(uid))
+        for w in (*clickable_widgets, self._value_labels[player.uuid, "role"]):
+            w.bind("<Button-3>", lambda e, uid=player.uuid: (self._select_uuid(uid), self.on_menu(e, self.players_by_uuid[uid])))
+
+    @staticmethod
+    def _player_values(player: OperatorPlayer) -> tuple[tuple[str, str], ...]:
         rem = remaining_time(player)
         last_login, role, playtime = player_details(player)
-        col_values = (
+        return (
             ("ping", str(player.ping)),
             ("mode", player.mode.title() if player.mode else "—"),
             ("remaining", rem),
@@ -511,24 +540,6 @@ class OnlinePlayersTable(ttk.Frame):
             ("role", role),
             ("playtime", playtime),
         )
-        clickable_widgets: list[tk.Widget] = [row, av_cell, av_lbl, name_cell, name_lbl]
-        for col, txt in col_values:
-            c = self._make_cell(row, _COL_WIDTHS[col], bg, expand=(col == "playtime"))
-            lbl = tk.Label(
-                c, text=txt, background=bg, foreground=TEXT,
-                font=(self.font_family, 9), anchor="e" if col == "ping" else "w", padx=5,
-                cursor="hand2" if col == "role" else "arrow",
-            )
-            lbl.pack(fill="both", expand=True)
-            if col == "role":
-                lbl.bind("<Button-1>", lambda _e, p=player: (self._select_uuid(p.uuid), self.on_role(p)))
-            else:
-                clickable_widgets.append(lbl)
-            lbl.bind("<Button-3>", lambda e, p=player: (self._select_uuid(p.uuid), self.on_menu(e, p)))
-
-        for w in clickable_widgets:
-            w.bind("<Button-1>", lambda _e, p=player: self._select_uuid(p.uuid))
-            w.bind("<Button-3>", lambda e, p=player: (self._select_uuid(p.uuid), self.on_menu(e, p)))
 
     def _select_uuid(self, uuid: str | None) -> None:
         if uuid == self.selected_uuid:

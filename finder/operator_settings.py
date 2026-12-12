@@ -560,9 +560,8 @@ class AttributeWindow:
                         raise
                     unsupported = True
                 if unsupported:
-                    changed = [r for r in snapshot if abs(r.base - r.default) > 1e-9] or list(snapshot)
                     last = BatchResult(0, 0)
-                    for row in changed:
+                    for row in snapshot:
                         last = manage_online_players(
                             self.connection,
                             "attribute",

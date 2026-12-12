@@ -70,7 +70,7 @@ class OperatorUIFeatureTests(unittest.TestCase):
             }])
             self.assertTrue(dialog.closed)
 
-    def test_online_players_table_renders_all_row_subset_selection_and_8_actions(self):
+    def test_online_players_table_keeps_rows_during_ping_updates(self):
         try:
             root = tk.Tk()
         except tk.TclError as error:
@@ -96,7 +96,8 @@ class OperatorUIFeatureTests(unittest.TestCase):
         table.set_players((steve, alex), {}, states)
         root.update_idletasks()
 
-        self.assertEqual(len(PLAYER_ACTIONS), 8)
+        self.assertEqual(len(PLAYER_ACTIONS), 9)
+        self.assertIn("effects", table._all_action_buttons)
         self.assertEqual(table._all_name_label.cget("text"), "All")
         self.assertIsNone(table.bulk_target())
 
@@ -116,6 +117,12 @@ class OperatorUIFeatureTests(unittest.TestCase):
         table.on_action("give_item", steve)
         table.on_action("ban", table.bulk_target())
         self.assertEqual(triggered, [("give_item", steve), ("ban", None)])
+
+        from dataclasses import replace
+        original_row = table._row_frames[steve.uuid]
+        table.set_players((replace(steve, ping=31), alex), {}, states)
+        self.assertIs(table._row_frames[steve.uuid], original_row)
+        self.assertEqual(table._value_labels[steve.uuid, "ping"].cget("text"), "31")
 
     def test_attribute_window_maps_icons_and_displays_tree_with_names(self):
         self.assertEqual(attribute_icon_item("minecraft:generic.max_health"), "minecraft:golden_apple")
