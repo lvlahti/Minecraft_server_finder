@@ -549,7 +549,7 @@ class OperatorDialog:
             self.settings = ServerSettingsPanel(self.server_tab, self.io, self.connection)
         elif not roster.server_settings:
             self.clear_settings("Server settings are disabled in this server's Bridge.")
-        if (roster.plugin_controls or roster.entity_controls or roster.luckperms_admin or roster.player_status
+        if (roster.plugin_controls or roster.entity_controls or roster.luckperms_admin or roster.player_status or roster.config_plugins
                 or roster.world_guard or roster.world_edit):
             if self.plugins is None and self.connection is not None:
                 self.plugins_hint.pack_forget()

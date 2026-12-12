@@ -12,6 +12,7 @@ from .operator_bridge import (
 )
 from .operator_jail import JailPolicyWindow, JailWindow
 from .operator_luckperms_window import LuckPermsPanel
+from .operator_plugin_config import PluginConfigEditor
 from .operator_ssh import SSHError
 from .operator_timelimit import TimeLimitPanel
 from .operator_tools import (
@@ -60,6 +61,9 @@ class PluginsPanel:
         bar.pack(side="bottom", fill="x", pady=(6, 0))
         self.refresh_button = ttk.Button(bar, text="Refresh Plugins", command=self.refresh)
         self.refresh_button.pack(side="right")
+        self.config_button = ttk.Button(bar, text="Plugin Configuration…", command=self.open_configuration)
+        self.config_button.pack(side="right", padx=(0, 6))
+        self.config_dialog: tk.Toplevel | None = None
         ttk.Label(bar, textvariable=self.status, wraplength=480).pack(side="left", fill="x", expand=True)
         self.tabs = ttk.Notebook(self.window)
         self.tabs.pack(fill="both", expand=True)
@@ -73,6 +77,24 @@ class PluginsPanel:
         self.player_status.pack(fill="both", expand=True)
         self.guard = WorldGuardPanel(self.tabs, io, connection, navigate, refresh_map)
         self.edit = WorldEditPanel(self.tabs, io, connection, navigate, self.define_region)
+        self.skins = PluginConfigEditor(self.tabs, io, connection, "SkinsRestorer", featured=True)
+        self.other_tab = ttk.Frame(self.tabs, padding=8)
+        ttk.Label(self.other_tab, text="Installed plugin").pack(anchor="w")
+        self.other_plugin = tk.StringVar(self.other_tab)
+        self.other_box = ttk.Combobox(self.other_tab, textvariable=self.other_plugin, state="readonly")
+        self.other_box.pack(anchor="w", pady=(5, 0))
+        self.other_box.bind("<<ComboboxSelected>>", lambda _event: self.controls())
+        ttk.Label(self.other_tab, text="Choose a plugin, then open Plugin Configuration.").pack(anchor="w", pady=(6, 0))
+        self.config_targets = {
+            str(self.auth_tab): ("AuthMe",),
+            str(self.essentials_tab): ("Essentials", "EssentialsX"),
+            str(self.luck_tab): ("LuckPerms",),
+            str(self.time_tab): ("lvl-timelimit", "TimeLimit"),
+            str(self.status_tab): ("lvl-PlayerStatus", "PlayerStatus"),
+            str(self.guard): ("WorldGuard",),
+            str(self.edit): ("WorldEdit", "FastAsyncWorldEdit"),
+            str(self.skins): ("SkinsRestorer",),
+        }
         self.tabs.bind("<<NotebookTabChanged>>", self.plugin_tab_changed)
         self.build_authme()
         self.build_essentials()
@@ -201,15 +223,23 @@ class PluginsPanel:
             self.refresh()
 
     def plugin_tab_changed(self, _event=None):
+        self.controls()
         if self.tabs.select() == str(self.status_tab):
             self.player_status.activate()
         elif self.tabs.select() == str(self.guard):
             self.guard.refresh()
         elif self.tabs.select() == str(self.edit):
             self.edit.refresh()
+        elif self.tabs.select() == str(self.skins) and not self.skins.loaded:
+            self.skins.refresh()
 
     def refresh(self) -> None:
-        if self.tabs.select() == str(self.status_tab):
+        if self.tabs.select() == str(self.skins):
+            self.skins.refresh()
+        elif self.tabs.select() == str(self.other_tab):
+            self.show_tabs()
+            self.status.set("Installed plugins refreshed.")
+        elif self.tabs.select() == str(self.status_tab):
             self.player_status.refresh()
         elif self.tabs.select() == str(self.time_tab):
             self.time_panel.refresh()
@@ -227,18 +257,52 @@ class PluginsPanel:
     def show_tabs(self) -> None:
         auth = bool(self.overview and self.overview.authme_accounts)
         essentials = self.roster.server_settings and (self.roster.essentials or self.roster.entity_controls)
+        claimed = {self.plugin_name(name) for aliases in self.config_targets.values() for name in aliases}
+        others = tuple(sorted((name for name in self.roster.config_plugins if self.plugin_name(name) not in claimed),
+                              key=str.casefold))
+        self.other_box.configure(values=others)
+        if self.other_plugin.get() not in others:
+            self.other_plugin.set(others[0] if others else "")
+        skins = any(self.plugin_name(name) == "skinsrestorer" for name in self.roster.config_plugins)
         for tab, label, visible in ((self.auth_tab, "AuthMe", auth), (self.essentials_tab, "EssentialsX", essentials),
                                     (self.luck_tab, "LuckPerms", self.roster.luckperms_admin),
                                     (self.time_tab, "TimeLimit", self.roster.time_limit_admin),
                                     (self.status_tab, "PlayerStatus", self.roster.player_status),
                                     (self.guard, "WorldGuard", self.roster.world_guard),
-                                    (self.edit, "WorldEdit", self.roster.world_edit)):
+                                    (self.edit, "WorldEdit", self.roster.world_edit),
+                                    (self.skins, "SkinsRestorer", skins),
+                                    (self.other_tab, "Other Plugins", bool(others))):
             if visible and str(tab) not in self.tabs.tabs():
                 self.tabs.insert(0 if tab == self.auth_tab and self.tabs.tabs() else "end", tab, text=label)
             elif not visible and str(tab) in self.tabs.tabs():
                 self.tabs.forget(tab)
         if self.roster.luckperms_admin and self.luck_panel is None:
             self.luck_panel = LuckPermsPanel(self.luck_tab, self.io, self.connection)
+
+    @staticmethod
+    def plugin_name(name):
+        return "".join(char for char in name.casefold() if char.isalnum())
+
+    def current_config_plugin(self):
+        tab = self.tabs.select()
+        if tab == str(self.other_tab):
+            return self.other_plugin.get() or None
+        targets = {self.plugin_name(name) for name in self.config_targets.get(tab, ())}
+        return next((name for name in self.roster.config_plugins if self.plugin_name(name) in targets), None)
+
+    def open_configuration(self):
+        plugin = self.current_config_plugin()
+        if not plugin:
+            return
+        if self.config_dialog is not None and self.config_dialog.winfo_exists():
+            self.config_dialog.destroy()
+        self.config_dialog = dialog = tk.Toplevel(self.window)
+        dialog.title(f"Plugin Configuration — {plugin}")
+        dialog.transient(self.window.winfo_toplevel())
+        dialog.geometry("680x520")
+        editor = PluginConfigEditor(dialog, self.io, self.connection, plugin)
+        editor.pack(fill="both", expand=True)
+        editor.refresh()
 
     def show_overview(self, overview: PluginOverview) -> None:
         self.overview = overview
@@ -393,6 +457,7 @@ class PluginsPanel:
         auth = self.overview and self.overview.authme_accounts
         account = self.selected()
         enabled = not self.busy
+        self.config_button.configure(state="normal" if enabled and self.current_config_plugin() else "disabled")
         auth_settings = self.overview.authme if self.overview else None
         essential_settings = self.overview.essentials if self.overview else None
         self.login_entry.configure(state="normal" if enabled and auth_settings

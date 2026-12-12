@@ -89,6 +89,7 @@ ERROR_MESSAGES = {
     "luckperms-user": "LuckPerms could not find that player.",
     "login-changed": "The player's AuthMe login status changed. Refresh and try again.",
     "plugin-config": "Bridge could not read or save the plugin configuration.",
+    "plugin-config-changed": "The configuration changed on the server. Refresh before saving again.",
     "plugin-reload": "The plugin could not accept its reload command.",
     "profile-changed": "The selected profile no longer matches this account. Refresh the list.",
     "profile-online": "This player is online. Wait until they leave to remove them from Offline.",
@@ -169,6 +170,7 @@ class OperatorRoster:
     world_edit: bool = False
     managed_items: bool = False
     item_customization: bool = False
+    config_plugins: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -461,6 +463,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("worldEdit") is True,
             data.get("managedItems") is True,
             data.get("itemCustomization") is True,
+            tuple(text_field(value, 100) for value in data.get("configPlugins", [])),
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None

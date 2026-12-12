@@ -89,6 +89,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private WorldGuardControls worldGuard;
     private WorldEditControls worldEdit;
     private PluginControls pluginControls;
+    private PluginConfigFiles pluginConfigFiles;
     private ServerProfile profile;
     private LoginTeleport loginTeleport;
     private PlayerStatusAccess playerStatus;
@@ -150,6 +151,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 }
             }
             luckPermsAdmin = getConfig().getBoolean("luckperms-admin", true) && luckPerms != null;
+            if (serverSettings) {
+                pluginConfigFiles = new PluginConfigFiles(getServer(), authMe != null, luckPermsAdmin);
+            }
             metadata = new PlayerMetadata(this, directory, authMeReader, luckPerms);
             essentials = EssentialsAccess.detect(plugins.getPlugin("Essentials"), plugins.getPlugin("EssentialsSpawn"));
             playerStatus = new PlayerStatusAccess(plugins.getPlugin("lvl_PlayerStatus"),
@@ -283,6 +287,10 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             if (name.equals("pvp-rules-read") || name.equals("pvp-rules-write")) {
                                 if (pvpRules == null) throw new BridgeHttp.Failure(403);
                                 return pvpRules.execute(action);
+                            }
+                            if (Set.of("config-files", "config-read", "config-set").contains(name)) {
+                                if (pluginConfigFiles == null) throw new BridgeHttp.Failure(403);
+                                return pluginConfigFiles.execute(name, action);
                             }
                             return pluginControls.execute(action);
                         });
@@ -529,6 +537,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("jailAdmin", playerManagement && essentials != null && essentials.jailAdmin());
         result.addProperty("entityControls", entities != null);
         result.addProperty("pluginControls", pluginControls.available());
+        if (pluginConfigFiles != null) result.add("configPlugins", pluginConfigFiles.available());
         result.addProperty("timeLimitAdmin", pluginControls.timeLimitAvailable());
         result.addProperty("serverProfile", profile != null);
         result.addProperty("worldGuard", worldGuard != null && worldGuard.enabled());
@@ -545,7 +554,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             result.add("worlds", worlds);
         }
         JsonObject plugins = new JsonObject();
-        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit"}) {
+        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit", "SkinsRestorer"}) {
             Plugin plugin = getServer().getPluginManager().getPlugin(name);
             if (plugin != null && plugin.isEnabled()) {
                 plugins.addProperty(name, plugin.getDescription().getVersion());
