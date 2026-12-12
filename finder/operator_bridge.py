@@ -268,6 +268,12 @@ class ServerSettings:
     whitelist_enabled: bool | None = None
     whitelisted: tuple[OfflinePlayer, ...] = ()
     default_game_mode: str = ""
+    configured_view_distance: int | None = None
+    configured_max_players: int | None = None
+    allow_cracked: bool | None = None
+    live_view_distance: int | None = None
+    live_max_players: int | None = None
+    live_allow_cracked: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -693,8 +699,16 @@ def get_server_settings(connection: BridgeConnection, change: dict | None = None
         if len({entry.uuid for entry in whitelisted}) != len(whitelisted):
             raise ValueError
         whitelisted = tuple(sorted(whitelisted, key=lambda entry: (entry.name.casefold(), entry.uuid)))
+        startup = []
+        for key, expected in (("configuredViewDistance", int), ("configuredMaxPlayers", int),
+                              ("allowCracked", bool), ("liveViewDistance", int),
+                              ("liveMaxPlayers", int), ("liveAllowCracked", bool)):
+            value = reply.get(key)
+            if value is not None and type(value) is not expected:
+                raise ValueError
+            startup.append(value)
         return ServerSettings(decimal_field(reply["tickRate"]), reply["frozen"], tuple(worlds),
-                              whitelist_enabled, whitelisted, plain_text(reply.get("defaultGameMode"), 12))
+                              whitelist_enabled, whitelisted, plain_text(reply.get("defaultGameMode"), 12), *startup)
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise BridgeError("The bridge returned invalid server settings.") from None
 

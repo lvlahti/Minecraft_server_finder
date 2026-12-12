@@ -105,6 +105,27 @@ class ServerSettingsPanel:
         self.default_mode_box = self.world_choice(access, 0, "Default Game Mode", self.default_mode, GAME_MODES,
                                                   self.change_default_mode)
         self.build_whitelist(columns)
+        startup = ttk.Labelframe(columns, text="Server Startup Settings", padding=8)
+        startup.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        self.cracked = tk.BooleanVar(self.window)
+        self.cracked_check = ttk.Checkbutton(startup, text="Allow cracked players", variable=self.cracked,
+                                             command=self.change_cracked)
+        self.cracked_check.grid(row=0, column=0, columnspan=3, sticky="w")
+        self.startup_inputs = {}
+        for row, (setting, label, field, minimum, maximum) in enumerate((
+            ("view-distance", "View Distance (chunks)", "configured_view_distance", 3, 32),
+            ("max-players", "Max Players", "configured_max_players", 1, 2_147_483_647),
+        ), start=1):
+            ttk.Label(startup, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=(4, 0))
+            value = tk.StringVar(self.window)
+            entry = ttk.Entry(startup, textvariable=value, width=12)
+            entry.grid(row=row, column=1, sticky="w", pady=(4, 0))
+            apply = ttk.Button(startup, text="Save", command=lambda key=setting: self.save_startup_number(key))
+            apply.grid(row=row, column=2, padx=(5, 0), pady=(4, 0))
+            self.startup_inputs[setting] = (field, value, entry, apply, minimum, maximum)
+        self.startup_note = tk.StringVar(self.window)
+        ttk.Label(startup, textvariable=self.startup_note, wraplength=350).grid(
+            row=0, column=3, rowspan=3, sticky="w", padx=(16, 0))
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(8, 0))
         ttk.Label(footer, textvariable=self.status, wraplength=340).pack(side="left", fill="x")
@@ -230,6 +251,49 @@ class ServerSettingsPanel:
         self.default_mode_box.configure(state="readonly" if enabled and snapshot.default_game_mode else "disabled")
         self.spawn_button.configure(state="normal" if enabled and selected and selected.spawn else "disabled")
         self.show_whitelist(snapshot)
+        self.show_startup(snapshot)
+
+    def show_startup(self, snapshot: ServerSettings | None) -> None:
+        available = snapshot is not None and snapshot.configured_view_distance is not None
+        enabled = snapshot is not None and not self.writing
+        for field, value, entry, button, _, _ in self.startup_inputs.values():
+            configured = getattr(snapshot, field, None)
+            if configured is not None and not value.get():
+                value.set(str(configured))
+            for widget in (entry, button):
+                widget.configure(state="normal" if enabled and configured is not None else "disabled")
+        cracked = snapshot.allow_cracked if snapshot else None
+        self.cracked.set(bool(cracked))
+        self.cracked_check.configure(state="normal" if enabled and cracked is not None else "disabled")
+        if available:
+            live = f"Running now: {snapshot.live_view_distance} chunks · {snapshot.live_max_players} players"
+            if snapshot.live_allow_cracked is not None:
+                live += " · Offline mode" if snapshot.live_allow_cracked else " · Online mode"
+            self.startup_note.set(f"{live}\nSaved settings take effect after a server restart.")
+        else:
+            self.startup_note.set("Startup settings unavailable. Check Bridge version and server.properties access.")
+
+    def save_startup_number(self, setting: str) -> None:
+        _, value, _, _, minimum, maximum = self.startup_inputs[setting]
+        try:
+            number = int(value.get())
+        except ValueError:
+            number = minimum - 1
+        if not minimum <= number <= maximum:
+            self.status.set(f"Enter a whole number from {minimum:,} to {maximum:,}.")
+            return
+        self.change(setting, number)
+
+    def change_cracked(self) -> None:
+        enabled = self.cracked.get()
+        if enabled and not messagebox.askyesno(
+            "Allow cracked players",
+            "Disable Mojang account checks after restart? Player UUIDs and access permissions may change.",
+            parent=self.window,
+        ):
+            self.show_startup(self.snapshot)
+            return
+        self.change("allow-cracked", enabled)
 
     def poll(self) -> None:
         self.timer = None
@@ -325,6 +389,11 @@ class ServerSettingsPanel:
                 self.status.set("Player removed from the whitelist.")
             elif setting == "whitelist-enabled":
                 self.status.set("Whitelist enabled." if self.snapshot.whitelist_enabled else "Whitelist disabled.")
+            elif setting in self.startup_inputs or setting == "allow-cracked":
+                if setting in self.startup_inputs:
+                    field, value, *_ = self.startup_inputs[setting]
+                    value.set(str(getattr(self.snapshot, field)))
+                self.status.set("Saved. Restart the server to apply this setting.")
             else:
                 self.status.set("Server setting updated.")
         except (BridgeError, SSHError) as error:

@@ -6,6 +6,11 @@ import static io.github.lvlahti.finderbridge.BridgeHttp.text;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import java.io.IOException;
+import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.bukkit.Difficulty;
@@ -17,6 +22,7 @@ import org.bukkit.World;
 
 final class ServerControls {
     private static final Pattern JAVA_USERNAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
+    private static final Path SERVER_PROPERTIES = Path.of("server.properties").toAbsolutePath();
 
     private ServerControls() {
     }
@@ -28,6 +34,7 @@ final class ServerControls {
         result.addProperty("tickRate", ticks.getTickRate());
         result.addProperty("frozen", ticks.isFrozen());
         result.addProperty("defaultGameMode", server.getDefaultGameMode().name());
+        addStartupSettings(server, result);
         result.addProperty("whitelistEnabled", server.hasWhitelist());
         JsonArray allowed = new JsonArray();
         for (OfflinePlayer player : server.getWhitelistedPlayers()) {
@@ -74,6 +81,12 @@ final class ServerControls {
             }
             case "whitelist-add" -> addWhitelisted(server, text(request, "value", 16));
             case "whitelist-remove" -> removeWhitelisted(server, BridgeHttp.uuid(text(request, "value", 36), 400));
+            case "allow-cracked" -> {
+                if (server.getServerConfig().isProxyEnabled()) throw new BridgeHttp.Failure(409);
+                writeProperty("online-mode", Boolean.toString(!flag(request, "value")));
+            }
+            case "view-distance" -> writeProperty(setting, Integer.toString(BridgeHttp.integer(request, "value", 3, 32)));
+            case "max-players" -> writeProperty(setting, Integer.toString(BridgeHttp.integer(request, "value", 1, Integer.MAX_VALUE)));
             case "default-game-mode" -> {
                 try {
                     server.setDefaultGameMode(GameMode.valueOf(text(request, "value", 12)));
@@ -90,6 +103,60 @@ final class ServerControls {
             case "pvp", "weather", "difficulty", "time", "keep-inventory" -> worldSetting(server, setting, request);
             default -> throw new BridgeHttp.Failure(400);
         }
+    }
+
+    private static Properties readProperties(String contents) throws IOException {
+        Properties properties = new Properties();
+        properties.load(new StringReader(contents));
+        return properties;
+    }
+
+    private static void addStartupSettings(Server server, JsonObject result) {
+        try {
+            if (!Files.isRegularFile(SERVER_PROPERTIES, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isWritable(SERVER_PROPERTIES)) return;
+            Properties settings = readProperties(Files.readString(SERVER_PROPERTIES));
+            int view = Integer.parseInt(settings.getProperty("view-distance", Integer.toString(server.getViewDistance())));
+            int max = Integer.parseInt(settings.getProperty("max-players", Integer.toString(server.getMaxPlayers())));
+            if (view >= 3 && view <= 32) result.addProperty("configuredViewDistance", view);
+            if (max >= 1) result.addProperty("configuredMaxPlayers", max);
+            result.addProperty("liveViewDistance", server.getViewDistance());
+            result.addProperty("liveMaxPlayers", server.getMaxPlayers());
+            if (!server.getServerConfig().isProxyEnabled()) {
+                result.addProperty("allowCracked", !Boolean.parseBoolean(settings.getProperty("online-mode", "true")));
+                result.addProperty("liveAllowCracked", !server.getOnlineMode());
+            }
+        } catch (IOException | IllegalArgumentException ignored) {
+            // Leave unsupported startup controls disabled while live controls remain available.
+        }
+    }
+
+    private static void writeProperty(String key, String value) {
+        try {
+            if (!Files.isRegularFile(SERVER_PROPERTIES, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || !Files.isWritable(SERVER_PROPERTIES)) throw new IOException("Server properties unavailable");
+            String original = Files.readString(SERVER_PROPERTIES);
+            String updated = withProperty(original, key, value);
+            if (!updated.equals(original)) BridgeData.writeText(SERVER_PROPERTIES, updated);
+        } catch (IOException | IllegalArgumentException failure) {
+            throw new BridgeHttp.Failure(422);
+        }
+    }
+
+    static String withProperty(String source, String key, String value) throws IOException {
+        Properties before = readProperties(source);
+        var line = Pattern.compile("(?m)^[ \\t]*" + Pattern.quote(key) + "(?:[ \\t]*[=:][ \\t]*|[ \\t]+)[^\\r\\n]*");
+        var matcher = line.matcher(source);
+        String updated;
+        if (matcher.find()) {
+            updated = matcher.replaceAll(key + "=" + value);
+        } else {
+            String newline = source.contains("\r\n") ? "\r\n" : "\n";
+            updated = source + (source.endsWith("\n") || source.isEmpty() ? "" : newline) + key + "=" + value + newline;
+        }
+        before.setProperty(key, value);
+        if (!before.equals(readProperties(updated))) throw new IOException("Unsupported properties layout");
+        return updated;
     }
 
     private static boolean hasWhitelistedName(Server server, String name) {
