@@ -27,13 +27,16 @@ MARKER_COLORS = {"spawn": "#fff2a8", "warp": "#7bd5ef", "jail": "#f8998f",
 
 
 class OperatorMap(ttk.Frame):
-    def __init__(self, parent, io, connection, cache_path):
+    def __init__(self, parent, io, connection, cache_path, game_directory=None):
         super().__init__(parent, padding=6)
         self.io, self.connection = io, connection
         self.connected = None
         self.job = None
         self.viewer = uuid4()
         self.store = MapStore(cache_path)
+        self.game_directory = game_directory
+        self.xaero_job = None
+        self.xaero_checked_at = 0
         self.tiles = OrderedDict()
         self.checked = {}
         self.disk_view = None
@@ -78,7 +81,11 @@ class OperatorMap(ttk.Frame):
         ttk.Button(bar, text="Refresh", command=self.refresh).pack(side="right")
         self.import_button = ttk.Button(bar, text="Import PNG…", command=self.import_png, state="disabled")
         self.import_button.pack(side="right", padx=(0, 4))
-        ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay, command=self.draw).pack(side="right")
+        self.xaero_button = ttk.Button(bar, text="Link Xaero PNG…", command=lambda: self.import_png(linked=True),
+                                       state="disabled")
+        self.xaero_button.pack(side="right", padx=(0, 4))
+        ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay,
+                        command=self.toggle_overlay).pack(side="right")
         actions = ttk.Frame(self)
         actions.pack(fill="x", pady=(0, 5))
         self.tools.build(actions)
@@ -142,6 +149,7 @@ class OperatorMap(ttk.Frame):
             self.tools.event_types = None
             self.tools.event_filter.set("All events")
             self.import_button.state(["disabled"])
+            self.xaero_button.state(["disabled"])
             self.markers = []
             self.event_error = None
             self.world_box.configure(values=())
@@ -189,6 +197,7 @@ class OperatorMap(ttk.Frame):
         self.tools.reset(keep_follow)
         self.tools.change_pins()
         self.import_button.state(["!disabled"])
+        self.xaero_button.state(["!disabled"])
         self.markers = []
         self.marker_at = 0
         self.draw()
@@ -220,11 +229,20 @@ class OperatorMap(ttk.Frame):
         self.checked.clear()
         self.schedule(0)
 
-    def import_png(self):
+    def toggle_overlay(self):
+        self.draw()
+        self.schedule(0)
+
+    def import_png(self, *, linked=False):
         if not self.world_id:
             return
-        filename = filedialog.askopenfilename(parent=self, title="Import a world map PNG",
-                                              filetypes=[("PNG image", "*.png")])
+        options = {}
+        if linked and self.game_directory is not None:
+            folder = self.game_directory / "xaero" / "world-map"
+            if folder.is_dir():
+                options["initialdir"] = str(folder)
+        filename = filedialog.askopenfilename(parent=self, title="Link a Xaero PNG export" if linked else "Import a world map PNG",
+                                              filetypes=[("PNG image", "*.png")], **options)
         if not filename:
             return
         coordinate = dict(parent=self, minvalue=-WORLD_LIMIT, maxvalue=WORLD_LIMIT)
@@ -238,21 +256,45 @@ class OperatorMap(ttk.Frame):
                                      minvalue=.03125, maxvalue=128, parent=self)
         if step is None:
             return
-        token = self.generation
-        task = self.io.submit(self.store.import_overlay, self.namespace(), filename, x, z, step)
+        namespace = self.namespace()
+        task = self.io.submit(self.store.import_overlay, namespace, filename, x, z, step, linked)
 
         def finish(job):
-            if token != self.generation:
+            if not self.world_id or not self.connected or namespace != self.namespace():
                 return
             try:
                 self.overlay = job.result()
                 self.overlay_loaded = True
                 self.show_overlay.set(True)
+                self.xaero_checked_at = monotonic()
                 self.draw()
+                self.schedule(0)
             except (OSError, ValueError, sqlite3.Error, Image.DecompressionBombError) as error:
                 self.status.set(str(error))
 
         when_finished(self, task, finish)
+
+    def poll_xaero(self, now):
+        if self.xaero_job is not None or now - self.xaero_checked_at < 2:
+            return
+        namespace, current = self.namespace(), self.overlay
+        self.xaero_checked_at = now
+        self.xaero_job = self.io.submit(self.store.poll_xaero, namespace)
+
+        def finish(job):
+            self.xaero_job = None
+            if self.overlay is not current or not self.world_id or not self.connected or namespace != self.namespace():
+                return
+            try:
+                updated = job.result()
+            except (OSError, ValueError, sqlite3.Error, Image.DecompressionBombError):
+                return  # Keep the last complete export during a write or temporary file loss.
+            if updated is not None:
+                self.overlay = updated
+                if self.show_overlay.get():
+                    self.draw()
+
+        when_finished(self, self.xaero_job, finish)
 
     def tick(self):
         self.timer = None
@@ -267,7 +309,10 @@ class OperatorMap(ttk.Frame):
             requests.append({"action": "map-worlds"})
             visible = ()
         else:
-            visible = self.visible_tiles()
+            xaero_active = self.overlay is not None and self.overlay.linked and self.show_overlay.get()
+            if self.overlay is not None and self.overlay.linked:
+                self.poll_xaero(now)
+            visible = () if xaero_active else self.visible_tiles()
             if not self.overlay_loaded or self.disk_view != frozenset(visible) and any(
                 key not in self.tiles for key in visible
             ):
@@ -330,6 +375,7 @@ class OperatorMap(ttk.Frame):
                             self.world_id = self.event = None
                             self.clear_tiles()
                             self.import_button.state(["disabled"])
+                            self.xaero_button.state(["disabled"])
                             self.markers = []
                             self.draw()
                             self.status.set("No loaded worlds.")
@@ -366,6 +412,8 @@ class OperatorMap(ttk.Frame):
                     self.status.set(self.event_error)
                 elif any(key not in self.checked or self.tiles.get(key) and self.tiles[key].pending for key in visible):
                     self.status.set("Loading map tiles…")
+                elif self.overlay is not None and self.overlay.linked and self.show_overlay.get():
+                    self.status.set("Xaero PNG linked · Live markers · Watching the local export.")
                 else:
                     self.status.set("Live · Saved terrain is cached on this computer.")
                 self.schedule(200)
@@ -472,7 +520,8 @@ class OperatorMap(ttk.Frame):
         self.drag_offset = 0.0, 0.0
         self.zoom.set(f"{self.scale:g} px / block")
         width, height = canvas.winfo_width(), canvas.winfo_height()
-        frames = [(x, z, step, tile.image) for (x, z, step), tile in
+        xaero_active = self.overlay is not None and self.overlay.linked and self.show_overlay.get()
+        frames = [] if xaero_active else [(x, z, step, tile.image) for (x, z, step), tile in
                   sorted(self.tiles.items(), key=lambda entry: -entry[0][2])]
         if self.overlay and self.show_overlay.get():
             overlay = self.overlay
