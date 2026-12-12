@@ -8,11 +8,14 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.IOException;
 import java.io.StringReader;
+import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Properties;
+import java.util.List;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.regex.Matcher;
 import org.bukkit.Difficulty;
 import org.bukkit.GameRule;
 import org.bukkit.GameMode;
@@ -23,6 +26,29 @@ import org.bukkit.World;
 final class ServerControls {
     private static final Pattern JAVA_USERNAME = Pattern.compile("[A-Za-z0-9_]{1,16}");
     private static final Path SERVER_PROPERTIES = Path.of("server.properties").toAbsolutePath();
+    private record StartupProperty(String key, String fallback, String choices, int min, int max) {}
+    private static final List<StartupProperty> PROPERTIES = List.of(
+            new StartupProperty("spawn-protection", "16", "", 0, Integer.MAX_VALUE),
+            new StartupProperty("simulation-distance", "10", "", 3, 32),
+            new StartupProperty("allow-flight", "false", "true,false", 0, 0),
+            new StartupProperty("hardcore", "false", "true,false", 0, 0),
+            new StartupProperty("force-gamemode", "false", "true,false", 0, 0),
+            new StartupProperty("difficulty", "easy", "peaceful,easy,normal,hard", 0, 0),
+            new StartupProperty("gamemode", "survival", "survival,creative,adventure,spectator", 0, 0),
+            new StartupProperty("enforce-whitelist", "false", "true,false", 0, 0),
+            new StartupProperty("enforce-secure-profile", "true", "true,false", 0, 0),
+            new StartupProperty("player-idle-timeout", "0", "", 0, Integer.MAX_VALUE),
+            new StartupProperty("max-world-size", "29999984", "", 1, 29999984),
+            new StartupProperty("enable-status", "true", "true,false", 0, 0),
+            new StartupProperty("hide-online-players", "false", "true,false", 0, 0),
+            new StartupProperty("entity-broadcast-range-percentage", "100", "", 10, 1000),
+            new StartupProperty("rate-limit", "0", "", 0, Integer.MAX_VALUE),
+            new StartupProperty("require-resource-pack", "false", "true,false", 0, 0),
+            new StartupProperty("resource-pack", "", "@url", 0, 0),
+            new StartupProperty("resource-pack-sha1", "", "@sha1", 0, 0),
+            new StartupProperty("pause-when-empty-seconds", "-1", "", -1, Integer.MAX_VALUE),
+            new StartupProperty("network-compression-threshold", "256", "", -1, Integer.MAX_VALUE),
+            new StartupProperty("server-port", "25565", "", 1, 65535));
 
     private ServerControls() {
     }
@@ -87,6 +113,36 @@ final class ServerControls {
             }
             case "view-distance" -> writeProperty(setting, Integer.toString(BridgeHttp.integer(request, "value", 3, 32)));
             case "max-players" -> writeProperty(setting, Integer.toString(BridgeHttp.integer(request, "value", 1, Integer.MAX_VALUE)));
+            case "startup-property" -> {
+                String key = text(request, "key", 50);
+                var property = PROPERTIES.stream().filter(entry -> entry.key().equals(key)).findFirst()
+                        .orElseThrow(() -> new BridgeHttp.Failure(400));
+                String value = text(request, "value", property.choices().equals("@url") ? 2048 : 40);
+                if (property.choices().equals("@url")) {
+                    if (!value.isEmpty()) {
+                        try {
+                            URI url = URI.create(value);
+                            if (!("https".equalsIgnoreCase(url.getScheme()) || "http".equalsIgnoreCase(url.getScheme()))
+                                    || url.getHost() == null || url.getUserInfo() != null) throw new IllegalArgumentException();
+                        } catch (IllegalArgumentException invalid) {
+                            throw new BridgeHttp.Failure(400);
+                        }
+                    }
+                } else if (property.choices().equals("@sha1")) {
+                    if (!value.isEmpty() && !value.matches("[a-fA-F0-9]{40}")) throw new BridgeHttp.Failure(400);
+                } else if (!property.choices().isEmpty()) {
+                    if (!List.of(property.choices().split(",")).contains(value)) throw new BridgeHttp.Failure(400);
+                } else {
+                    try {
+                        int parsed = Integer.parseInt(value);
+                        if (parsed < property.min() || parsed > property.max()) throw new BridgeHttp.Failure(400);
+                        value = Integer.toString(parsed);
+                    } catch (NumberFormatException invalid) {
+                        throw new BridgeHttp.Failure(400);
+                    }
+                }
+                writeProperty(key, value);
+            }
             case "default-game-mode" -> {
                 try {
                     server.setDefaultGameMode(GameMode.valueOf(text(request, "value", 12)));
@@ -116,6 +172,17 @@ final class ServerControls {
             if (!Files.isRegularFile(SERVER_PROPERTIES, java.nio.file.LinkOption.NOFOLLOW_LINKS)
                     || !Files.isWritable(SERVER_PROPERTIES)) return;
             Properties settings = readProperties(Files.readString(SERVER_PROPERTIES));
+            JsonArray startupProperties = new JsonArray();
+            for (var property : PROPERTIES) {
+                JsonObject row = new JsonObject();
+                row.addProperty("key", property.key());
+                row.addProperty("value", settings.getProperty(property.key(), property.fallback()));
+                row.addProperty("choices", property.choices());
+                row.addProperty("min", property.min());
+                row.addProperty("max", property.max());
+                startupProperties.add(row);
+            }
+            result.add("startupProperties", startupProperties);
             int view = Integer.parseInt(settings.getProperty("view-distance", Integer.toString(server.getViewDistance())));
             int max = Integer.parseInt(settings.getProperty("max-players", Integer.toString(server.getMaxPlayers())));
             if (view >= 3 && view <= 32) result.addProperty("configuredViewDistance", view);
@@ -149,7 +216,7 @@ final class ServerControls {
         var matcher = line.matcher(source);
         String updated;
         if (matcher.find()) {
-            updated = matcher.replaceAll(key + "=" + value);
+            updated = matcher.replaceAll(Matcher.quoteReplacement(key + "=" + value));
         } else {
             String newline = source.contains("\r\n") ? "\r\n" : "\n";
             updated = source + (source.endsWith("\n") || source.isEmpty() ? "" : newline) + key + "=" + value + newline;

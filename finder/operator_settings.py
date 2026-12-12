@@ -126,6 +126,8 @@ class ServerSettingsPanel:
         self.startup_note = tk.StringVar(self.window)
         ttk.Label(startup, textvariable=self.startup_note, wraplength=350).grid(
             row=0, column=3, rowspan=3, sticky="w", padx=(16, 0))
+        self.startup_more = ttk.Button(startup, text="Server Properties…", command=self.edit_startup_properties)
+        self.startup_more.grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
         footer = ttk.Frame(panel)
         footer.pack(fill="x", pady=(8, 0))
         ttk.Label(footer, textvariable=self.status, wraplength=340).pack(side="left", fill="x")
@@ -265,6 +267,7 @@ class ServerSettingsPanel:
         cracked = snapshot.allow_cracked if snapshot else None
         self.cracked.set(bool(cracked))
         self.cracked_check.configure(state="normal" if enabled and cracked is not None else "disabled")
+        self.startup_more.configure(state="normal" if enabled and snapshot.startup_properties else "disabled")
         if available:
             live = f"Running now: {snapshot.live_view_distance} chunks · {snapshot.live_max_players} players"
             if snapshot.live_allow_cracked is not None:
@@ -283,6 +286,70 @@ class ServerSettingsPanel:
             self.status.set(f"Enter a whole number from {minimum:,} to {maximum:,}.")
             return
         self.change(setting, number)
+
+    def edit_startup_properties(self) -> None:
+        if not self.snapshot or not self.snapshot.startup_properties or self.writing:
+            return
+        options = {row["key"]: row for row in self.snapshot.startup_properties}
+        dialog = tk.Toplevel(self.window)
+        dialog.title("Server Properties")
+        dialog.transient(self.window.winfo_toplevel())
+        panel = ttk.Frame(dialog, padding=10)
+        panel.pack(fill="both", expand=True)
+        tree = ttk.Treeview(panel, columns=("value",), show=("tree", "headings"), selectmode="browse", height=11)
+        tree.heading("#0", text="Setting")
+        tree.heading("value", text="Saved Value")
+        tree.column("#0", width=260)
+        tree.column("value", width=110)
+        scrollbar = ttk.Scrollbar(panel, command=tree.yview)
+        scrollbar.grid(row=0, column=1, sticky="ns")
+        tree.configure(yscrollcommand=scrollbar.set)
+        tree.grid(row=0, column=0, sticky="nsew")
+        panel.rowconfigure(0, weight=1)
+        panel.columnconfigure(0, weight=1)
+        for key, row in options.items():
+            tree.insert("", "end", iid=key, text=key.replace("-", " ").title(), values=(row["value"],))
+        value = tk.StringVar(dialog)
+        status = tk.StringVar(dialog, value="Saved changes take effect after a server restart.")
+        entry = ttk.Combobox(panel, textvariable=value)
+        entry.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        ttk.Label(panel, textvariable=status, wraplength=385).grid(row=3, column=0, sticky="w", pady=(6, 0))
+
+        def select(_event=None):
+            if not tree.selection():
+                return
+            row = options[tree.selection()[0]]
+            kind = row["choices"]
+            choices = tuple(kind.split(",")) if kind and not kind.startswith("@") else ()
+            entry.configure(values=choices, state="readonly" if choices else "normal")
+            value.set(row["value"])
+            if kind == "@url":
+                status.set("Use an HTTP or HTTPS URL. Leave blank to clear. Restart required.")
+            elif kind == "@sha1":
+                status.set("Use a 40-character SHA-1 hash. Leave blank to clear. Restart required.")
+            else:
+                status.set("Restart required." if choices else f"Allowed range: {row['min']:,}–{row['max']:,}. Restart required.")
+
+        def save():
+            if not tree.selection():
+                return
+            key = tree.selection()[0]
+            row = options[key]
+            selected = value.get().strip()
+            if not row["choices"]:
+                try:
+                    if not row["min"] <= int(selected) <= row["max"]:
+                        raise ValueError
+                except ValueError:
+                    status.set(f"Enter a whole number from {row['min']:,} to {row['max']:,}.")
+                    return
+            if self.apply({"setting": "startup-property", "key": key, "value": selected}):
+                dialog.destroy()
+
+        tree.bind("<<TreeviewSelect>>", select)
+        tree.selection_set("spawn-protection" if "spawn-protection" in options else next(iter(options)))
+        select()
+        ttk.Button(panel, text="Save", command=save).grid(row=2, column=0, sticky="e", pady=(6, 0))
 
     def change_cracked(self) -> None:
         enabled = self.cracked.get()
@@ -389,7 +456,7 @@ class ServerSettingsPanel:
                 self.status.set("Player removed from the whitelist.")
             elif setting == "whitelist-enabled":
                 self.status.set("Whitelist enabled." if self.snapshot.whitelist_enabled else "Whitelist disabled.")
-            elif setting in self.startup_inputs or setting == "allow-cracked":
+            elif setting in self.startup_inputs or setting in ("allow-cracked", "startup-property"):
                 if setting in self.startup_inputs:
                     field, value, *_ = self.startup_inputs[setting]
                     value.set(str(getattr(self.snapshot, field)))

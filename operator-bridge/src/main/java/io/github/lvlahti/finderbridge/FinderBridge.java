@@ -514,6 +514,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("moderation", moderation);
         result.addProperty("playerManagement", playerManagement);
         result.addProperty("managedItems", playerManagement);
+        result.addProperty("itemCustomization", playerManagement);
         result.addProperty("serverSettings", serverSettings);
         result.addProperty("offlinePlayers", true);
         result.addProperty("offlineInventory", openInv != null && openInv.enabled());
@@ -972,6 +973,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             throw new BridgeHttp.Failure(422);
         }
         int amount = BridgeHttp.integer(request, "amount", 1, 2304);
+        String customName = request.has("customName") ? text(request, "customName", 100) : null;
+        int hitLimit = request.has("hitLimit") ? BridgeHttp.integer(request, "hitLimit", 1, 1_000_000) : 0;
         var effects = request.has("effects") ? readEffects(request) : List.<PotionEffect>of();
         String trigger = request.has("effectTrigger") ? text(request, "effectTrigger", 12) : "consume";
         String ttl = request.has("ttlMode") ? text(request, "ttlMode", 12) : "unlimited";
@@ -1003,11 +1006,15 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 enchants.put(enchantment, (int) rawLevel);
             }
         }
-        int maxStack = Math.max(1, material.getMaxStackSize());
+        int maxStack = hitLimit > 0 ? 1 : Math.max(1, material.getMaxStackSize());
         int remaining = amount;
         while (remaining > 0) {
             int stackSize = Math.min(remaining, maxStack);
             ItemStack stack = new ItemStack(material, stackSize);
+            if (customName != null) {
+                stack.editMeta(meta -> meta.customName(net.kyori.adventure.text.Component.text(customName)
+                        .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC, false)));
+            }
             for (var entry : enchants.entrySet()) {
                 stack.addUnsafeEnchantment(entry.getKey(), entry.getValue());
             }
@@ -1024,8 +1031,8 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                             consumable.addEffect(ConsumeEffect.applyStatusEffects(effects, 1f)).build());
                 }
             }
-            if (minutes > 0 || !effects.isEmpty() && !trigger.equals("consume")) {
-                managedItems.configure(stack, trigger, request.getAsJsonObject("effects"), ttl, minutes);
+            if (hitLimit > 0 || minutes > 0 || !effects.isEmpty() && !trigger.equals("consume")) {
+                managedItems.configure(stack, trigger, request.getAsJsonObject("effects"), ttl, minutes, hitLimit);
             }
             Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
             for (ItemStack leftover : overflow.values()) {

@@ -168,6 +168,7 @@ class OperatorRoster:
     world_guard: bool = False
     world_edit: bool = False
     managed_items: bool = False
+    item_customization: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,6 +275,7 @@ class ServerSettings:
     live_view_distance: int | None = None
     live_max_players: int | None = None
     live_allow_cracked: bool | None = None
+    startup_properties: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,6 +460,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("worldGuard") is True,
             data.get("worldEdit") is True,
             data.get("managedItems") is True,
+            data.get("itemCustomization") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
@@ -707,8 +710,16 @@ def get_server_settings(connection: BridgeConnection, change: dict | None = None
             if value is not None and type(value) is not expected:
                 raise ValueError
             startup.append(value)
+        properties = reply.get("startupProperties", [])
+        if not isinstance(properties, list) or any(
+            not isinstance(row, dict) or any(type(row.get(key)) is not cls for key, cls in
+                (("key", str), ("value", str), ("choices", str), ("min", int), ("max", int)))
+            for row in properties
+        ):
+            raise ValueError
         return ServerSettings(decimal_field(reply["tickRate"]), reply["frozen"], tuple(worlds),
-                              whitelist_enabled, whitelisted, plain_text(reply.get("defaultGameMode"), 12), *startup)
+                              whitelist_enabled, whitelisted, plain_text(reply.get("defaultGameMode"), 12),
+                              *startup, tuple(properties))
     except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
         raise BridgeError("The bridge returned invalid server settings.") from None
 

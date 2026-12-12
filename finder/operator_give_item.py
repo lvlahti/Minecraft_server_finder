@@ -192,6 +192,7 @@ class GiveItemDialog:
         *,
         connection=None,
         managed_items: bool = False,
+        item_customization: bool = False,
     ) -> None:
         self.io = io
         self.on_submit = on_submit
@@ -202,6 +203,8 @@ class GiveItemDialog:
         self.selected_item = "minecraft:diamond_sword" if "minecraft:diamond_sword" in self.catalog else self.catalog[0]
         self.enchantments: dict[str, int] = {}
         self.effects: dict[str, dict] = {}
+        self.item_name = tk.StringVar(parent)
+        self.hit_limit = tk.StringVar(parent)
         self.effect_trigger = tk.StringVar(parent, value="On consume")
         self.ttl_mode = tk.StringVar(parent, value="Unlimited")
         self.ttl_minutes = tk.StringVar(parent, value="5")
@@ -353,6 +356,13 @@ class GiveItemDialog:
             ttk.Label(behavior, text="min").grid(row=1, column=3, padx=(4, 0))
             self.ttl_mode.trace_add("write", lambda *_: minutes.configure(
                 state="disabled" if self.ttl_mode.get() == "Unlimited" else "normal"))
+            if item_customization:
+                ttk.Label(behavior, text="Custom name").grid(row=2, column=0, sticky="w", pady=(4, 0))
+                ttk.Entry(behavior, textvariable=self.item_name, width=22).grid(
+                    row=2, column=1, columnspan=3, sticky="ew", pady=(4, 0))
+                ttk.Label(behavior, text="Successful hits").grid(row=3, column=0, sticky="w", pady=(4, 0))
+                ttk.Entry(behavior, textvariable=self.hit_limit, width=8).grid(row=3, column=1, sticky="w", pady=(4, 0))
+                ttk.Label(behavior, text="Blank = unlimited").grid(row=3, column=2, columnspan=2, sticky="w", pady=(4, 0))
 
         # Footer
         footer = ttk.Frame(panel)
@@ -364,6 +374,7 @@ class GiveItemDialog:
         ttk.Button(footer, text="Close", command=self.close).pack(side="right", padx=(6, 0))
         self.give_button = ttk.Button(footer, text="Give Item", command=self.submit)
         self.give_button.pack(side="right")
+        ttk.Button(footer, text="Preview…", command=self.preview_item).pack(side="right", padx=(0, 6))
 
         self.item_search.trace_add("write", lambda *_: self.render_items())
         self.enchant_search.trace_add("write", lambda *_: self._filter_enchants())
@@ -531,7 +542,63 @@ class GiveItemDialog:
             if not 1 <= minutes <= 525600:
                 raise ValueError("Lifetime must be between 1 and 525,600 minutes.")
             payload.update(ttlMode={"From creation": "wall", "While held": "held"}[mode], ttlMinutes=minutes)
+        name = self.item_name.get().strip()
+        if len(name) > 100 or any(ord(char) < 32 for char in name):
+            raise ValueError("Use up to 100 characters for the item name.")
+        if name:
+            payload["customName"] = name
+        hits = self.hit_limit.get().strip()
+        if hits:
+            if not hits.isascii() or not hits.isdecimal() or len(hits) > 7 or not 1 <= int(hits) <= 1_000_000:
+                raise ValueError("Successful hits must be between 1 and 1,000,000.")
+            payload["hitLimit"] = int(hits)
         return payload
+
+    def preview_item(self) -> None:
+        try:
+            payload = self.build_payload()
+        except ValueError as error:
+            self.status.set(str(error))
+            return
+        dialog = tk.Toplevel(self.window)
+        dialog.title("Item Preview")
+        dialog.transient(self.window)
+        dialog.geometry("460x390")
+        panel = ttk.Frame(dialog, padding=12)
+        panel.pack(fill="both", expand=True)
+        header = ttk.Frame(panel)
+        header.pack(fill="x", pady=(0, 8))
+        icon = ttk.Label(header)
+        icon.pack(side="left", padx=(0, 8))
+        item = payload["item"]
+        ttk.Label(header, text=payload.get("customName", display_item_name(item)), style="Section.TLabel",
+                  wraplength=310).pack(anchor="w")
+        ttk.Label(header, text=f"{item} · ×{payload['amount']}").pack(anchor="w")
+        lines = [f"Lifetime: {self.ttl_mode.get()}", f"Successful hits: {payload.get('hitLimit', 'Unlimited')}"]
+        if payload.get("ttlMinutes"):
+            lines[0] += f" ({payload['ttlMinutes']} min)"
+        if self.enchantments:
+            lines += ["", "Enchantments", *(f"{display_item_name(key)} {level}" for key, level in self.enchantments.items())]
+        if self.effects:
+            lines += ["", f"Effects · {self.effect_trigger.get()}",
+                      *(f"{display_item_name(key)} {value['level']} · {value['seconds']} s"
+                        for key, value in self.effects.items())]
+        content = tk.Text(panel, height=9, background=FACE, foreground=GOLD, wrap="word")
+        content.pack(fill="both", expand=True)
+        content.insert("1.0", "\n".join(lines))
+        content.configure(state="disabled")
+        ttk.Button(panel, text="Close", command=dialog.destroy).pack(anchor="e", pady=(7, 0))
+
+        def show_icon(job):
+            try:
+                image = job.result().get(item)
+            except (OSError, ValueError):
+                return
+            if image is not None:
+                icon.photo = ImageTk.PhotoImage(image.resize((40, 40), Image.Resampling.NEAREST), master=dialog)
+                icon.configure(image=icon.photo)
+
+        when_finished(dialog, self.io.submit(self.artwork.load, (item,)), show_icon)
 
     def submit(self) -> None:
         try:

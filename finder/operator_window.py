@@ -1498,6 +1498,7 @@ class OperatorDialog:
             lambda options: self.send_game_action(connection, "GiveItem", "give-item", target, options),
             connection=connection,
             managed_items=bool(self.roster and self.roster.managed_items),
+            item_customization=bool(self.roster and self.roster.item_customization),
         )
 
     @staticmethod
