@@ -167,6 +167,7 @@ class OperatorRoster:
     player_status: bool = False
     world_guard: bool = False
     world_edit: bool = False
+    managed_items: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,6 +180,7 @@ class OfflinePlayer:
     remaining_millis: int | None = None
     op: bool = False
     jailed: bool = False
+    banned: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,6 +451,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             data.get("playerStatus") is True,
             data.get("worldGuard") is True,
             data.get("worldEdit") is True,
+            data.get("managedItems") is True,
         )
     except (KeyError, TypeError, ValueError, AttributeError):
         raise BridgeError("The bridge returned an invalid player list.") from None
@@ -464,7 +467,8 @@ def fetch_offline(connection: BridgeConnection, offset: int, query: str, archive
                 or start > total or len(rows) != min(OFFLINE_PAGE_SIZE, total - start)):
             raise ValueError
         players = tuple(OfflinePlayer(plain_text(row.get("name"), 32), str(UUID(row["uuid"])),
-                                      *player_metadata(row)) for row in rows)
+                                      *player_metadata(row), jailed=row.get("jailed") is True,
+                                      banned=row.get("banned") is True) for row in rows)
         if len({player.uuid for player in players}) != len(players):
             raise ValueError
         return OfflinePage(start, total, players)

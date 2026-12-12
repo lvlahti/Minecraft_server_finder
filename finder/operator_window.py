@@ -350,10 +350,11 @@ class OperatorDialog:
         self.archived_check = ttk.Checkbutton(search, text="Archived", variable=self.archived,
                                               command=self.reset_offline_page)
         self.archived_check.pack(side="right", padx=(8, 0))
-        columns = ("name", "uuid", *(key for key, _, _ in PLAYER_DETAILS))
+        actions = (("inventory", "Inventory", 100), ("ban", "Ban", 85), ("jail", "Jail", 85))
+        columns = ("name", *(key for key, _, _ in actions), "uuid", *(key for key, _, _ in PLAYER_DETAILS))
         self.offline_table = ttk.Treeview(self.offline_tab, columns=columns, show="headings",
                                          selectmode="browse", height=9)
-        for key, label, width in (("name", "Player", 140), ("uuid", "UUID", 242), *PLAYER_DETAILS):
+        for key, label, width in (("name", "Player", 140), *actions, ("uuid", "UUID", 242), *PLAYER_DETAILS):
             self.offline_table.heading(key, text=label)
             self.offline_table.column(key, width=width, minwidth=width, stretch=key == "name")
         self.offline_table.grid(row=1, column=0, sticky="nsew")
@@ -368,6 +369,7 @@ class OperatorDialog:
         self.offline_table.bind("<Button-3>", self.offline_menu)
         self.offline_table.bind("<Double-1>", self.open_clicked_offline_inventory)
         self.offline_table.bind("<ButtonRelease-1>", self.offline_role_cell)
+        self.offline_table.tag_configure("restricted", foreground="#E0B422")
         self.offline_table.bind("<<Copy>>", self.copy_offline_uuid)
 
     def reset_offline_page(self, *_args) -> None:
@@ -589,11 +591,17 @@ class OperatorDialog:
             if removed:
                 self.offline_table.delete(*removed)
             for uuid, player in current.items():
-                values = (player.name or "Unknown name", uuid, remaining_time(player), *player_details(player))
+                actions = ("—", "—", "—") if self.archived.get() else (
+                    "Open" if self.roster and self.roster.offline_inventory else "—",
+                    ("Unban" if player.banned else "Ban") if self.can_moderate() else "—",
+                    ("Release" if player.jailed else "Jail") if self.roster and self.roster.jail_admin else "—",
+                )
+                values = (player.name or "Unknown name", *actions, uuid, remaining_time(player), *player_details(player))
+                tags = ("restricted",) if player.banned or player.jailed else ()
                 if self.offline_table.exists(uuid):
-                    self.offline_table.item(uuid, values=values)
+                    self.offline_table.item(uuid, values=values, tags=tags)
                 else:
-                    self.offline_table.insert("", "end", iid=uuid, values=values)
+                    self.offline_table.insert("", "end", iid=uuid, values=values, tags=tags)
             self.offline_table.set_children("", *current)
         self.offline = current
         if page is not None:
@@ -860,7 +868,10 @@ class OperatorDialog:
                     self.open_moderation(connection, action, target)
         elif action == "jail":
             if self.can_manage() and roster.essentials:
-                self.open_duration(connection, "jail", target)
+                if isinstance(target, OperatorPlayer) and target.jailed:
+                    self.unjail_player(target)
+                else:
+                    self.open_duration(connection, "jail", target)
         elif action == "inventory":
             if isinstance(target, OperatorPlayer):
                 self.view_inventory(target)
@@ -880,6 +891,8 @@ class OperatorDialog:
             EffectsDialog(self.window, self.io, connection, artwork, {},
                           lambda effects: bool(effects) and self.send_game_action(
                               connection, "Potion Effects", "effects", target, {"effects": effects}
+                          ), on_clear=lambda: self.send_game_action(
+                              connection, "Clear All Effects", "clear-effects", target, {}
                           ))
 
     @staticmethod
@@ -969,6 +982,8 @@ class OperatorDialog:
 
     def open_clicked_offline_inventory(self, event: tk.Event) -> None:
         player = self.offline.get(self.offline_table.identify_row(event.y))
+        if self.offline_table.identify_column(event.x) in ("#2", "#3", "#4"):
+            return
         if self.can_edit_roles() and self.is_role_cell(self.offline_table, event):
             return
         if player is not None and not self.archived.get():
@@ -986,6 +1001,19 @@ class OperatorDialog:
             self.open_role(self.visible.get(self.table.identify_row(event.y)))
 
     def offline_role_cell(self, event: tk.Event) -> None:
+        if self.offline_table.identify_region(event.x, event.y) == "cell" and not self.archived.get():
+            player = self.offline.get(self.offline_table.identify_row(event.y))
+            if player is not None:
+                match self.offline_table.identify_column(event.x):
+                    case "#2":
+                        self.view_inventory(player)
+                        return
+                    case "#3":
+                        self.moderate("unban" if player.banned else "ban", player)
+                        return
+                    case "#4":
+                        self.open_offline_jail(player)
+                        return
         if self.can_edit_roles() and not self.archived.get() and self.is_role_cell(self.offline_table, event):
             self.open_role(self.offline.get(self.offline_table.identify_row(event.y)))
 
@@ -1021,8 +1049,12 @@ class OperatorDialog:
             if self.can_edit_roles():
                 menu.add_command(label="Change Role…", command=lambda: self.open_role(player))
             enabled = self.can_moderate() and not self.busy and not self.live_failed
-            menu.add_command(label="Ban…", command=lambda: self.moderate("ban", player),
+            menu.add_command(label="Unban" if player.banned else "Ban…",
+                             command=lambda: self.moderate("unban" if player.banned else "ban", player),
                              state="normal" if enabled else "disabled")
+            if self.roster and self.roster.jail_admin:
+                menu.add_command(label="Release from Jail" if player.jailed else "Jail…",
+                                 command=lambda: self.open_offline_jail(player))
             if self.roster and self.roster.essentials:
                 menu.add_command(label="Homes…", command=lambda: self.open_homes(player),
                                  state="normal" if self.can_manage() else "disabled")
@@ -1033,6 +1065,21 @@ class OperatorDialog:
                              command=lambda: self.change_offline(player, not archived),
                              state="normal" if self.can_manage() else "disabled")
         self.popup(menu, event)
+
+    def open_offline_jail(self, player: OfflinePlayer) -> None:
+        connection = self.connection
+        if connection is None or not self.can_manage() or not self.roster or not self.roster.jail_admin:
+            return
+        if player.jailed:
+            def release(conn):
+                match = next((entry for entry in jailed_players(conn) if entry.uuid == player.uuid), None)
+                if match is None:
+                    raise BridgeError("The player is no longer jailed.")
+                return jailed_players(conn, {"action": "jail-release", "uuid": player.uuid, "jail": match.jail})
+
+            self.submit_action(connection, "Release from Jail", player.name, release)
+        else:
+            self.open_duration(connection, "jail", player)
 
     def change_offline(self, player: OfflinePlayer, archive: bool) -> None:
         connection = self.connection
@@ -1226,7 +1273,7 @@ class OperatorDialog:
         self,
         connection: BridgeConnection,
         action: str,
-        player: OperatorPlayer | tuple[OperatorPlayer, ...] | None,
+        player: OperatorPlayer | OfflinePlayer | tuple[OperatorPlayer, ...] | None,
     ) -> None:
         def show(jails: tuple[NamedLocation, ...] = (), jailed_list: tuple[JailedPlayer, ...] = ()) -> None:
             if self.connection is not connection or not self.can_manage():
@@ -1257,6 +1304,12 @@ class OperatorDialog:
                         on_unjail = lambda: self.release_jailed(connection, matched)
 
             def submit(options: dict) -> bool:
+                if isinstance(player, OfflinePlayer):
+                    if self.connection is not connection or not self.can_manage():
+                        return False
+                    self.submit_action(connection, "Jail", player.name, jailed_players,
+                                       {"action": "jail-offline", "uuid": player.uuid, **options})
+                    return True
                 if (
                     action == "jail"
                     and isinstance(player, OperatorPlayer)
@@ -1285,7 +1338,7 @@ class OperatorDialog:
             self.action_dialog = duration_dialog(
                 self.window,
                 action.title(),
-                self._target_label(player),
+                player.name if isinstance(player, OfflinePlayer) else self._target_label(player),
                 submit,
                 jails,
                 jailed_info=jailed_info,
@@ -1369,6 +1422,7 @@ class OperatorDialog:
             self.exports,
             lambda options: self.send_game_action(connection, "GiveItem", "give-item", target, options),
             connection=connection,
+            managed_items=bool(self.roster and self.roster.managed_items),
         )
 
     @staticmethod

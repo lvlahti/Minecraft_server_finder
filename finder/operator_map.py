@@ -268,7 +268,9 @@ class OperatorMap(ttk.Frame):
             visible = ()
         else:
             visible = self.visible_tiles()
-            if self.disk_view != frozenset(visible) or not self.overlay_loaded:
+            if not self.overlay_loaded or self.disk_view != frozenset(visible) and any(
+                key not in self.tiles for key in visible
+            ):
                 self.restore_tiles(visible)
                 return
             self.tools.poll_events()
@@ -280,7 +282,13 @@ class OperatorMap(ttk.Frame):
                 requests.append(marker_request)
             for tile in sorted(visible, key=lambda key: self.checked.get(key, 0)):
                 cached = self.tiles.get(tile)
-                wait = .7 if cached and cached.pending else 30
+                x, z, step = tile
+                span = TILE_SIZE * step
+                visited = any(
+                    marker["type"] == "player" and x <= marker["x"] < x + span and z <= marker["z"] < z + span
+                    for marker in self.markers
+                )
+                wait = .7 if cached and cached.pending else 30 if visited or not cached else 300
                 if tile not in self.checked or now - self.checked[tile] >= wait:
                     x, z, step = tile
                     requests.append({"action": "map-image", "world": self.world_id, "x": x, "z": z, "step": step,
@@ -391,11 +399,12 @@ class OperatorMap(ttk.Frame):
                 cached, overlay = job.result()
                 for key, tile in cached.items():
                     self.remember(key, tile)
+                    self.checked.setdefault(key, monotonic())
                 if not self.overlay_loaded:
                     self.overlay = overlay
                     self.overlay_loaded = True
                 self.disk_view = frozenset(view)
-                if not self.drag or not self.drag[2]:
+                if (cached or overlay is not None) and (not self.drag or not self.drag[2]):
                     self.draw()
             self.schedule(0)
 

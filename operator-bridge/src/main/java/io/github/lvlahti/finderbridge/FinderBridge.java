@@ -71,7 +71,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private static final Set<String> MODERATION_ACTIONS = Set.of("kick", "ban");
     private static final Set<String> GAME_ACTIONS = Set.of(
             "gamemode", "teleport-player", "teleport-coordinate", "teleport-warp", "teleport-home",
-            "heal", "kill", "freeze", "attribute", "attribute-reset-all", "jail", "unjail", "burn", "op", "give-item", "effects");
+            "heal", "kill", "freeze", "attribute", "attribute-reset-all", "jail", "unjail", "burn", "op", "give-item", "effects", "clear-effects");
     private record Snapshot(UUID revision, ItemStack[] items) {}
 
     private final Map<UUID, Snapshot> inventories = new HashMap<>();
@@ -100,6 +100,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     private boolean inventoryWrite;
     private boolean moderation;
     private boolean playerManagement;
+    private ManagedItems managedItems;
     private boolean serverSettings;
     private UpdateCheck updates;
 
@@ -200,7 +201,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     playerManagement ? uuid -> onServer(() -> attributes(uuid)) : null,
                     serverSettings ? () -> onServer(() -> ServerControls.read(getServer())) : null,
                     serverSettings ? action -> onServer(() -> applySettings(action)) : null,
-                    query -> onServer(() -> directory.page(query, metadata::add)),
+                    query -> onServer(() -> directory.page(query, this::offlineMetadata)),
                     openInv != null ? uuid -> onServer(() -> offlineInventory(uuid)) : null,
                     inventoryWrite ? (id, action) -> onServer(() -> trash(id, action)) : null,
                     moderation || playerManagement ? action -> onServer(() -> batch(action)) : null,
@@ -290,6 +291,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     luckPermsAdmin ? this::luckPermsAction : null,
                     this::playerStatusAction));
             plugins.registerEvents(this, this);
+            managedItems = new ManagedItems(this);
+            plugins.registerEvents(managedItems, this);
+            getServer().getScheduler().runTaskTimer(this, managedItems::tick, 20, 20);
             if (pvpRules != null) plugins.registerEvents(pvpRules, this);
             if (serverSettings) {
                 mapTerrain.enable(this, base.resolve("map-cache"));
@@ -509,6 +513,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.addProperty("inventoryWrite", inventoryWrite);
         result.addProperty("moderation", moderation);
         result.addProperty("playerManagement", playerManagement);
+        result.addProperty("managedItems", playerManagement);
         result.addProperty("serverSettings", serverSettings);
         result.addProperty("offlinePlayers", true);
         result.addProperty("offlineInventory", openInv != null && openInv.enabled());
@@ -949,6 +954,11 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     player.addPotionEffect(effect);
                 }
             }
+            case "clear-effects" -> {
+                for (var effect : player.getActivePotionEffects()) {
+                    player.removePotionEffect(effect.getType());
+                }
+            }
             default -> throw new BridgeHttp.Failure(400);
         }
         getLogger().info("Finder Bridge " + action + " for " + id);
@@ -963,6 +973,13 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         }
         int amount = BridgeHttp.integer(request, "amount", 1, 2304);
         var effects = request.has("effects") ? readEffects(request) : List.<PotionEffect>of();
+        String trigger = request.has("effectTrigger") ? text(request, "effectTrigger", 12) : "consume";
+        String ttl = request.has("ttlMode") ? text(request, "ttlMode", 12) : "unlimited";
+        if (!Set.of("consume", "hit", "held").contains(trigger)
+                || !Set.of("unlimited", "wall", "held").contains(ttl)) {
+            throw new BridgeHttp.Failure(400);
+        }
+        int minutes = ttl.equals("unlimited") ? 0 : BridgeHttp.integer(request, "ttlMinutes", 1, 525600);
         Map<Enchantment, Integer> enchants = new HashMap<>();
         if (request.has("enchantments") && !request.get("enchantments").isJsonNull()) {
             var rawEnchants = request.get("enchantments");
@@ -994,7 +1011,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             for (var entry : enchants.entrySet()) {
                 stack.addUnsafeEnchantment(entry.getKey(), entry.getValue());
             }
-            if (!effects.isEmpty()) {
+            if (!effects.isEmpty() && trigger.equals("consume")) {
                 if (stack.getItemMeta() instanceof PotionMeta potion) {
                     effects.forEach(effect -> potion.addCustomEffect(effect, true));
                     stack.setItemMeta(potion);
@@ -1006,6 +1023,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                     stack.setData(DataComponentTypes.CONSUMABLE,
                             consumable.addEffect(ConsumeEffect.applyStatusEffects(effects, 1f)).build());
                 }
+            }
+            if (minutes > 0 || !effects.isEmpty() && !trigger.equals("consume")) {
+                managedItems.configure(stack, trigger, request.getAsJsonObject("effects"), ttl, minutes);
             }
             Map<Integer, ItemStack> overflow = player.getInventory().addItem(stack);
             for (ItemStack leftover : overflow.values()) {
@@ -1138,7 +1158,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
                 if (directory.find(id) == null) throw new BridgeHttp.Failure(404);
                 yield essentials.homes(id);
             }
-            case "jailed", "jail-release", "jail-time" -> {
+            case "jailed", "jail-release", "jail-time", "jail-offline" -> {
                 if (!playerManagement) throw new BridgeHttp.Failure(403);
                 yield essentials.manageJail(getServer(), action, request);
             }
@@ -1152,6 +1172,15 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             }
             default -> throw new BridgeHttp.Failure(400);
         };
+    }
+
+    private void offlineMetadata(JsonObject row, UUID id) {
+        metadata.add(row, id);
+        row.addProperty("jailed", essentials != null && essentials.enabled() && essentials.jailed(id));
+        if (moderation) {
+            ProfileBanList list = getServer().getBanList(BanList.Type.PROFILE);
+            row.addProperty("banned", list.isBanned(getServer().getOfflinePlayer(id).getPlayerProfile()));
+        }
     }
 
     private JsonObject attributes(UUID id) {

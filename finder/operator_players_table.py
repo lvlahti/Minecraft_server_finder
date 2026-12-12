@@ -35,7 +35,7 @@ PLAYER_ACTIONS: tuple[tuple[str, str, str, str, str], ...] = (
     ("kick", "minecraft:iron_boots", "minecraft:leather_boots", "Kick Player", "Kick All / Selected"),
     ("jail", "minecraft:iron_bars", "minecraft:iron_chain", "Jail Player", "Jail All / Selected"),
     ("inventory", "minecraft:chest", "minecraft:barrel", "Open Inventory", "Browse Inventories"),
-    ("teleport", "minecraft:ender_eye", "minecraft:ender_pearl", "Teleport Player", "Teleport All / Selected"),
+    ("teleport", "minecraft:ender_pearl", "minecraft:compass", "Teleport Player", "Teleport All / Selected"),
     ("give_item", "minecraft:bundle", "minecraft:chest", "GiveItem", "GiveItem to All / Selected"),
     ("attribute", "minecraft:command_block", "minecraft:comparator", "Attributes", "Attributes (All / Selected)"),
     ("effects", "minecraft:potion", "minecraft:glass_bottle", "Potion Effects", "Potion Effects (All / Selected)"),
@@ -58,8 +58,8 @@ _BTN_BG = "#3D3D3D"
 _BTN_BORDER = "#6A6A6A"
 _OP_BTN_BG = "#5C4A14"
 _OP_BTN_BORDER = "#E0B422"
-_JAIL_BTN_BG = "#5C1E1E"
-_JAIL_BTN_BORDER = "#FF5555"
+_JAIL_BTN_BG = _OP_BTN_BG
+_JAIL_BTN_BORDER = _OP_BTN_BORDER
 
 
 class MinecraftTooltip:

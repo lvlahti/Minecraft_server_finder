@@ -37,7 +37,7 @@ def load_effects(connection, artwork):
 
 
 class EffectsDialog:
-    def __init__(self, parent, io, connection, artwork, effects, on_apply, title="Potion Effects"):
+    def __init__(self, parent, io, connection, artwork, effects, on_apply, title="Potion Effects", *, on_clear=None):
         self.effects = {key: dict(value) for key, value in effects.items()}
         self.catalog = {}
         self.photos = {}
@@ -79,6 +79,9 @@ class EffectsDialog:
         self.apply.state(["disabled"])
         self.apply.pack(side="right")
         ttk.Button(footer, text="Cancel", command=window.destroy).pack(side="right", padx=5)
+        if on_clear is not None:
+            ttk.Button(controls, text="Clear All Effects",
+                       command=lambda: window.destroy() if on_clear() else None).pack(side="left", padx=5)
         self.search.trace_add("write", lambda *_: self.render())
         self.table.bind("<Double-1>", lambda _event: self.set_effect())
         task = io.submit(load_effects, connection, artwork)

@@ -323,19 +323,25 @@ final class EssentialsAccess {
         if (jailAdmin == null) throw new BridgeHttp.Failure(403);
         if (!action.equals("jailed")) {
             UUID id = BridgeHttp.uuid(text(request, "uuid", 36), 400);
-            Player player = server.getPlayer(id);
-            if (player == null || !player.isOnline()) throw new BridgeHttp.Failure(404);
+            String name = server.getOfflinePlayer(id).getName();
+            if (name == null) throw new BridgeHttp.Failure(404);
             Object account = user(id);
             String expected = text(request, "jail", 80);
-            if (!Boolean.TRUE.equals(call(isJailed, account)) || !expected.equals(call(jailAdmin.location(), account))) {
+            boolean alreadyJailed = Boolean.TRUE.equals(call(isJailed, account));
+            if (action.equals("jail-offline")) {
+                if (alreadyJailed) throw new BridgeHttp.Failure(409, "already-jailed");
+                requiredLocation(jails.location(), call(jails.getter(), plugin), expected, "jail-unavailable");
+                int minutes = BridgeHttp.integer(request, "minutes", 1, Integer.MAX_VALUE);
+                jailCommand(server, id, name, name, expected, minutes + "m");
+                if (!Boolean.TRUE.equals(call(isJailed, account))) throw new BridgeHttp.Failure(409, "jail-changed");
+            } else if (!alreadyJailed || !expected.equals(call(jailAdmin.location(), account))) {
                 throw new BridgeHttp.Failure(409, "jail-changed");
-            }
-            if (action.equals("jail-release")) {
-                jailCommand(server, player, player.getName());
+            } else if (action.equals("jail-release")) {
+                jailCommand(server, id, name, name);
                 if (Boolean.TRUE.equals(call(isJailed, account))) throw new BridgeHttp.Failure(409, "jail-changed");
             } else {
                 int minutes = BridgeHttp.integer(request, "minutes", 1, Integer.MAX_VALUE);
-                jailCommand(server, player, player.getName(), expected, minutes + "m");
+                jailCommand(server, id, name, name, expected, minutes + "m");
             }
         }
         if (!(call(jailAdmin.list(), plugin) instanceof java.util.Collection<?> players)) {
@@ -362,9 +368,13 @@ final class EssentialsAccess {
     }
 
     private void jailCommand(Server server, Player player, String... arguments) {
+        jailCommand(server, player.getUniqueId(), player.getName(), arguments);
+    }
+
+    private void jailCommand(Server server, UUID id, String name, String... arguments) {
         // Verify Essentials' own selector before using its command with separate arguments.
-        Object matched = call(matchUser, plugin, server, null, player.getName(), Boolean.TRUE, true);
-        if (!matches(matched, player.getUniqueId())) {
+        Object matched = call(matchUser, plugin, server, null, name, Boolean.TRUE, true);
+        if (!matches(matched, id)) {
             throw new BridgeHttp.Failure(409, "profile-changed");
         }
         var command = command("togglejail");

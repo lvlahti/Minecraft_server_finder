@@ -191,6 +191,7 @@ class GiveItemDialog:
         on_submit: Callable[[dict], bool],
         *,
         connection=None,
+        managed_items: bool = False,
     ) -> None:
         self.io = io
         self.on_submit = on_submit
@@ -201,6 +202,9 @@ class GiveItemDialog:
         self.selected_item = "minecraft:diamond_sword" if "minecraft:diamond_sword" in self.catalog else self.catalog[0]
         self.enchantments: dict[str, int] = {}
         self.effects: dict[str, dict] = {}
+        self.effect_trigger = tk.StringVar(parent, value="On consume")
+        self.ttl_mode = tk.StringVar(parent, value="Unlimited")
+        self.ttl_minutes = tk.StringVar(parent, value="5")
         self.row_photos: dict[str, ImageTk.PhotoImage] = {}
         self.preview_photo: ImageTk.PhotoImage | None = None
         self.icon_task: Future[dict[str, Image.Image | None]] | None = None
@@ -335,6 +339,20 @@ class GiveItemDialog:
                 self.window, self.io, connection, self.artwork, self.effects, self.set_effects, "Item Effects"
             ))
             self.effects_button.grid(row=6, column=0, sticky="w", pady=(6, 0))
+        if managed_items:
+            behavior = ttk.Frame(right)
+            behavior.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+            ttk.Label(behavior, text="Apply effects").grid(row=0, column=0, sticky="w", padx=(0, 5))
+            ttk.Combobox(behavior, textvariable=self.effect_trigger, width=15, state="readonly",
+                         values=("On consume", "On hit", "While held")).grid(row=0, column=1, sticky="w")
+            ttk.Label(behavior, text="Item lifetime").grid(row=1, column=0, sticky="w", padx=(0, 5))
+            ttk.Combobox(behavior, textvariable=self.ttl_mode, width=15, state="readonly",
+                         values=("Unlimited", "From creation", "While held")).grid(row=1, column=1, sticky="w")
+            minutes = ttk.Entry(behavior, textvariable=self.ttl_minutes, width=6, state="disabled")
+            minutes.grid(row=1, column=2, padx=(6, 0))
+            ttk.Label(behavior, text="min").grid(row=1, column=3, padx=(4, 0))
+            self.ttl_mode.trace_add("write", lambda *_: minutes.configure(
+                state="disabled" if self.ttl_mode.get() == "Unlimited" else "normal"))
 
         # Footer
         footer = ttk.Frame(panel)
@@ -501,6 +519,18 @@ class GiveItemDialog:
         payload = give_item_options(item_id, amount, self.enchantments)
         if self.effects:
             payload["effects"] = self.effects
+            trigger = self.effect_trigger.get()
+            if trigger != "On consume":
+                payload["effectTrigger"] = {"On hit": "hit", "While held": "held"}[trigger]
+        mode = self.ttl_mode.get()
+        if mode != "Unlimited":
+            try:
+                minutes = int(self.ttl_minutes.get())
+            except ValueError:
+                minutes = 0
+            if not 1 <= minutes <= 525600:
+                raise ValueError("Lifetime must be between 1 and 525,600 minutes.")
+            payload.update(ttlMode={"From creation": "wall", "While held": "held"}[mode], ttlMinutes=minutes)
         return payload
 
     def submit(self) -> None:
