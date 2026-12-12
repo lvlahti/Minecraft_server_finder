@@ -171,11 +171,38 @@ class OperatorDialog:
         )
 
         heading = self.server_heading = ttk.Frame(panel)
+        heading.columnconfigure(0, weight=1)
+        strip = tk.Canvas(heading, width=1, height=1, highlightthickness=0, background=FACE)
+        strip.grid(row=0, column=0, columnspan=2, sticky="nsew")
+        strip_background = strip.create_image(0, 0, anchor="nw")
+        inset = pixel_size(panel, 12)
+        summary_text = strip.create_text(inset, inset, anchor="nw", fill=TEXT,
+                                         font="TkDefaultFont")
         self.profile_card = ServerProfileCard(heading, self.io, self.game_directory)
-        self.profile_card.frame.pack(side="right", padx=(8, 0))
-        summary = ttk.Label(heading, textvariable=self.summary, anchor="w", wraplength=380)
-        summary.pack(side="left", fill="x", expand=True)
-        summary.bind("<Configure>", lambda event: summary.configure(wraplength=event.width))
+        profile = self.profile_card.frame
+        profile.grid(row=0, column=1, sticky="e", padx=inset, pady=pixel_size(panel, 6))
+
+        def layout_summary(_event=None) -> None:
+            width = profile.winfo_x() - 2 * inset
+            if width <= 0:
+                return
+            strip.itemconfigure(summary_text, text=self.summary.get(), width=width)
+            bounds = strip.bbox(summary_text)
+            if bounds:
+                height = bounds[3] + inset
+                if int(strip.cget("height")) != height:
+                    strip.configure(height=height)
+
+        def redraw_strip(event: tk.Event) -> None:
+            background = launcher_background(None, (event.width, event.height), tile=shell.tile)
+            strip.glass_photo = ImageTk.PhotoImage(glass_panel(background, pixel_size(panel, 3)), master=strip)
+            strip.itemconfigure(strip_background, image=strip.glass_photo)
+            layout_summary()
+
+        strip.bind("<Configure>", redraw_strip)
+        profile.bind("<Configure>", layout_summary, add="+")
+        summary_trace = self.summary.trace_add("write", lambda *_: layout_summary())
+        strip.bind("<Destroy>", lambda _event: self.summary.trace_remove("write", summary_trace))
         self.tabs = ttk.Notebook(panel, style="Workspace.TNotebook")
         self.tabs.grid(row=3, column=0, sticky="nsew", pady=(7, 0))
         self.players_tab = ttk.Frame(self.tabs, padding=5)
