@@ -27,19 +27,17 @@ MARKER_COLORS = {"spawn": "#fff2a8", "warp": "#7bd5ef", "jail": "#f8998f",
 
 
 class OperatorMap(ttk.Frame):
-    def __init__(self, parent, io, connection, cache_path, game_directory=None):
+    def __init__(self, parent, io, connection, cache_path):
         super().__init__(parent, padding=6)
         self.io, self.connection = io, connection
         self.connected = None
         self.job = None
         self.viewer = uuid4()
         self.store = MapStore(cache_path)
-        self.game_directory = game_directory
-        self.xaero_job = None
-        self.xaero_checked_at = 0
         self.tiles = OrderedDict()
         self.checked = {}
         self.disk_view = None
+        self.initial_view = True
         self.overlay = None
         self.overlay_loaded = False
         self.show_overlay = tk.BooleanVar(self, True)
@@ -81,11 +79,7 @@ class OperatorMap(ttk.Frame):
         ttk.Button(bar, text="Refresh", command=self.refresh).pack(side="right")
         self.import_button = ttk.Button(bar, text="Import PNG…", command=self.import_png, state="disabled")
         self.import_button.pack(side="right", padx=(0, 4))
-        self.xaero_button = ttk.Button(bar, text="Link Xaero PNG…", command=lambda: self.import_png(linked=True),
-                                       state="disabled")
-        self.xaero_button.pack(side="right", padx=(0, 4))
-        ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay,
-                        command=self.toggle_overlay).pack(side="right")
+        ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay, command=self.draw).pack(side="right")
         actions = ttk.Frame(self)
         actions.pack(fill="x", pady=(0, 5))
         self.tools.build(actions)
@@ -149,7 +143,6 @@ class OperatorMap(ttk.Frame):
             self.tools.event_types = None
             self.tools.event_filter.set("All events")
             self.import_button.state(["disabled"])
-            self.xaero_button.state(["disabled"])
             self.markers = []
             self.event_error = None
             self.world_box.configure(values=())
@@ -197,7 +190,6 @@ class OperatorMap(ttk.Frame):
         self.tools.reset(keep_follow)
         self.tools.change_pins()
         self.import_button.state(["!disabled"])
-        self.xaero_button.state(["!disabled"])
         self.markers = []
         self.marker_at = 0
         self.draw()
@@ -219,6 +211,7 @@ class OperatorMap(ttk.Frame):
         self.tiles.clear()
         self.checked.clear()
         self.disk_view = None
+        self.initial_view = True
         self.overlay = None
         self.overlay_loaded = False
 
@@ -229,20 +222,11 @@ class OperatorMap(ttk.Frame):
         self.checked.clear()
         self.schedule(0)
 
-    def toggle_overlay(self):
-        self.draw()
-        self.schedule(0)
-
-    def import_png(self, *, linked=False):
+    def import_png(self):
         if not self.world_id:
             return
-        options = {}
-        if linked and self.game_directory is not None:
-            folder = self.game_directory / "xaero" / "world-map"
-            if folder.is_dir():
-                options["initialdir"] = str(folder)
-        filename = filedialog.askopenfilename(parent=self, title="Link a Xaero PNG export" if linked else "Import a world map PNG",
-                                              filetypes=[("PNG image", "*.png")], **options)
+        filename = filedialog.askopenfilename(parent=self, title="Import a world map PNG",
+                                              filetypes=[("PNG image", "*.png")])
         if not filename:
             return
         coordinate = dict(parent=self, minvalue=-WORLD_LIMIT, maxvalue=WORLD_LIMIT)
@@ -256,45 +240,21 @@ class OperatorMap(ttk.Frame):
                                      minvalue=.03125, maxvalue=128, parent=self)
         if step is None:
             return
-        namespace = self.namespace()
-        task = self.io.submit(self.store.import_overlay, namespace, filename, x, z, step, linked)
+        token = self.generation
+        task = self.io.submit(self.store.import_overlay, self.namespace(), filename, x, z, step)
 
         def finish(job):
-            if not self.world_id or not self.connected or namespace != self.namespace():
+            if token != self.generation:
                 return
             try:
                 self.overlay = job.result()
                 self.overlay_loaded = True
                 self.show_overlay.set(True)
-                self.xaero_checked_at = monotonic()
                 self.draw()
-                self.schedule(0)
             except (OSError, ValueError, sqlite3.Error, Image.DecompressionBombError) as error:
                 self.status.set(str(error))
 
         when_finished(self, task, finish)
-
-    def poll_xaero(self, now):
-        if self.xaero_job is not None or now - self.xaero_checked_at < 2:
-            return
-        namespace, current = self.namespace(), self.overlay
-        self.xaero_checked_at = now
-        self.xaero_job = self.io.submit(self.store.poll_xaero, namespace)
-
-        def finish(job):
-            self.xaero_job = None
-            if self.overlay is not current or not self.world_id or not self.connected or namespace != self.namespace():
-                return
-            try:
-                updated = job.result()
-            except (OSError, ValueError, sqlite3.Error, Image.DecompressionBombError):
-                return  # Keep the last complete export during a write or temporary file loss.
-            if updated is not None:
-                self.overlay = updated
-                if self.show_overlay.get():
-                    self.draw()
-
-        when_finished(self, self.xaero_job, finish)
 
     def tick(self):
         self.timer = None
@@ -309,14 +269,11 @@ class OperatorMap(ttk.Frame):
             requests.append({"action": "map-worlds"})
             visible = ()
         else:
-            xaero_active = self.overlay is not None and self.overlay.linked and self.show_overlay.get()
-            if self.overlay is not None and self.overlay.linked:
-                self.poll_xaero(now)
-            visible = () if xaero_active else self.visible_tiles()
+            visible = self.visible_tiles()
             if not self.overlay_loaded or self.disk_view != frozenset(visible) and any(
                 key not in self.tiles for key in visible
             ):
-                self.restore_tiles(visible)
+                self.restore_tiles(visible, self.visible_tiles(margin=1))
                 return
             self.tools.poll_events()
             self.regions.poll()
@@ -325,16 +282,13 @@ class OperatorMap(ttk.Frame):
                 if self.tools.follow:
                     marker_request["follow"] = self.tools.follow
                 requests.append(marker_request)
-            for tile in sorted(visible, key=lambda key: self.checked.get(key, 0)):
+            nearby = self.visible_tiles(margin=1)
+            candidates = (*sorted(visible, key=lambda key: self.checked.get(key, 0)),
+                          *(key for key in nearby if key not in visible and key not in self.checked))
+            for tile in candidates:
                 cached = self.tiles.get(tile)
-                x, z, step = tile
-                span = TILE_SIZE * step
-                visited = any(
-                    marker["type"] == "player" and x <= marker["x"] < x + span and z <= marker["z"] < z + span
-                    for marker in self.markers
-                )
-                wait = .7 if cached and cached.pending else 30 if visited or not cached else 300
-                if tile not in self.checked or now - self.checked[tile] >= wait:
+                last = self.checked.get(tile)
+                if last is None or cached and cached.pending and now - last >= .7 or not cached and now - last >= 30:
                     x, z, step = tile
                     requests.append({"action": "map-image", "world": self.world_id, "x": x, "z": z, "step": step,
                                      "width": TILE_SIZE, "height": TILE_SIZE, "viewer": str(uuid5(self.viewer, str(tile))),
@@ -375,7 +329,6 @@ class OperatorMap(ttk.Frame):
                             self.world_id = self.event = None
                             self.clear_tiles()
                             self.import_button.state(["disabled"])
-                            self.xaero_button.state(["disabled"])
                             self.markers = []
                             self.draw()
                             self.status.set("No loaded worlds.")
@@ -412,8 +365,6 @@ class OperatorMap(ttk.Frame):
                     self.status.set(self.event_error)
                 elif any(key not in self.checked or self.tiles.get(key) and self.tiles[key].pending for key in visible):
                     self.status.set("Loading map tiles…")
-                elif self.overlay is not None and self.overlay.linked and self.show_overlay.get():
-                    self.status.set("Xaero PNG linked · Live markers · Watching the local export.")
                 else:
                     self.status.set("Live · Saved terrain is cached on this computer.")
                 self.schedule(200)
@@ -434,10 +385,10 @@ class OperatorMap(ttk.Frame):
             oldest = min(self.checked, key=self.checked.get)
             self.checked.pop(oldest)
 
-    def restore_tiles(self, view):
+    def restore_tiles(self, view, nearby):
         token = self.generation
         step = view[0][2] if view else 128
-        keys = tuple(dict.fromkeys((*view, *self.visible_tiles(step * 2), *self.visible_tiles(max(1, step // 2)))))
+        keys = tuple(dict.fromkeys((*nearby, *self.visible_tiles(step * 2), *self.visible_tiles(max(1, step // 2)))))
         self.job = self.io.submit(self.store.read, self.namespace(),
                                   tuple(key for key in keys if key not in self.tiles), not self.overlay_loaded)
 
@@ -452,6 +403,10 @@ class OperatorMap(ttk.Frame):
                     self.overlay = overlay
                     self.overlay_loaded = True
                 self.disk_view = frozenset(view)
+                if self.initial_view:
+                    self.initial_view = False
+                    for key in view:
+                        self.checked.pop(key, None)
                 if (cached or overlay is not None) and (not self.drag or not self.drag[2]):
                     self.draw()
             self.schedule(0)
@@ -486,7 +441,7 @@ class OperatorMap(ttk.Frame):
             responses.append(data)
         return responses
 
-    def visible_tiles(self, step=None):
+    def visible_tiles(self, step=None, *, margin=0):
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
         if step is None:
@@ -499,8 +454,8 @@ class OperatorMap(ttk.Frame):
         left, top = self.to_world(0, 0)
         right, bottom = self.to_world(width, height)
         keys = [(max(-WORLD_LIMIT, x), max(-WORLD_LIMIT, z), step)
-                for z in range(floor(top / span) * span, ceil(bottom / span) * span, span)
-                for x in range(floor(left / span) * span, ceil(right / span) * span, span)
+                for z in range((floor(top / span) - margin) * span, (ceil(bottom / span) + margin) * span, span)
+                for x in range((floor(left / span) - margin) * span, (ceil(right / span) + margin) * span, span)
                 if -WORLD_LIMIT - span < x <= WORLD_LIMIT and -WORLD_LIMIT - span < z <= WORLD_LIMIT]
         keys.sort(key=lambda key: (key[0] + span / 2 - self.center[0]) ** 2
                                   + (key[1] + span / 2 - self.center[1]) ** 2)
@@ -520,8 +475,7 @@ class OperatorMap(ttk.Frame):
         self.drag_offset = 0.0, 0.0
         self.zoom.set(f"{self.scale:g} px / block")
         width, height = canvas.winfo_width(), canvas.winfo_height()
-        xaero_active = self.overlay is not None and self.overlay.linked and self.show_overlay.get()
-        frames = [] if xaero_active else [(x, z, step, tile.image) for (x, z, step), tile in
+        frames = [(x, z, step, tile.image) for (x, z, step), tile in
                   sorted(self.tiles.items(), key=lambda entry: -entry[0][2])]
         if self.overlay and self.show_overlay.get():
             overlay = self.overlay

@@ -229,8 +229,7 @@ class OperatorDialog:
         self.server_tools = ttk.Frame(self.server_tab)
         ttk.Button(self.server_tools, text="Teleport after login…", command=self.open_login_destination).pack(side="left")
         ttk.Button(self.server_tools, text="Dimension access…", command=self.open_dimensions).pack(side="left", padx=(5, 0))
-        self.map_panel = OperatorMap(self.tabs, self.io, lambda: self.connection,
-                                     trust_file.with_name("operator-map.sqlite3"), self.game_directory)
+        self.map_panel = OperatorMap(self.tabs, self.io, lambda: self.connection, trust_file.with_name("operator-map.sqlite3"))
         self.tabs.add(self.map_panel, text="Map", image=pixel_icon(self.tabs, "map"), compound="left")
         self.health_tab = ttk.Frame(self.tabs)
         self.tabs.add(self.health_tab, text="Health", image=pixel_icon(self.tabs, "health"), compound="left")
@@ -354,7 +353,7 @@ class OperatorDialog:
         actions = (("inventory", "Inventory", 100), ("ban", "Ban", 85), ("jail", "Jail", 85))
         columns = ("name", *(key for key, _, _ in actions), "uuid", *(key for key, _, _ in PLAYER_DETAILS))
         self.offline_table = ttk.Treeview(self.offline_tab, columns=columns, show="headings",
-                                         selectmode="browse", height=9)
+                                         selectmode="extended", height=9)
         for key, label, width in (("name", "Player", 140), *actions, ("uuid", "UUID", 242), *PLAYER_DETAILS):
             self.offline_table.heading(key, text=label)
             self.offline_table.column(key, width=width, minwidth=width, stretch=key == "name")
@@ -362,6 +361,13 @@ class OperatorDialog:
         add_scrollbars(self.offline_tab, self.offline_table, 1, horizontal=True)
         pager = ttk.Frame(self.offline_tab)
         pager.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(7, 0))
+        self.offline_inventory_action = ttk.Button(pager, text="Inventory", command=lambda: self.offline_action("inventory"))
+        self.offline_ban_action = ttk.Button(pager, text="Ban", command=lambda: self.offline_action("ban"))
+        self.offline_jail_action = ttk.Button(pager, text="Jail", command=lambda: self.offline_action("jail"))
+        self.offline_archive_action = ttk.Button(pager, text="Remove from Offline", command=self.change_selected_offline)
+        for button in (self.offline_inventory_action, self.offline_ban_action,
+                       self.offline_jail_action, self.offline_archive_action):
+            button.pack(side="left", padx=(0, 5))
         ttk.Label(pager, textvariable=self.offline_status).pack(side="left", fill="x", expand=True)
         self.offline_next = ttk.Button(pager, text="Next", command=lambda: self.move_offline_page(1))
         self.offline_next.pack(side="right", padx=(5, 0))
@@ -370,6 +376,7 @@ class OperatorDialog:
         self.offline_table.bind("<Button-3>", self.offline_menu)
         self.offline_table.bind("<Double-1>", self.open_clicked_offline_inventory)
         self.offline_table.bind("<ButtonRelease-1>", self.offline_role_cell)
+        self.offline_table.bind("<<TreeviewSelect>>", lambda _event: self.update_offline_actions())
         self.offline_table.tag_configure("restricted", foreground="#E0B422")
         self.offline_table.bind("<<Copy>>", self.copy_offline_uuid)
 
@@ -605,6 +612,7 @@ class OperatorDialog:
                     self.offline_table.insert("", "end", iid=uuid, values=values, tags=tags)
             self.offline_table.set_children("", *current)
         self.offline = current
+        self.update_offline_actions()
         if page is not None:
             self.offline_offset = page.offset
             label = "archived" if self.archived.get() else "offline"
@@ -737,6 +745,41 @@ class OperatorDialog:
         if selected and (player := self.offline.get(selected[0])) is not None:
             self.copy_player_uuid(player)
 
+    def selected_offline_players(self) -> tuple[OfflinePlayer, ...]:
+        return tuple(self.offline[uuid] for uuid in self.offline_table.selection() if uuid in self.offline)
+
+    def update_offline_actions(self) -> None:
+        selected = self.selected_offline_players()
+        player = selected[0] if len(selected) == 1 else None
+        archived = self.archived.get()
+        ready = bool(self.connection and self.roster and not self.busy and not self.live_failed)
+        single = bool(player and ready and not archived)
+        self.offline_inventory_action.configure(state="normal" if single and self.roster.offline_inventory else "disabled")
+        self.offline_ban_action.configure(text="Unban" if player and player.banned else "Ban",
+                                          state="normal" if single and self.can_moderate() else "disabled")
+        self.offline_jail_action.configure(text="Release" if player and player.jailed else "Jail",
+                                           state="normal" if single and self.can_manage() and self.roster.jail_admin else "disabled")
+        label = "Restore to Offline" if archived else "Remove from Offline"
+        if len(selected) > 1:
+            label += f" ({len(selected)})"
+        self.offline_archive_action.configure(text=label, state="normal" if selected and ready and
+                                              self.can_manage() and self.roster.offline_archive else "disabled")
+
+    def offline_action(self, action: str, player: OfflinePlayer | None = None) -> None:
+        if player is None:
+            selected = self.selected_offline_players()
+            if len(selected) != 1:
+                return
+            player = selected[0]
+        if self.archived.get() or self.busy or self.live_failed:
+            return
+        if action == "inventory":
+            self.view_inventory(player)
+        elif action == "ban":
+            self.moderate("unban" if player.banned else "ban", player)
+        elif action == "jail":
+            self.open_offline_jail(player)
+
     def copy_player_uuid(self, player: OperatorPlayer | OfflinePlayer) -> None:
         self.copy_text(player.uuid)
         self.status.set(f"Copied UUID for {player.name or player.uuid}.")
@@ -751,6 +794,7 @@ class OperatorDialog:
         selected = self.selected_player() is not None
         inventory_enabled = bool(self.roster and self.roster.inventory_read)
         self.ssh_setup.update_state(connected, self.busy)
+        self.update_offline_actions()
         for widget, enabled in (
             (self.search_entry, connected),
             (self.offline_entry, connected and bool(self.roster and self.roster.offline_players)),
@@ -1002,19 +1046,15 @@ class OperatorDialog:
             self.open_role(self.visible.get(self.table.identify_row(event.y)))
 
     def offline_role_cell(self, event: tk.Event) -> None:
+        if event.state & 0x5:  # Shift or Ctrl are reserved for extending the selection.
+            return
         if self.offline_table.identify_region(event.x, event.y) == "cell" and not self.archived.get():
             player = self.offline.get(self.offline_table.identify_row(event.y))
             if player is not None:
-                match self.offline_table.identify_column(event.x):
-                    case "#2":
-                        self.view_inventory(player)
-                        return
-                    case "#3":
-                        self.moderate("unban" if player.banned else "ban", player)
-                        return
-                    case "#4":
-                        self.open_offline_jail(player)
-                        return
+                column = self.offline_table.identify_column(event.x)
+                if column and self.offline_table.column(column, "id") in ("inventory", "ban", "jail"):
+                    self.offline_action(self.offline_table.column(column, "id"), player)
+                    return
         if self.can_edit_roles() and not self.archived.get() and self.is_role_cell(self.offline_table, event):
             self.open_role(self.offline.get(self.offline_table.identify_row(event.y)))
 
@@ -1037,7 +1077,8 @@ class OperatorDialog:
         player = self.offline.get(uuid)
         if player is None:
             return
-        self.offline_table.selection_set(uuid)
+        if uuid not in self.offline_table.selection():
+            self.offline_table.selection_set(uuid)
         menu = self.offline_actions
         menu.delete(0, "end")
         archived = self.archived.get()
@@ -1063,7 +1104,7 @@ class OperatorDialog:
         if self.roster and self.roster.offline_archive:
             menu.add_separator()
             menu.add_command(label="Restore to Offline" if archived else "Remove from Offline",
-                             command=lambda: self.change_offline(player, not archived),
+                             command=self.change_selected_offline,
                              state="normal" if self.can_manage() else "disabled")
         self.popup(menu, event)
 
@@ -1082,11 +1123,44 @@ class OperatorDialog:
         else:
             self.open_duration(connection, "jail", player)
 
-    def change_offline(self, player: OfflinePlayer, archive: bool) -> None:
+    def change_selected_offline(self) -> None:
         connection = self.connection
-        if connection is not None and self.can_manage() and self.roster and self.roster.offline_archive:
-            self.submit_action(connection, "Remove from Offline" if archive else "Restore to Offline",
-                               player.name or player.uuid, archive_profile, player, archive)
+        players = self.selected_offline_players()
+        if not players or connection is None or not self.can_manage() or not self.roster.offline_archive:
+            return
+        archive = not self.archived.get()
+        label = "Remove from Offline" if archive else "Restore to Offline"
+        if archive and len(players) > 1 and not messagebox.askyesno(
+            label, f"Remove {len(players)} selected profiles from the Offline list?", parent=self.window
+        ):
+            return
+        if self.connection is not connection or not self.can_manage():
+            return
+        self.busy = True
+        self.status.set(f"{label} · {len(players)} selected")
+        self.update_controls()
+
+        def change():
+            changed, errors = 0, []
+            for player in players:
+                try:
+                    archive_profile(connection, player, archive)
+                    changed += 1
+                except (BridgeError, SSHError) as error:
+                    errors.append(f"{player.name or player.uuid}: {error}")
+            return changed, errors
+
+        def finished(job):
+            if self.connection is not connection:
+                return
+            changed, errors = job.result()
+            self.busy = False
+            summary = f"{label} · {changed}/{len(players)} confirmed."
+            self.status.set(f"{summary} {errors[0]}" if errors else summary)
+            self.update_controls()
+            self.schedule_live(0)
+
+        when_finished(self.window, self.io.submit(change), finished)
 
     def add_authme_command(self, menu: tk.Menu, player: OperatorPlayer | OfflinePlayer) -> None:
         if not player.name or not self.roster or "AuthMe" not in dict(self.roster.plugins):

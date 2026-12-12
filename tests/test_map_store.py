@@ -40,28 +40,6 @@ class MapStoreTest(unittest.TestCase):
         self.assertEqual((width, length), (11, 8))
         self.assertEqual(area_corners((0, 0), (0, 0))[1:], (1, 1))
 
-    def test_xaero_link_reloads_changed_exports_and_preserves_last_valid_image(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            database, source = root / "map.sqlite3", root / "export.png"
-            scope = ("server", "world")
-            Image.new("RGBA", (2, 2), "red").save(source)
-            MapStore(database).import_overlay(scope, source, -32, 10, 1.0, linked=True)
-            reopened = MapStore(database)
-            self.assertIsNone(reopened.poll_xaero(scope))
-            cached = reopened.read(scope, (), True)[1]
-            self.assertTrue(cached.linked)
-            self.assertEqual(cached.image.getpixel((0, 0)), (255, 0, 0, 255))
-            source.write_bytes(b"incomplete export")
-            with self.assertRaises(OSError):
-                reopened.poll_xaero(scope)
-            self.assertEqual(reopened.read(scope, (), True)[1].image.getpixel((0, 0)), (255, 0, 0, 255))
-            Image.new("RGBA", (3, 4), "blue").save(source)
-            updated = reopened.poll_xaero(scope)
-            self.assertEqual((updated.x, updated.z, updated.step), (-32, 10, 1.0))
-            self.assertEqual(updated.image.getpixel((0, 0)), (0, 0, 255, 255))
-            self.assertIsNone(reopened.poll_xaero(scope))
-
     def test_colored_markers_are_editable_and_scoped_to_a_world(self):
         with tempfile.TemporaryDirectory() as folder:
             store = MapStore(Path(folder) / "map.sqlite3")
