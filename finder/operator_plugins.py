@@ -12,6 +12,7 @@ from .operator_bridge import (
 )
 from .operator_jail import JailPolicyWindow, JailWindow
 from .operator_luckperms_window import LuckPermsPanel
+from .plugin_manager import PluginManager
 from .operator_plugin_config import PluginConfigEditor
 from .operator_ssh import SSHError
 from .operator_timelimit import TimeLimitPanel
@@ -61,6 +62,10 @@ class PluginsPanel:
         bar.pack(side="bottom", fill="x", pady=(6, 0))
         self.refresh_button = ttk.Button(bar, text="Refresh Plugins", command=self.refresh)
         self.refresh_button.pack(side="right")
+        self.manager = None
+        self.manager_button = ttk.Button(bar, text="Plugin Manager…", command=self.open_manager,
+                                         state="normal" if roster.server_settings else "disabled")
+        self.manager_button.pack(side="right", padx=(0, 6))
         self.config_button = ttk.Button(bar, text="Plugin Configuration…", command=self.open_configuration)
         self.config_button.pack(side="right", padx=(0, 6))
         self.config_dialog: tk.Toplevel | None = None
@@ -102,6 +107,14 @@ class PluginsPanel:
         self.build_essentials()
         self.update_roster(roster)
         self.window.bind("<Map>", self.on_map)
+
+    def open_manager(self):
+        if not self.roster.server_settings:
+            return
+        if self.manager is None or not self.manager.winfo_exists():
+            self.manager = PluginManager(self)
+        else:
+            self.manager.lift()
 
     def build_authme(self) -> None:
         tabs = ttk.Notebook(self.auth_tab)
@@ -207,6 +220,7 @@ class PluginsPanel:
 
     def update_roster(self, roster: OperatorRoster) -> None:
         self.roster = roster
+        self.manager_button.configure(state="normal" if roster.server_settings else "disabled")
         self.time_panel.update_players()
         self.player_status.update_roster(roster)
         self.guard.update_roster(roster)
