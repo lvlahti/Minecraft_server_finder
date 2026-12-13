@@ -13,6 +13,7 @@ from tkinter import filedialog, simpledialog, ttk
 
 from PIL import Image, ImageTk
 
+from . import native_core
 from .map_controls import MapTools, area_corners
 from .map_regions import MapRegions
 from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image, terrain_order
@@ -457,7 +458,10 @@ class OperatorMap(ttk.Frame):
                     pixels = b64decode(data["image"], validate=True)
                 if len(pixels) != expected:
                     raise BridgeError("Bridge returned an incomplete map image.")
-                tile = Tile(terrain_image(Image.frombytes("RGB", size, pixels)),
+                image = native_core.surface(pixels, size)
+                if image is None:
+                    image = terrain_image(Image.frombytes("RGB", size, pixels))
+                tile = Tile(image,
                             data.get("revision", ""), data["pending"], time())
                 if data["available"] or not data["pending"]:
                     data["frame"] = tile
@@ -471,6 +475,9 @@ class OperatorMap(ttk.Frame):
     def visible_tiles(self, step=None, *, margin=0):
         width = self.canvas.winfo_width()
         height = self.canvas.winfo_height()
+        plan = native_core.visible(self.center, self.scale, width, height, step, margin)
+        if plan is not None:
+            return plan
         if step is None:
             minimum = max(1, width / (TILE_SIZE * 2.5 * self.scale),
                           height / (TILE_SIZE * 1.8 * self.scale))
