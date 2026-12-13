@@ -115,6 +115,8 @@ final class PluginConfigFiles {
                 JsonObject row = new JsonObject();
                 row.addProperty("key", key);
                 row.add("value", JSON.toJsonTree(value));
+                String help = helpFor(yaml, key);
+                if (!help.isEmpty()) row.addProperty("help", help);
                 fields.add(row);
                 if (fields.size() == MAX_FIELDS) break;
             }
@@ -160,6 +162,20 @@ final class PluginConfigFiles {
         } catch (NoSuchAlgorithmException unavailable) {
             throw new IllegalStateException(unavailable);
         }
+    }
+
+    static String helpFor(YamlConfiguration yaml, String key) {
+        var lines = new ArrayList<>(yaml.getComments(key));
+        lines.addAll(yaml.getInlineComments(key));
+        StringBuilder help = new StringBuilder();
+        for (String line : lines) {
+            if (line == null || line.isBlank() || !scalar(line)
+                    || line.matches("(?is).*(?:password|passwd|secret|token|api[-_ ]?key)\\s*[:=]\\s*\\S+.*")) continue;
+            if (!help.isEmpty()) help.append('\n');
+            help.append(line.strip());
+            if (help.length() > 700) return help.substring(0, 700).stripTrailing() + "…";
+        }
+        return help.toString();
     }
 
     static boolean editable(String key, Object value) {

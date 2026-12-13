@@ -45,7 +45,7 @@ class InventoryWindow:
     def __init__(self, parent: tk.Misc, io: ThreadPoolExecutor, connection: BridgeConnection,
                  player: OperatorPlayer | OfflinePlayer,
                  *, writable: bool, game_directory: Path, version: str, exports: Path | None,
-                 keep_exports: Callable[[Path], None], trash: bool = False, clear: bool = False) -> None:
+                 keep_exports: Callable[[Path], None], trash: bool = False, clear: bool = False, edit_item=None) -> None:
         self.io = io
         self.connection = connection
         self.player = player
@@ -120,6 +120,19 @@ class InventoryWindow:
         horizontal.grid(row=1, column=0, sticky="ew")
         self.canvas.configure(xscrollcommand=horizontal.set, yscrollcommand=vertical.set)
         self.build_cells()
+        if self.writable and edit_item:
+            def studio_menu(event):
+                slot = self.slots.get(self.hit(event.x,event.y))
+                if not slot or not self.snapshot or self.move_task:
+                    return
+                revision = self.snapshot.revision
+                menu = tk.Menu(self.window,tearoff=False)
+                menu.add_command(label="Edit in Item Studio...",command=lambda: edit_item(player,slot,revision))
+                try:
+                    menu.tk_popup(event.x_root,event.y_root)
+                finally:
+                    menu.destroy()
+            self.canvas.bind("<Button-3>",studio_menu)
         self.canvas.bind("<Motion>", self.hover)
         self.canvas.bind("<Leave>", self.leave_canvas)
         self.canvas.bind("<ButtonPress-1>", self.begin_drag)

@@ -70,7 +70,7 @@ class MinecraftTooltip:
         self.font_family = font_family
         self.popup: tk.Toplevel | None = None
 
-    def show(self, widget: tk.Misc, text: str) -> None:
+    def show(self, widget: tk.Misc, text: str, *, row=None) -> None:
         self.hide()
         if not text or not widget.winfo_exists():
             return
@@ -87,13 +87,19 @@ class MinecraftTooltip:
         inner.pack()
         tk.Label(
             inner, text=text, background=TOOLTIP_BG, foreground=TEXT,
-            font=(self.font_family, 9),
+            font=(self.font_family, 9), wraplength=420 if row else 0, justify="left",
         ).pack()
         popup.update_idletasks()
         x = widget.winfo_rootx() + widget.winfo_width() // 2 - popup.winfo_reqwidth() // 2
         y = widget.winfo_rooty() - popup.winfo_reqheight() - 4
         if y < 0:
             y = widget.winfo_rooty() + widget.winfo_height() + 4
+        if row:
+            _, row_y, _, row_height = row
+            x = min(widget.winfo_pointerx(), widget.winfo_screenwidth() - popup.winfo_reqwidth())
+            y = widget.winfo_rooty() + row_y + row_height + 4
+            if y + popup.winfo_reqheight() > widget.winfo_screenheight():
+                y = widget.winfo_rooty() + row_y - popup.winfo_reqheight() - 4
         popup.geometry(f"+{max(0, x)}+{y}")
         popup.deiconify()
         self.popup = popup
@@ -543,6 +549,8 @@ class OnlinePlayersTable(ttk.Frame):
 
     def _select_uuid(self, uuid: str | None) -> None:
         if uuid == self.selected_uuid:
+            if uuid is not None:
+                self.on_select(self.selected_player())
             return
         self.selected_uuid = uuid
         for idx, p in enumerate(self.players):

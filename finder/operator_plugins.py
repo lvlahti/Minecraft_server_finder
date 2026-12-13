@@ -65,6 +65,8 @@ class PluginsPanel:
         self.config_button.pack(side="right", padx=(0, 6))
         self.config_dialog: tk.Toplevel | None = None
         ttk.Label(bar, textvariable=self.status, wraplength=480).pack(side="left", fill="x", expand=True)
+        self.config_note = tk.StringVar(self.window)
+        ttk.Label(self.window, textvariable=self.config_note, wraplength=620).pack(side="bottom", anchor="w")
         self.tabs = ttk.Notebook(self.window)
         self.tabs.pack(fill="both", expand=True)
         self.auth_tab = ttk.Frame(self.tabs, padding=7)
@@ -290,8 +292,35 @@ class PluginsPanel:
         targets = {self.plugin_name(name) for name in self.config_targets.get(tab, ())}
         return next((name for name in self.roster.config_plugins if self.plugin_name(name) in targets), None)
 
-    def open_configuration(self):
-        plugin = self.current_config_plugin()
+    def search_destinations(self, open_tab):
+        def route(tab, action=lambda: None):
+            open_tab()
+            if str(tab) in self.tabs.tabs():
+                self.tabs.select(tab)
+                action()
+
+        rows = [
+            ("Warps & Jails", "warp jail وارپ زندان ساخت", self.essentials_tab, self.open_locations),
+            ("TimeLimit · Weekly Access", "ساعت روز روزهای هفته زمان تایم schedule",
+             self.time_tab, lambda: self.time_panel.load("schedule.yml")),
+            ("TimeLimit · Player Balance", "وقت تایم باقی مانده باقیمانده quota", self.time_tab, self.time_panel.targets.focus_set),
+        ]
+        for tab, label in ((self.auth_tab, "AuthMe"), (self.luck_tab, "LuckPerms"), (self.status_tab, "PlayerStatus"),
+                           (self.guard, "WorldGuard"), (self.edit, "WorldEdit"), (self.skins, "SkinsRestorer")):
+            rows.append((label, "پلاگین تنظیمات افزونه", tab, lambda: None))
+        result = [(label, aliases, lambda tab=tab, action=action: route(tab, action),
+                   "" if str(tab) in self.tabs.tabs() else "Check that the plugin is installed and enabled in Bridge.")
+                  for label, aliases, tab, action in rows]
+        if not self.roster.essentials and str(self.essentials_tab) in self.tabs.tabs():
+            label, aliases, action, _ = result[0]
+            result[0] = (label, aliases, action, "Install and enable EssentialsX to manage warps and jails.")
+        for plugin in self.roster.config_plugins:
+            result.append((f"{plugin} · Plugin Configuration", "تنظیمات کانفیگ config",
+                           lambda name=plugin: (open_tab(), self.open_configuration(name)), ""))
+        return result
+
+    def open_configuration(self, plugin=None):
+        plugin = plugin or self.current_config_plugin()
         if not plugin:
             return
         if self.config_dialog is not None and self.config_dialog.winfo_exists():
@@ -299,7 +328,7 @@ class PluginsPanel:
         self.config_dialog = dialog = tk.Toplevel(self.window)
         dialog.title(f"Plugin Configuration — {plugin}")
         dialog.transient(self.window.winfo_toplevel())
-        dialog.geometry("680x520")
+        dialog.geometry("760x640")
         editor = PluginConfigEditor(dialog, self.io, self.connection, plugin)
         editor.pack(fill="both", expand=True)
         editor.refresh()
@@ -457,7 +486,11 @@ class PluginsPanel:
         auth = self.overview and self.overview.authme_accounts
         account = self.selected()
         enabled = not self.busy
-        self.config_button.configure(state="normal" if enabled and self.current_config_plugin() else "disabled")
+        config_plugin = self.current_config_plugin()
+        self.config_button.configure(state="normal" if enabled and config_plugin else "disabled")
+        self.config_note.set("" if config_plugin else
+                             "Enable server-settings in Bridge to edit plugin files." if not self.roster.server_settings else
+                             "No supported configuration file for this tab. Check the Bridge version and plugin settings.")
         auth_settings = self.overview.authme if self.overview else None
         essential_settings = self.overview.essentials if self.overview else None
         self.login_entry.configure(state="normal" if enabled and auth_settings

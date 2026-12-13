@@ -28,6 +28,7 @@ from .operator_bridge import (
     ban_options,
     connect_ssh,
     fetch_bans,
+    request_json,
     fetch_heads,
     fetch_offline,
     fetch_roster,
@@ -38,6 +39,7 @@ from .operator_bridge import (
 from .operator_inventory import InventoryWindow
 from .operator_dimensions import DimensionDialog
 from .operator_give_item import GiveItemDialog
+from .item_studio import ItemStudio
 from .operator_effects import EffectsDialog
 from .item_icons import ItemIcons
 from .operator_health import ServerHealthPanel
@@ -49,6 +51,7 @@ from .operator_role import RoleWindow
 from .operator_map import OperatorMap
 from .operator_mobs import MobsPanel
 from .operator_rules import PvpRulesPanel
+from .operator_search import open_search
 from .operator_settings import AttributeWindow, ServerSettingsPanel
 from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
 from .operator_ssh_window import SSHConnectionForm
@@ -92,7 +95,7 @@ class OperatorDialog:
         height = min(pixel_size(self.window, 715), screen_height - 98)
         self.window.geometry(f"{width}x{height}+{(screen_width - width) // 2}+{(screen_height - height) // 2}")
         self.window.protocol("WM_DELETE_WINDOW", self.close)
-        self.window.bind("<F11>", lambda _event: toggle_fullscreen(self.window))
+        self.window.bind("<F11>", self.fullscreen_key)
         self.io = ThreadPoolExecutor(max_workers=4, thread_name_prefix="finder-operator")
         self.trust_file = trust_file
         self.ssh_defaults = ssh_defaults
@@ -212,6 +215,7 @@ class OperatorDialog:
         server_page = ttk.Frame(self.tabs, padding=6)
         self.tabs.add(server_page, text="Server", image=pixel_icon(self.tabs, "operator"), compound="left")
         server_pages = ttk.Notebook(server_page)
+        self.server_pages = server_pages
         server_pages.pack(fill="both", expand=True)
         self.server_tab = ttk.Frame(server_pages)
         server_pages.add(self.server_tab, text="Settings")
@@ -275,6 +279,7 @@ class OperatorDialog:
             on_menu=self.online_menu,
         )
         self.players_table.grid(row=1, column=0, sticky="nsew")
+        self.search_dialog = None
 
         controls = ttk.Frame(players)
         controls.grid(row=2, column=0, sticky="ew", pady=(7, 0))
@@ -291,6 +296,8 @@ class OperatorDialog:
         footer = ttk.Frame(panel)
         footer.grid(row=4, column=0, sticky="ew", pady=(6, 0))
         ttk.Button(footer, text="Close", command=self.close).pack(side="right", padx=(5, 0))
+        ttk.Button(footer, text="Find Tool… (Ctrl+K)", command=self.find_tool).pack(side="right", padx=(5, 0))
+        self.window.bind("<Control-k>", self.find_tool, add="+")
         if standalone:
             ttk.Button(footer, text="Automatic Update…", image=pixel_icon(footer, "refresh"), compound="left",
                        command=lambda: show_updates(
@@ -316,6 +323,59 @@ class OperatorDialog:
             self.ssh_setup.password_entry.focus_set()
         else:
             self.ssh_setup.host_entry.focus_set()
+
+    def fullscreen_key(self, _event):
+        if self.tabs.select() == str(self.map_panel):
+            return self.map_panel.toggle_map()
+        return toggle_fullscreen(self.window)
+
+    def find_tool(self, _event=None):
+        if self.map_panel.fullscreen:
+            self.map_panel.toggle_map()
+        if self.search_dialog and self.search_dialog.winfo_exists():
+            self.search_dialog.lift()
+            self.search_dialog.focus_set()
+            return "break"
+        roster = self.roster if self.connection else None
+        connection_required = "" if roster else "Connect to a server first."
+        settings_required = connection_required or ("" if self.settings else "Enable server-settings in Bridge.")
+        startup_required = settings_required or ("" if self.settings.snapshot and
+                            self.settings.snapshot.startup_properties else "Wait for settings or update Bridge.")
+
+        def server(page, action=lambda: None):
+            self.tabs.select(self.server_pages.master)
+            self.server_pages.select(page)
+            action()
+
+        def players(page, entry=None):
+            self.tabs.select(self.players_tab)
+            self.player_tabs.select(page)
+            if entry:
+                entry.focus_set()
+
+        entries = [
+            ("Online Players", "بازیکن بازیکنان پلیر آنلاین player", lambda: players(self.online_tab, self.search_entry), connection_required),
+            ("Offline Players", "بازیکن بازیکنان پلیر آفلاین player", lambda: players(self.offline_tab, self.offline_entry),
+             connection_required or ("" if roster.offline_players else "Update Bridge for offline players.")),
+            ("Bans", "بن رفع unban", lambda: players(self.bans_tab), connection_required),
+            ("Whitelist", "وایت لیست سفید allowlist", lambda: server(self.server_tab, self.settings.whitelist_check.focus_set), settings_required),
+            ("Spawn Protection", "spawn-protection محافظت اسپاون اسپان", lambda: server(self.server_tab,
+             lambda: self.settings.edit_startup_properties("spawn-protection")), startup_required),
+            ("Server Properties", "server.properties تنظیمات سرور max-players view-distance render چانک ظرفیت",
+             lambda: server(self.server_tab, self.settings.edit_startup_properties), startup_required),
+            ("Set Spawn", "اسپاون اسپان نقطه شروع", lambda: server(self.server_tab, self.settings.spawn_button.invoke), settings_required),
+            ("Teleport After Login", "تلپورت ورود", lambda: server(self.server_tab, self.open_login_destination), settings_required),
+            ("Dimension Access", "دیمنشن ندر اندر", lambda: server(self.server_tab, self.open_dimensions), connection_required),
+            ("Mob Settings", "ماب موجودات spawn", lambda: server(self.mobs), settings_required),
+            ("Server Rules", "قانون قوانین پی وی پی pvp", lambda: server(self.rules), connection_required),
+            ("Live Map", "نقشه مپ", lambda: self.tabs.select(self.map_panel), connection_required),
+            ("Server Health", "سلامت عملکرد tps لگ", lambda: self.tabs.select(self.health_tab), connection_required),
+            ("Plugins", "پلاگین افزونه", lambda: self.tabs.select(self.plugins_tab), connection_required),
+        ]
+        if self.plugins:
+            entries.extend(self.plugins.search_destinations(lambda: self.tabs.select(self.plugins_tab)))
+        self.search_dialog = open_search(self.window, entries)
+        return "break"
 
     def show_ssh_form(self, opened: bool) -> None:
         self.ssh_open = opened
@@ -656,6 +716,8 @@ class OperatorDialog:
             self.plugins.guard.open(world, (region,))
 
     def disconnect(self) -> None:
+        if self.map_panel.fullscreen:
+            self.map_panel.toggle_map()
         self.health.reset()
         if self.live_timer is not None:
             self.window.after_cancel(self.live_timer)
@@ -1478,16 +1540,49 @@ class OperatorDialog:
                 task = self.io.submit(player_homes, connection, single)
                 when_finished(dialog.window, task, lambda done: self.load_teleport_options(dialog, "home", done))
 
+    def edit_inventory_item(self, player, slot, revision):
+        connection = self.connection
+        if not self.studio_enabled() or not self.can_manage() or not revision:
+            return
+        request = {"action":"studio-read", "editSlot":slot.index, "revision":revision, "uuid":player.uuid}
+        def received(task):
+            if self.connection is not connection:
+                return
+            try:
+                data = task.result()
+                if data["uuid"] != player.uuid:
+                    raise ValueError
+                initial = {"item":slot.item, "amount":slot.amount, "studio":data["studio"],
+                           "editSlot":slot.index, "revision":revision}
+                self.open_give_item(connection, player, initial)
+            except (BridgeError, SSHError, KeyError, ValueError) as exc:
+                self.status.set(str(exc))
+        when_finished(self.window, self.io.submit(request_json,connection,"/v1/player-action",131072,request),received)
+
+    def studio_enabled(self):
+        return self.roster and "lvl_CustomItems" in dict(self.roster.plugins)
+
     def open_give_item(
         self,
         connection: BridgeConnection,
         target: OperatorPlayer | tuple[OperatorPlayer, ...] | None,
+        initial=None,
     ) -> None:
         if self.connection is not connection or not self.can_manage():
             return
         if self.give_item_dialog is not None and self.give_item_dialog.window.winfo_exists():
             self.give_item_dialog.close()
         version = self.roster.minecraft if self.roster else ""
+        if self.studio_enabled():
+            by_name = {player.name:player for player in self.roster.players}
+            def give(options, recipient):
+                chosen = target if recipient == "Original selection" else by_name[recipient]
+                return self.send_game_action(connection, "Item Studio", "give-item", chosen, options)
+            self.give_item_dialog = ItemStudio(
+                self.window, self.io, self._target_label(target), self.game_directory, version, self.exports, give,
+                connection=connection, library=self.trust_file.with_name("item-library.json"),
+                players=tuple(by_name), initial=initial)
+            return
         self.give_item_dialog = GiveItemDialog(
             self.window,
             self.io,
@@ -1683,4 +1778,5 @@ class OperatorDialog:
             game_directory=self.game_directory, version=self.roster.minecraft,
             exports=self.exports, keep_exports=self.remember_exports, trash=self.roster.inventory_trash,
             clear=self.roster.inventory_clear,
+            edit_item=self.edit_inventory_item if self.studio_enabled() and self.can_manage() else None,
         )

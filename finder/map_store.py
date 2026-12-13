@@ -21,6 +21,7 @@ class Tile:
     image: Image.Image
     revision: str
     pending: bool = False
+    updated: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,12 @@ class Overlay:
     x: int
     z: int
     step: float
+
+
+def terrain_order(entry):
+    # A newer surface wins across zoom levels. Prefer finer pixels on ties.
+    (_, _, step), tile = entry
+    return tile.updated, -step
 
 
 def terrain_image(image):
@@ -74,11 +81,11 @@ class MapStore:
         try:
             with closing(self.database()) as db, db:
                 for key in keys:
-                    row = db.execute("SELECT revision,image FROM tiles WHERE server=? AND world=? AND x=? AND z=? AND step=?",
+                    row = db.execute("SELECT revision,image,updated FROM tiles WHERE server=? AND world=? AND x=? AND z=? AND step=?",
                                      (*namespace, *key)).fetchone()
                     if row:
                         with Image.open(BytesIO(row[1])) as image:
-                            result[key] = Tile(image.convert("RGBA"), row[0])
+                            result[key] = Tile(image.convert("RGBA"), row[0], updated=row[2])
                 if overlay:
                     row = db.execute("SELECT x,z,step,image FROM overlays WHERE server=? AND world=?", namespace).fetchone()
                     if row:
@@ -92,7 +99,7 @@ class MapStore:
         try:
             with closing(self.database()) as db, db:
                 db.execute("INSERT OR REPLACE INTO tiles VALUES(?,?,?,?,?,?,?,?)",
-                           (*namespace, *key, tile.revision, png(tile.image), int(time())))
+                           (*namespace, *key, tile.revision, png(tile.image), tile.updated or time()))
                 if db.execute("SELECT count(*) FROM tiles").fetchone()[0] > MAX_TILES + 32:
                     db.execute("DELETE FROM tiles WHERE rowid IN (SELECT rowid FROM tiles ORDER BY updated DESC LIMIT -1 OFFSET ?)",
                                (MAX_TILES,))

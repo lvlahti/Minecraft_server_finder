@@ -74,7 +74,7 @@ final class ServerMap {
                     previousHeight = Integer.MIN_VALUE;
                     continue;
                 }
-                int height = world.getHighestBlockYAt(bx, bz, HeightMap.MOTION_BLOCKING);
+                int height = world.getHighestBlockYAt(bx, bz, HeightMap.WORLD_SURFACE);
                 var block = world.getBlockAt(bx, height, bz);
                 if (block.isEmpty()) {
                     colors.add(JsonNull.INSTANCE);

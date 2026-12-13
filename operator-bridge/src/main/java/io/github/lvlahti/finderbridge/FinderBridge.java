@@ -554,7 +554,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             result.add("worlds", worlds);
         }
         JsonObject plugins = new JsonObject();
-        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit", "SkinsRestorer"}) {
+        for (String name : new String[]{"OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit", "SkinsRestorer", "lvl_CustomItems"}) {
             Plugin plugin = getServer().getPluginManager().getPlugin(name);
             if (plugin != null && plugin.isEnabled()) {
                 plugins.addProperty(name, plugin.getDescription().getVersion());
@@ -563,6 +563,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         result.add("plugins", plugins);
 
         JsonArray players = new JsonArray();
+        ProfileBanList profileBans = moderation ? getServer().getBanList(BanList.Type.PROFILE) : null;
         for (Player player : getServer().getOnlinePlayers()) {
             JsonObject row = new JsonObject();
             row.addProperty("name", player.getName());
@@ -573,7 +574,9 @@ public final class FinderBridge extends JavaPlugin implements Listener {
             row.addProperty("op", player.isOp());
             row.addProperty("jailed", essentials != null && essentials.enabled() && essentials.jailed(player.getUniqueId()));
             metadata.add(row, player);
-            String texture = textureId(player.getPlayerProfile().getTextures().getSkin());
+            var profile = player.getPlayerProfile();
+            if (profileBans != null) row.addProperty("banned", profileBans.isBanned(profile));
+            String texture = textureId(profile.getTextures().getSkin());
             if (texture != null) {
                 row.addProperty("texture", texture);
             }
@@ -852,6 +855,30 @@ public final class FinderBridge extends JavaPlugin implements Listener {
 
     private JsonObject playerAction(JsonObject request) {
         String action = text(request, "action", 24);
+        if (action.equals("studio-catalog")) {
+            JsonObject result = new JsonObject();
+            result.addProperty("protocol", 1);
+            JsonObject enchants = new JsonObject();
+            var material = Material.matchMaterial(text(request, "item", 120));
+            if (material == null || !material.isItem() || material.isAir()) throw new BridgeHttp.Failure(422);
+            var sample = new ItemStack(material);
+            for (var enchant : Registry.ENCHANTMENT) {
+                var entry = new JsonObject();
+                entry.addProperty("max", enchant.getMaxLevel());
+                entry.addProperty("compatible", enchant.canEnchantItem(sample));
+                var conflicts = new JsonArray();
+                for (var other : Registry.ENCHANTMENT) {
+                    if (enchant != other && enchant.conflictsWith(other)) conflicts.add(other.getKey().toString());
+                }
+                entry.add("conflicts", conflicts);
+                enchants.add(enchant.getKey().toString(), entry);
+            }
+            result.add("enchants", enchants);
+            var attributes = new JsonArray();
+            for (var attribute : Registry.ATTRIBUTE) attributes.add(attribute.getKey().getKey());
+            result.add("attributes", attributes);
+            return result;
+        }
         if (action.equals("effect-catalog")) {
             JsonObject result = new JsonObject();
             result.addProperty("protocol", 1);
@@ -866,6 +893,20 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         Player player = getServer().getPlayer(id);
         if (player == null || !player.isOnline()) {
             return null;
+        }
+        if (action.equals("studio-read")) {
+            var base = studioSlot(player, request);
+            JsonObject result = new JsonObject();
+            result.addProperty("protocol", 1);
+            result.addProperty("uuid", id.toString());
+            try {
+                Plugin plugin = studioPlugin();
+                String raw = (String)plugin.getClass().getMethod("inspect", ItemStack.class).invoke(plugin, base);
+                result.add("studio", com.google.gson.JsonParser.parseString(raw));
+                return result;
+            } catch (ReflectiveOperationException invalid) {
+                throw new BridgeHttp.Failure(422);
+            }
         }
         switch (action) {
             case "gamemode" -> {
@@ -975,7 +1016,80 @@ public final class FinderBridge extends JavaPlugin implements Listener {
         return acknowledgement(id);
     }
 
+    private Plugin studioPlugin() {
+        Plugin plugin = getServer().getPluginManager().getPlugin("lvl_CustomItems");
+        if (plugin == null || !plugin.isEnabled()) throw new BridgeHttp.Failure(422);
+        return plugin;
+    }
+
+    private ItemStack studioSlot(Player player, JsonObject request) {
+        if (!inventoryWrite || !inventoryRead) throw new BridgeHttp.Failure(403);
+        int index = slot(request, "editSlot");
+        var current = snapshot(player);
+        if (!current.revision().equals(BridgeHttp.uuid(text(request, "revision", 36), 400))
+                || current.items()[index] == null) throw new BridgeHttp.Failure(409);
+        return current.items()[index].clone();
+    }
+
+    private void giveStudio(Player player, JsonObject request) {
+        Plugin plugin = studioPlugin();
+        boolean editing = request.has("editSlot");
+        var input = new ArrayList<JsonObject>();
+        if (request.has("kit")) {
+            if (editing || !request.get("kit").isJsonArray()) throw new BridgeHttp.Failure(400);
+            for (var part : request.getAsJsonArray("kit")) {
+                if (!part.isJsonObject() || input.size() >= 27 || part.getAsJsonObject().has("editSlot"))
+                    throw new BridgeHttp.Failure(400);
+                input.add(part.getAsJsonObject());
+            }
+        } else input.add(request);
+        if (input.isEmpty()) throw new BridgeHttp.Failure(400);
+        var output = new ArrayList<ItemStack>();
+        try {
+            var create = plugin.getClass().getMethod("create", Player.class, ItemStack.class, String.class);
+            for (var part : input) {
+                var type = Material.matchMaterial(text(part,"item",120));
+                if (type == null || !type.isItem() || type.isAir()) throw new BridgeHttp.Failure(422);
+                int count = BridgeHttp.integer(part,"amount",1,2304);
+                var base = editing ? studioSlot(player,request) : new ItemStack(type);
+                if (editing && (base.getType()!=type || base.getAmount()!=count)) throw new BridgeHttp.Failure(409);
+                var made = (ItemStack)create.invoke(plugin,player,base,part.toString());
+                int max = made.getMaxStackSize();
+                if (max < 1 || editing && count>max || output.size()+(count+max-1)/max>36)
+                    throw new BridgeHttp.Failure(422);
+                while (count>0) {
+                    var stack = made.clone();
+                    stack.setAmount(Math.min(max,count));
+                    output.add(stack);
+                    count-=stack.getAmount();
+                }
+            }
+        } catch (ReflectiveOperationException invalid) {
+            throw new BridgeHttp.Failure(422);
+        }
+        var inv = player.getInventory();
+        if (editing) {
+            int index = slot(request,"editSlot");
+            if (!fits(index, output.getFirst())) throw new BridgeHttp.Failure(422);
+            inv.setItem(index,output.getFirst());
+            return;
+        }
+        // Stage the whole kit before changing any inventory slots.
+        var storage = inv.getStorageContents();
+        int next = 0;
+        for (var stack : output) {
+            while (next < storage.length && storage[next]!=null && !storage[next].getType().isAir()) next++;
+            if (next == storage.length) throw new BridgeHttp.Failure(409);
+            storage[next++] = stack;
+        }
+        inv.setStorageContents(storage);
+    }
+
     private void giveItem(Player player, JsonObject request) {
+        if (request.has("studio") || request.has("kit")) {
+            giveStudio(player, request);
+            return;
+        }
         NamespacedKey key = NamespacedKey.fromString(text(request, "item", 120));
         Material material = key == null ? null : Registry.MATERIAL.get(key);
         if (material == null || !material.isItem() || material.isAir()) {
@@ -1073,6 +1187,7 @@ public final class FinderBridge extends JavaPlugin implements Listener {
     }
 
     private JsonObject batch(JsonObject request) {
+        if (request.has("editSlot")) throw new BridgeHttp.Failure(400);
         String action = text(request, "action", 24);
         boolean isModeration = MODERATION_ACTIONS.contains(action);
         if (!isModeration && !GAME_ACTIONS.contains(action)) {

@@ -306,23 +306,33 @@ final class MapTerrain {
         return material == Material.AIR || material == Material.CAVE_AIR || material == Material.VOID_AIR;
     }
 
-    private static int[] surface(Chunk chunk) {
+    static int[] surface(Chunk chunk) {
         var snapshot = chunk.getChunkSnapshot(true, false, false);
         int floor = chunk.getWorld().getMinHeight();
         int ceiling = chunk.getWorld().getMaxHeight() - 1;
         int[] colors = new int[256];
         for (int z = 0; z < 16; z++) {
+            int previous = Integer.MIN_VALUE;
             for (int x = 0; x < 16; x++) {
                 int y = Math.min(ceiling, snapshot.getHighestBlockYAt(x, z));
                 int color = BACKGROUND;
                 if (y >= floor) {
                     var block = snapshot.getBlockData(x, y, z);
                     if (isAir(block.getMaterial()) && y > floor) block = snapshot.getBlockData(x, --y, z);
+                    // The motion-blocking height can stop below a thin snow layer.
+                    if (y < ceiling) {
+                        var above = snapshot.getBlockData(x, y + 1, z);
+                        if (above.getMaterial() == Material.SNOW) {
+                            block = above;
+                            y++;
+                        }
+                    }
                     if (!isAir(block.getMaterial())) {
-                        int difference = x == 0 ? 0 : y - snapshot.getHighestBlockYAt(x - 1, z);
+                        int difference = previous == Integer.MIN_VALUE ? 0 : y - previous;
                         color = ServerMap.shade(block.getMapColor().asRGB(), difference > 0 ? 1.12 : difference < 0 ? .87 : 1);
                     }
                 }
+                previous = color == BACKGROUND ? Integer.MIN_VALUE : y;
                 colors[z * 16 + x] = color;
             }
         }

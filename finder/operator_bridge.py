@@ -129,6 +129,7 @@ class OperatorPlayer:
     remaining_millis: int | None = None
     op: bool = False
     jailed: bool = False
+    banned: bool | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -425,7 +426,8 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             players.append(OperatorPlayer(text_field(row["name"], 32), uid, number_field(row["ping"]), texture,
                                           plain_text(row.get("mode"), 12), row.get("frozen") is True,
                                           *player_metadata(row), op=row.get("op") is True,
-                                          jailed=row.get("jailed") is True))
+                                          jailed=row.get("jailed") is True,
+                                          banned=row["banned"] if isinstance(row.get("banned"), bool) else None))
         worlds = data.get("worlds", [])
         if not isinstance(worlds, list):
             raise ValueError
@@ -435,7 +437,7 @@ def fetch_roster(connection: BridgeConnection) -> OperatorRoster:
             number_field(data["maxPlayers"]),
             data["inventoryRead"],
             tuple(("EssentialsX" if name == "Essentials" else name, text_field(data["plugins"][name], 64))
-                  for name in ("OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit")
+                  for name in ("OpenInv", "AuthMe", "LuckPerms", "Essentials", "EssentialsSpawn", "WorldGuard", "WorldEdit", "SkinsRestorer", "lvl_CustomItems")
                   if name in data["plugins"]),
             tuple(sorted(players, key=lambda player: player.name.casefold())),
             data.get("inventoryWrite") is True,

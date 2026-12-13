@@ -22,6 +22,33 @@ import static org.junit.jupiter.api.Assertions.*;
 
 final class MapTerrainTest {
     @Test
+    void showsThinSnowAboveGrassAndLeavesUncoveredGrassGreen() {
+        var grass = sample(Material.GRASS_BLOCK, 0x558033);
+        var snow = sample(Material.SNOW, 0xffffff);
+        var air = sample(Material.AIR, 0);
+        var snapshot = proxy(ChunkSnapshot.class, (name, args) -> switch (name) {
+            case "getHighestBlockYAt" -> (int)args[0] == 3 ? 65 : 64;
+            case "getBlockData" -> (int)args[1] == 64 ? grass :
+                    (int)args[1] == 65 && (int)args[0] < 4 ? snow : air;
+            default -> throw new AssertionError(name);
+        });
+        var world = proxy(World.class, (name,args) -> name.equals("getMinHeight") ? -64 : 320);
+        var chunk = proxy(Chunk.class, (name,args) -> name.equals("getWorld") ? world : snapshot);
+        int[] pixels = MapTerrain.surface(chunk);
+        assertEquals(0xffffff, pixels[0]);
+        assertEquals(0xffffff, pixels[3]);
+        assertEquals(0x558033, pixels[5]);
+    }
+
+    private static BlockData sample(Material material, int rgb) {
+        return proxy(BlockData.class, (name,args) -> switch (name) {
+            case "getMaterial" -> material;
+            case "getMapColor" -> Color.fromRGB(rgb);
+            default -> throw new AssertionError(name);
+        });
+    }
+
+    @Test
     void readsUnloadedSavedSurfacesWithoutRequestingGenerationAndCachesPixels() throws Exception {
         var color = proxy(BlockData.class, (name, args) -> switch (name) {
             case "getMaterial" -> Material.GRASS_BLOCK;

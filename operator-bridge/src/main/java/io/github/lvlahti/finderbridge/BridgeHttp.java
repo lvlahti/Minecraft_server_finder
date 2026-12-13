@@ -136,11 +136,11 @@ final class BridgeHttp implements AutoCloseable {
         }
         if (path.equals("/v1/player-action")) {
             requireMethod(request, "POST");
-            return allowed(operations.playerAction()).apply(body(request));
+            return allowed(operations.playerAction()).apply(itemBody(request));
         }
         if (path.equals("/v1/player-batch")) {
             requireMethod(request, "POST");
-            return allowed(operations.batch()).apply(body(request));
+            return allowed(operations.batch()).apply(itemBody(request));
         }
         if (path.equals("/v1/offline")) {
             requireMethod(request, "POST");
@@ -304,6 +304,13 @@ final class BridgeHttp implements AutoCloseable {
             request.getResponseHeaders().set("Allow", method);
             throw new Failure(405);
         }
+    }
+
+    private static JsonObject itemBody(HttpExchange request) throws IOException {
+        var data = body(request, 64 * 1024);
+        if (!"give-item".equals(text(data,"action",24)) && data.toString().length()>MAX_BODY_BYTES)
+            throw new Failure(413);
+        return data;
     }
 
     private static JsonObject body(HttpExchange request) throws IOException {

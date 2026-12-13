@@ -5,7 +5,7 @@ from binascii import Error as Base64Error
 from collections import OrderedDict
 from math import ceil, floor, log2
 import sqlite3
-from time import monotonic
+from time import monotonic, time
 from uuid import uuid4, uuid5
 import zlib
 import tkinter as tk
@@ -15,7 +15,7 @@ from PIL import Image, ImageTk
 
 from .map_controls import MapTools, area_corners
 from .map_regions import MapRegions
-from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image
+from .map_store import BACKGROUND, TILE_SIZE, MapStore, Tile, terrain_image, terrain_order
 from .minecraft_window import when_finished
 from .operator_bridge import BridgeError, request_json
 from .operator_ssh import SSHError
@@ -53,8 +53,12 @@ class OperatorMap(ttk.Frame):
         self.event = None
         self.target = None
         self.marker_at = 0
-        self.image = None
-        self.image_key = None
+        self.terrain = {}
+        self.texture_cache = OrderedDict()
+        self.texture_pixels = 0
+        self.paint_job = None
+        self.fullscreen = False
+
         self.event_error = None
         self.drag = None
         self.space_held = False
@@ -77,6 +81,8 @@ class OperatorMap(ttk.Frame):
         ttk.Label(bar, textvariable=self.zoom, width=15).pack(side="left")
         ttk.Button(bar, text="Go to Spawn", command=self.go_to_spawn).pack(side="left")
         ttk.Button(bar, text="Refresh", command=self.refresh).pack(side="right")
+        self.expand = ttk.Button(bar, text="Fullscreen", command=self.toggle_map)
+        self.expand.pack(side="right", padx=4)
         self.import_button = ttk.Button(bar, text="Import PNG…", command=self.import_png, state="disabled")
         self.import_button.pack(side="right", padx=(0, 4))
         ttk.Checkbutton(bar, text="Imported layer", variable=self.show_overlay, command=self.draw).pack(side="right")
@@ -98,7 +104,8 @@ class OperatorMap(ttk.Frame):
         self.winfo_toplevel().bind("<KeyPress-space>", self.space_pressed, add="+")
         self.winfo_toplevel().bind("<KeyRelease-space>", self.space_released, add="+")
         self.canvas.bind("<FocusOut>", self.space_released)
-        self.canvas.bind("<Escape>", lambda _event: self.regions.finish(False))
+        self.canvas.bind("<Escape>", self.escape_map)
+        self.canvas.tag_bind("marker", "<ButtonRelease-1>", self.click_marker)
         self.canvas.tag_bind("marker", "<Enter>", lambda _event: self.canvas.configure(cursor="hand2"))
         self.canvas.tag_bind("marker", "<Leave>", lambda _event: self.canvas.configure(cursor=""))
         ttk.Label(self, textvariable=self.pointer).pack(anchor="e")
@@ -113,9 +120,25 @@ class OperatorMap(ttk.Frame):
             tk.Label(legend, text=kind.title(), background=color, foreground="#182024", padx=6).pack(side="left", padx=(0, 4))
         ttk.Label(legend, text="Space + drag to pan · Wheel to zoom · North is up").pack(side="right")
         self.bind("<Map>", lambda _event: self.sync(resume=True))
-        self.bind("<Unmap>", lambda _event: self.cancel_timer())
-        self.bind("<Destroy>", lambda _event: self.cancel_timer())
+        self.bind("<Unmap>", self.leave_map)
+        self.winfo_toplevel().bind("<Escape>", self.exit_if_fullscreen, add="+")
+        self.bind("<Destroy>", self.stop_rendering)
         self.draw()
+
+    def leave_map(self, _event):
+        self.cancel_timer()
+        if self.fullscreen:
+            self.toggle_map()
+
+    def exit_if_fullscreen(self, event):
+        if self.fullscreen and event.widget != self.canvas:
+            return self.toggle_map()
+
+    def stop_rendering(self, _event):
+        self.cancel_timer()
+        if self.paint_job is not None:
+            self.after_cancel(self.paint_job)
+            self.paint_job = None
 
     def cancel_timer(self):
         if self.timer is not None:
@@ -208,6 +231,8 @@ class OperatorMap(ttk.Frame):
         return f"{ssh.host.lower()}:{ssh.bridge_port}", self.world_id
 
     def clear_tiles(self):
+        self.texture_cache.clear()
+        self.texture_pixels = 0
         self.tiles.clear()
         self.checked.clear()
         self.disk_view = None
@@ -288,7 +313,7 @@ class OperatorMap(ttk.Frame):
             for tile in candidates:
                 cached = self.tiles.get(tile)
                 last = self.checked.get(tile)
-                if last is None or cached and cached.pending and now - last >= .7 or not cached and now - last >= 30:
+                if last is None or now - last >= (.7 if cached and cached.pending else 30):
                     x, z, step = tile
                     requests.append({"action": "map-image", "world": self.world_id, "x": x, "z": z, "step": step,
                                      "width": TILE_SIZE, "height": TILE_SIZE, "viewer": str(uuid5(self.viewer, str(tile))),
@@ -346,17 +371,19 @@ class OperatorMap(ttk.Frame):
                                 self.schedule(0)
                                 return
                     if (key := data.get("tile")) is not None:
+                        if key not in self.checked:
+                            redraw = True
                         self.checked[key] = monotonic()
                         if (frame := data.get("frame")) is not None:
                             previous = self.tiles.get(key)
                             if previous is not None and frame.revision and previous.revision == frame.revision:
-                                frame = Tile(previous.image, frame.revision, frame.pending)
+                                frame = Tile(previous.image, frame.revision, frame.pending, previous.updated)
                             else:
                                 redraw = True
                             self.remember(key, frame)
                         elif key in self.tiles:
                             previous = self.tiles[key]
-                            self.remember(key, Tile(previous.image, previous.revision, data["pending"]))
+                            self.remember(key, Tile(previous.image, previous.revision, data["pending"], previous.updated))
                         elif data["pending"]:
                             self.checked[key] = monotonic() - 29.3
                 if redraw and (not self.drag or not self.drag[2]):
@@ -431,7 +458,7 @@ class OperatorMap(ttk.Frame):
                 if len(pixels) != expected:
                     raise BridgeError("Bridge returned an incomplete map image.")
                 tile = Tile(terrain_image(Image.frombytes("RGB", size, pixels)),
-                            data.get("revision", ""), data["pending"])
+                            data.get("revision", ""), data["pending"], time())
                 if data["available"] or not data["pending"]:
                     data["frame"] = tile
                     if data["available"]:
@@ -469,40 +496,97 @@ class OperatorMap(ttk.Frame):
         return (self.center[0] + (x - self.canvas.winfo_width() / 2) / self.scale,
                 self.center[1] + (y - self.canvas.winfo_height() / 2) / self.scale)
 
+    def toggle_map(self):
+        window = self.winfo_toplevel()
+        tabs = self.master
+        self.fullscreen = not self.fullscreen
+        if self.fullscreen:
+            self.previous_fullscreen = window.attributes("-fullscreen")
+            self.siblings = [w for w in tabs.master.grid_slaves() if w != tabs]
+            for widget in self.siblings:
+                widget.grid_remove()
+            ttk.Style(self).layout("MapOnly.TNotebook.Tab", [])
+            tabs.configure(style="MapOnly.TNotebook")
+            window.attributes("-fullscreen", True)
+        else:
+            tabs.configure(style="Workspace.TNotebook")
+            for widget in self.siblings:
+                widget.grid()
+            window.attributes("-fullscreen", self.previous_fullscreen)
+        self.expand.configure(text="Exit Fullscreen" if self.fullscreen else "Fullscreen")
+        if self.winfo_ismapped():
+            self.canvas.focus_set()
+        return "break"
+
+    def escape_map(self, _event):
+        if self.regions.pick_mode:
+            self.regions.finish(False)
+        elif self.fullscreen:
+            return self.toggle_map()
+
+    def click_marker(self, _event):
+        for tag in self.canvas.gettags("current"):
+            if tag in self.canvas_markers:
+                self.inspect_marker(self.canvas_markers[tag])
+                break
+
     def draw(self):
+        if self.paint_job is None:
+            self.paint_job = self.after(12, self.paint)
+
+    def paint(self):
+        self.paint_job = None
         canvas = self.canvas
-        canvas.delete("all")
         self.drag_offset = 0.0, 0.0
         self.zoom.set(f"{self.scale:g} px / block")
         width, height = canvas.winfo_width(), canvas.winfo_height()
+        verified = set(self.visible_tiles()).intersection(self.checked)
         frames = [(x, z, step, tile.image) for (x, z, step), tile in
-                  sorted(self.tiles.items(), key=lambda entry: -entry[0][2])]
+                  sorted(self.tiles.items(), key=lambda entry: (entry[0] in verified, terrain_order(entry)))]
         if self.overlay and self.show_overlay.get():
             overlay = self.overlay
             frames.append((overlay.x, overlay.z, overlay.step, overlay.image))
-        layers = []
+        visible = {}
         for x, z, step, image in frames:
-            left, top = self.to_canvas(x, z)
+            left, top = map(round, self.to_canvas(x, z))
             scale = self.scale * step
-            right, bottom = left + image.width * scale, top + image.height * scale
-            if left < width and top < height and right > 0 and bottom > 0:
-                layers.append((left, top, right, bottom, scale, image))
-        if layers:
-            key = (width, height, tuple((*layer[:5], id(layer[5])) for layer in layers))
-            if self.image_key != key:
-                frame = Image.new("RGBA", (width, height), (*BACKGROUND, 255))
-                for left, top, right, bottom, scale, image in layers:
-                    x, y = max(0, round(left)), max(0, round(top))
-                    end_x, end_y = min(width, round(right)), min(height, round(bottom))
-                    if x >= end_x or y >= end_y:
-                        continue
-                    part = image.transform((end_x - x, end_y - y), Image.Transform.AFFINE,
-                                           (1 / scale, 0, (x - left) / scale, 0, 1 / scale, (y - top) / scale),
-                                           Image.Resampling.NEAREST if scale >= 1 else Image.Resampling.BICUBIC)
-                    frame.alpha_composite(part, (x, y))
-                self.image = ImageTk.PhotoImage(frame, master=self)
-                self.image_key = key
-            canvas.create_image(0, 0, anchor="nw", image=self.image, tags=("map-content",))
+            w, h = round(image.width * scale), round(image.height * scale)
+            if w < 1 or h < 1 or left >= width+128 or top >= height+128 or left+w <= -128 or top+h <= -128:
+                continue
+            # Clip very large tiles to reusable 256-pixel boundaries during close zoom.
+            x0, y0 = max(0, (-left-128)//256*256), max(0, (-top-128)//256*256)
+            x1 = min(w, ceil((width-left+128)/256)*256)
+            y1 = min(h, ceil((height-top+128)/256)*256)
+            key = (id(image), scale, x0, y0, x1, y1)
+            if key in self.terrain and key not in self.texture_cache:
+                cached = self.terrain[key][1]
+                self.texture_cache[key] = cached
+                self.texture_pixels += cached[1].width() * cached[1].height()
+            cached = self.texture_cache.get(key)
+            if cached is None:
+                part = image.transform((x1-x0, y1-y0), Image.Transform.AFFINE,
+                                       (1/scale, 0, x0/scale, 0, 1/scale, y0/scale),
+                                       Image.Resampling.NEAREST if scale >= 1 else Image.Resampling.BICUBIC)
+                cached = image, ImageTk.PhotoImage(part, master=self)
+                self.texture_cache[key] = cached
+                self.texture_pixels += part.width * part.height
+            self.texture_cache.move_to_end(key)
+            if key in self.terrain:
+                handle = self.terrain[key][0]
+                canvas.coords(handle, left+x0, top+y0)
+            else:
+                handle = canvas.create_image(left+x0, top+y0, anchor="nw", image=cached[1], tags=("map-content",))
+            visible[key] = handle, cached
+        for key in self.terrain.keys() - visible.keys():
+            canvas.delete(self.terrain[key][0])
+        if list(visible) != list(self.terrain):
+            for handle, _ in reversed(visible.values()):
+                canvas.tag_lower(handle)
+        self.terrain = visible
+        while self.texture_pixels > 16000000 or len(self.texture_cache) > 400:
+            _, (_, photo) = self.texture_cache.popitem(last=False)
+            self.texture_pixels -= photo.width() * photo.height()
+        canvas.delete("marker", "world-region")
         self.draw_area()
         self.regions.draw()
         self.canvas_markers.clear()
@@ -520,7 +604,7 @@ class OperatorMap(ttk.Frame):
             else:
                 canvas.create_image(x, y, image=head, tags=tags)
             canvas.create_text(x + (13 if head else 7), y, text=marker["name"], anchor="w", fill=color, tags=tags)
-            canvas.tag_bind(tag, "<ButtonRelease-1>", lambda _event, item=marker: self.inspect_marker(item))
+
 
     def inspect_marker(self, marker):
         if self.drag and self.drag[2] or self.tools.selecting.get() or self.regions.pick_mode or self.space_held:

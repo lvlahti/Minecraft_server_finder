@@ -32,6 +32,7 @@ from .monitor_window import MonitorDialog, display_time, show_alert
 from .monitoring import Monitor
 from .operator_ssh import SSHLogin
 from .operator_window import OperatorDialog
+from .operator_search import open_search
 from .results import SORT_KEYS, PageKey, ResultFilters, ResultRow, ResultStore
 from .results_window import show_filters, show_notes
 from .scanner import ScanProgress, ScanSession
@@ -220,6 +221,7 @@ class FinderWindow:
         self.tools_menu.add_command(label="Monitoring…", command=self.monitor_result)
         self.tools_menu.add_separator()
         self.tools_menu.add_command(label="Operator Panel…", command=self.open_operator_panel)
+        self.tools_menu.add_command(label="Find Tool…", accelerator="Ctrl+K", command=self.find_tool)
 
         self.settings_menu = tk.Menu(bar, tearoff=False)
         self.settings_menu.add_command(label="Restore default settings", command=self.reset_settings)
@@ -240,6 +242,7 @@ class FinderWindow:
         self.root.bind("<Control-s>", lambda _: self.save_current_scan())
         self.root.bind("<Control-o>", lambda _: self.open_scan())
         self.root.bind("<Control-f>", lambda _: self.focus_search())
+        self.root.bind("<Control-k>", self.find_tool)
         self.root.bind("<F5>", lambda _: self.refresh_selected())
         self.root.bind("<F1>", lambda _: self.help())
 
@@ -862,6 +865,23 @@ class FinderWindow:
     def open_saved_servers(self) -> None:
         if not self.closing:
             SavedServersDialog(self.root, self.io, self.game_directory, self.monitor_saved)
+
+    def find_tool(self, _event=None):
+        existing = getattr(self, "tool_search", None)
+        if existing and existing.winfo_exists():
+            existing.lift()
+            existing.focus_set()
+            return "break"
+        self.tool_search = open_search(self.root, [
+            ("Operator Panel", "مدیریت سرور اپراتور پنل", self.open_operator_panel, ""),
+            ("Saved Servers", "سرورهای ذخیره شده multiplayer", self.open_saved_servers, ""),
+            ("Scan History", "تاریخچه اسکن", lambda: self.tabs.select(self.history_tab), ""),
+            ("Start Scan", "پیدا کردن سرور جستجو اسکن", self.start, ""),
+            ("Open Saved Scan", "باز کردن اسکن ذخیره شده", self.open_scan, ""),
+            ("Automatic Update", "آپدیت به روز رسانی", lambda: show_updates(
+                self.root, self.close, self.update_restart_blocker), ""),
+        ])
+        return "break"
 
     def open_operator_panel(self, row: str = "") -> None:
         if self.closing:

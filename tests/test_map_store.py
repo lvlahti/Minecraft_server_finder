@@ -5,7 +5,7 @@ from pathlib import Path
 from PIL import Image
 
 from finder.map_controls import area_corners
-from finder.map_store import BACKGROUND, MapStore, Tile, terrain_image
+from finder.map_store import BACKGROUND, MapStore, Tile, terrain_image, terrain_order
 
 
 class MapStoreTest(unittest.TestCase):
@@ -22,6 +22,12 @@ class MapStoreTest(unittest.TestCase):
             self.assertEqual(restored[key].image.getpixel((1, 0)), (50, 80, 22, 255))
             self.assertIsNone(overlay)
             self.assertFalse(MapStore(path).read(("server", "another-world"), [key])[0])
+
+    def test_new_snow_covers_stale_high_resolution_grass(self):
+        old = ((0, 0, 1), Tile(Image.new("RGB", (1, 1), "green"), "old", updated=1))
+        fresh = ((0, 0, 4), Tile(Image.new("RGB", (1, 1), "white"), "new", updated=2))
+        self.assertIs(max([fresh, old], key=terrain_order), fresh)
+        self.assertIs(max([((0, 0, 4), old[1]), old], key=terrain_order), old)
 
     def test_import_retains_image_and_world_alignment(self):
         with tempfile.TemporaryDirectory() as folder:

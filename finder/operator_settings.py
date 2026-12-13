@@ -287,7 +287,7 @@ class ServerSettingsPanel:
             return
         self.change(setting, number)
 
-    def edit_startup_properties(self) -> None:
+    def edit_startup_properties(self, initial_key=None) -> None:
         if not self.snapshot or not self.snapshot.startup_properties or self.writing:
             return
         options = {row["key"]: row for row in self.snapshot.startup_properties}
@@ -347,7 +347,11 @@ class ServerSettingsPanel:
                 dialog.destroy()
 
         tree.bind("<<TreeviewSelect>>", select)
-        tree.selection_set("spawn-protection" if "spawn-protection" in options else next(iter(options)))
+        if initial_key in options:
+            tree.selection_set(initial_key)
+            tree.see(initial_key)
+        else:
+            tree.selection_set(next(iter(options)))
         select()
         ttk.Button(panel, text="Save", command=save).grid(row=2, column=0, sticky="e", pady=(6, 0))
 
@@ -462,7 +466,7 @@ class ServerSettingsPanel:
                     value.set(str(getattr(self.snapshot, field)))
                 self.status.set("Saved. Restart the server to apply this setting.")
             else:
-                self.status.set("Server setting updated.")
+                self.status.set("Applied live.")
         except (BridgeError, SSHError) as error:
             self.status.set(str(error))
         self.render()

@@ -10,7 +10,7 @@ import java.util.zip.CRC32C;
 
 /** A replaceable cache of surfaces. World files remain the source of truth. */
 final class MapSurfaceStore {
-    private static final int MAGIC = 0x464d5031;
+    private static final int MAGIC = 0x464d5032; // v2 includes snow layers above the motion-blocking surface
     private static final int BYTES = 256 * Integer.BYTES;
     private static final int RECORD = BYTES + 2 * Integer.BYTES;
     private final Path directory;
