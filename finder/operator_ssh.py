@@ -27,6 +27,10 @@ class SSHError(ValueError):
     pass
 
 
+class SSHSessionLost(SSHError):
+    pass
+
+
 class SSHHostKeyNeeded(SSHError):
     def __init__(self, host: str, key: paramiko.PKey, previous: paramiko.PKey | None = None) -> None:
         super().__init__("The saved SSH host key has changed. Check its fingerprint." if previous is not None
@@ -181,7 +185,7 @@ class SSHBridge:
                 limit: int) -> tuple[int, str, bytes]:
         transport = self.client.get_transport()
         if transport is None or not transport.is_active():
-            raise SSHError("The SSH session closed. Disconnect and connect again.")
+            raise SSHSessionLost("The SSH session closed.")
         try:
             channel = transport.open_channel(
                 "direct-tcpip", ("127.0.0.1", self.bridge_port), ("127.0.0.1", 0), timeout=REQUEST_TIMEOUT,
@@ -196,7 +200,9 @@ class SSHBridge:
                     f"SSH signed in. Start Minecraft Finder Bridge and check its port ({self.bridge_port}) under Advanced."
                 ) from None
             raise SSHError(f"SSH signed in, but opening the Bridge tunnel failed (SSH code {error.code}).") from None
-        except (paramiko.SSHException, OSError):
+        except (paramiko.SSHException, OSError) as error:
+            if not transport.is_active() or str(error) == "Timeout opening channel.":
+                raise SSHSessionLost("The SSH server stopped responding.") from None
             raise SSHError(
                 f"SSH connected, but could not reach Bridge at 127.0.0.1:{self.bridge_port} on the server."
             ) from None
@@ -221,8 +227,12 @@ class SSHBridge:
                         body = response.read(513) if content_type == "application/json" else b""
                     return response.status, content_type, body
             except TimeoutError:
+                if not transport.is_active():
+                    raise SSHSessionLost("The SSH session closed.") from None
                 raise SSHError("The bridge did not respond in time over SSH.") from None
             except (HTTPException, OSError, paramiko.SSHException):
+                if not transport.is_active():
+                    raise SSHSessionLost("The SSH session closed.") from None
                 raise SSHError("The bridge could not send a valid reply over SSH.") from None
             finally:
                 timer.cancel()

@@ -605,7 +605,7 @@ class OperatorMap(ttk.Frame):
             tag = f"point-{index}"
             self.canvas_markers[tag] = marker
             tags = ("map-content", "marker", tag)
-            head = self.player_heads.get(marker.get("uuid")) if marker["type"] == "player" else None
+            head = self.player_heads.get(marker["name"].casefold()) if marker["type"] == "player" else None
             if head is None:
                 canvas.create_oval(x - 4, y - 4, x + 4, y + 4, fill=color, outline="#11181d", tags=tags)
             else:

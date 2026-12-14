@@ -53,7 +53,7 @@ from .operator_mobs import MobsPanel
 from .operator_rules import PvpRulesPanel
 from .operator_search import open_search
 from .operator_settings import AttributeWindow, ServerSettingsPanel
-from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin
+from .operator_ssh import SSHError, SSHHostKeyNeeded, SSHLogin, SSHSessionLost
 from .operator_ssh_window import SSHConnectionForm
 from .operator_tools import (
     EssentialsLocations, JailedPlayer, NamedLocation, archive_profile, ban_timing, essentials_locations,
@@ -576,9 +576,13 @@ class OperatorDialog:
             if self.live_failed:
                 self.status.set("Connected via SSH · Live")
             self.live_failed = False
+        except SSHSessionLost as error:
+            self.disconnect()
+            self.status.set(f"Disconnected · {error}")
+            return
         except (BridgeError, SSHError) as error:
             self.live_failed = True
-            self.status.set(f"{error} Showing the last update.")
+            self.status.set(f"Live data unavailable · {error} Showing the last update.")
         if self.roster is not None:
             self.profile_card.live(not self.live_failed, len(self.roster.players), self.roster.maximum)
         self.update_controls()
@@ -764,6 +768,7 @@ class OperatorDialog:
         self.summary.set("")
         self.status.set("Disconnected.")
         self.show_bans(())
+        self.show_offline(None)
         self.archived.set(False)
         self.offline_search.set("")
         self.search.set("")
@@ -949,7 +954,8 @@ class OperatorDialog:
     def update_map_heads(self) -> None:
         if self.roster:
             self.map_panel.set_player_heads({
-                player.uuid: self.photos.get(player.texture) or self.fallback for player in self.roster.players
+                player.name.casefold(): self.photos.get(player.texture) or self.fallback
+                for player in self.roster.players
             })
 
     def handle_player_icon_action(

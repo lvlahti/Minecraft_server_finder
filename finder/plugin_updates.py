@@ -12,11 +12,12 @@ from zipfile import ZipFile
 from .updates import DOWNLOAD_HOSTS, open_release_url
 
 LIMIT = 48 * 1024 * 1024
+COLLECTION = "lvl-minecraftplugin"
 PROJECTS = {
     "MinecraftFinderBridge": ("Minecraft_server_finder", r"Minecraft-Finder-Bridge-Paper-26\.3\.jar"),
-    "lvl_CustomItems": ("lvl_CustomItems", r"lvl_CustomItems(?:-[\w.-]+)?\.jar"),
-    "lvl-timelimit": ("lvl_timelimit", r"lvl-timelimit(?:-[\w.-]+)?\.jar"),
-    "lvl_PlayerStatus": ("lvl_PlayerStatus", r"lvl_PlayerStatus(?:-[\w.-]+)?\.jar"),
+    "lvl_CustomItems": (COLLECTION, r"lvl_CustomItems(?:-[\w.-]+)?\.jar"),
+    "lvl-timelimit": (COLLECTION, r"lvl-timelimit(?:-[\w.-]+)?\.jar"),
+    "lvl_PlayerStatus": (COLLECTION, r"lvl_PlayerStatus(?:-[\w.-]+)?\.jar"),
 }
 
 
@@ -73,9 +74,13 @@ def latest(name, previews, game):
     if len(raw) > 4_194_304:
         raise ValueError("Release list too large")
     for release in json.loads(raw):
-        if release["draft"] or (release["prerelease"] and not (previews and name == "lvl_PlayerStatus")):
+        if release["draft"]:
             continue
         tag = release["tag_name"]
+        collection = repo == COLLECTION and re.fullmatch(r"bundle-v\d+\.\d+\.\d+", tag)
+        preview = release["prerelease"] and (not collection or name == "lvl_PlayerStatus")
+        if preview and not (previews and name == "lvl_PlayerStatus"):
+            continue
         if not re.fullmatch(r"[\w.-]+", tag):
             continue
         assets = [a for a in release["assets"] if re.fullmatch(pattern, a["name"], re.I)]
@@ -96,7 +101,7 @@ def latest(name, previews, game):
         version(number)
         if plugin != name or not re.fullmatch(r"\d+\.\d+", api) or tuple(map(int, api.split("."))) > game:
             raise ValueError("Incompatible JAR identity or Minecraft version")
-        return Release(name, number, data, digest, (release.get("body") or "")[:6000], release["prerelease"])
+        return Release(name, number, data, digest, (release.get("body") or "")[:6000], preview)
     raise ValueError("No matching release" if previews else "No stable release")
 
 

@@ -3,6 +3,7 @@ package io.github.lvlahti.finderbridge;
 import com.google.gson.JsonObject;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Semaphore;
@@ -25,7 +26,7 @@ final class PlayerMetadata {
     private final AuthMeAccess authMe;
     private final LuckPermsAccess luckPerms;
     private final Semaphore readers = new Semaphore(24);
-    private final LinkedHashMap<UUID, Details> cache = new LinkedHashMap<>(32, 0.75f, true);
+    private final LinkedHashMap<String, Details> cache = new LinkedHashMap<>(32, 0.75f, true);
 
     PlayerMetadata(Plugin owner, PlayerDirectory directory, AuthMeAccess authMe, LuckPermsAccess luckPerms) {
         this.owner = owner;
@@ -58,12 +59,17 @@ final class PlayerMetadata {
 
     void add(JsonObject row, OfflinePlayer player) {
         UUID id = player.getUniqueId();
-        TimeLimitAccess.addBalance(owner.getServer(), row, id, player.getName());
-        Details details = cache.get(id);
+        String name = player.getName();
+        TimeLimitAccess.addBalance(owner.getServer(), row, id, name);
+        if (name == null || name.isBlank()) {
+            return;
+        }
+        String key = name.toLowerCase(Locale.ROOT);
+        Details details = cache.get(key);
         long now = System.nanoTime();
         if (details == null || (details.account().isDone() && now - details.expires() >= 0)) {
             details = load(player, now);
-            cache.put(id, details);
+            cache.put(key, details);
             if (cache.size() > CACHE_SIZE) {
                 cache.pollFirstEntry();
             }

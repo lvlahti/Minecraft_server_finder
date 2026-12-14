@@ -242,8 +242,8 @@ class PlayerStatusPanel(ttk.Frame):
         selected = CATEGORIES[self.category.get()]
         view = self.view.get()
         online = self.roster.players if self.roster and self.player_scope.get() == "Online" else ()
-        key = self.identity or next((player.uuid for player in online if player.name == target), target)
-        payload = {"player": key, "period": PERIODS[self.period.get()]}
+        live_uuid = next((p.uuid for p in online if p.name.casefold() == target.casefold()), None)
+        payload = {"player": target, "period": PERIODS[self.period.get()]}
         if view == "History" and not capability.get("auditAllowed"):
             self.clear_result()
             self.status.set("Disabled · An administrator can enable player-status-audit in Bridge.")
@@ -269,8 +269,9 @@ class PlayerStatusPanel(ttk.Frame):
             case "Chart":
                 payload.update(action="series", sort={"Daily": "day", "Weekly": "week", "Monthly": "month"}[self.sort.get()])
             case "Live":
-                payload.update(action="live")
-                if len(key) != 36:
+                if live_uuid or len(target) == 36:
+                    payload.update(action="live", player=live_uuid or target)
+                else:
                     payload.update(action="summary", metrics=[])
         self.enqueue(payload, view)
 
